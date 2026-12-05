@@ -82,25 +82,24 @@ stream.connect()
 
 ## Queue Event Streams
 
-`createQueueEventStream()` understands `QueuePlugin`'s generated task, queue,
-worker, global, and custom routes, and owns the queue event names plus the
-standard heartbeat, deduplication, and sequence selectors:
+`createQueueEventStream()` (`litestar-vite-plugin/helpers`) targets `QueuePlugin` routes for `"task"`, `"queue"`, `"worker"`, and `"global"` scopes (or custom `url` / `buildUrl` endpoints), subscribing to `QUEUE_SSE_EVENTS` over SSE (`EventSource.addEventListener`) and applying queue event names, heartbeat filtering, deduplication, and sequence-gap selectors:
 
 ```typescript
-import { createQueueEventStream } from "litestar-vite-plugin/helpers"
+import { QUEUE_SSE_EVENTS, createQueueEventStream } from "litestar-vite-plugin/helpers"
 
 const stream = createQueueEventStream({
   scope: "task",
   taskId: () => selectedTaskId,
+  basePath: "/queues/events",
   transport: "sse",
+  transformUrl: (url) => `${url}?ticket=${encodeURIComponent(currentTicket)}`,
   onEvent: updateTask,
   onGap: warnAboutMissingEvents,
 })
 stream.connect()
 ```
 
-A custom endpoint opts into the same envelope by supplying `url` or `buildUrl`
-instead of a generated-route target.
+Pass `scope: "queue"` (with `queue`), `scope: "worker"` (with `workerId`), or `scope: "global"` for broader telemetry; `basePath` defaults to the configured queue stream prefix and `transformUrl` rewrites the resolved URL before each connection or reconnect. A custom endpoint opts into the same envelope by supplying `url` or `buildUrl` instead of a scoped target, and `QUEUE_SSE_EVENTS` exposes the named SSE event types registered on `EventSource`.
 
 ## Declarative Stream Element
 
@@ -228,6 +227,6 @@ cannot recover.
 
 ## Official References
 
-- <https://github.com/litestar-org/litestar-vite/blob/v0.33.0/docs/usage/streams.rst>
-- <https://github.com/litestar-org/litestar-vite/tree/v0.33.0/src/js/src/helpers>
-- <https://github.com/litestar-org/litestar-vite/tree/v0.33.0/examples/htmx-stream>
+- <https://github.com/litestar-org/litestar-vite/blob/v0.34.0/docs/usage/streams.md>
+- <https://github.com/litestar-org/litestar-vite/tree/v0.34.0/src/js/src/helpers>
+- <https://github.com/litestar-org/litestar-vite/tree/v0.34.0/examples/htmx-stream>

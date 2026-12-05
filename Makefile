@@ -244,8 +244,14 @@ upstream-contracts:                                 ## Run tagged package contra
 	@uv run pytest tests/upstream_contracts tests/test_upstream_stale_tokens.py -q
 	@echo "${OK} Upstream package contracts passed ✨"
 
+.PHONY: check-skill-snippets
+check-skill-snippets:                               ## Check fenced skill code snippets and prose hygiene
+	@echo "${INFO} Checking skill snippets and prose hygiene... 🔍"
+	@uv run python tools/check-skill-snippets.py
+	@echo "${OK} Skill snippets and prose hygiene verified ✨"
+
 .PHONY: validate
-validate: validate-skills check-upstream-imports check-sample-kwargs  ## Run all repo-integrity validators
+validate: validate-skills check-upstream-imports check-sample-kwargs check-skill-snippets  ## Run all repo-integrity validators
 	@echo "${OK} All validators passed ✨"
 
 # -----------------------------------------------------------------------------

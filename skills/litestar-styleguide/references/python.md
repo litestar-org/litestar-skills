@@ -250,13 +250,16 @@ async def test_fetch_user(async_client: AsyncTestClient) -> None:
 - **Static type checkers**: `mypy` (strict mode) + `pyright` (strict mode)
 - **Pre-commit runner**: `prek` (Rust-based drop-in replacement for `pre-commit` that executes `.pre-commit-config.yaml` hooks with zero Python bootstrap overhead: `uv tool install prek`, `prek install`, `prek run --all-files`)
 - **Test runner**: `pytest` + `anyio` (see [testing.md](testing.md) and [litestar-testing](../../litestar-testing/SKILL.md))
-- **Build & packaging**: `hatchling` / `uv build` / PyApp (see [litestar-build](../../litestar-build/SKILL.md))
+- **Build & packaging**: `hatchling` / `uv_build` / `uv build` / PyApp (see [litestar-build](../../litestar-build/SKILL.md))
+- **Optional health scan (`flow`)**: When `flow` is installed, pair `ruff` + `mypy` + `pyright` with `flow health scan --changed-only --format json` (discovers `litestar-skills` `packs/*.toml` automatically) and `flow review --mode simplify` to flag deprecated APIs, unsafe `gc=False` structs, and redundant wrappers.
 
 ### Canonical `pyproject.toml` Tool Configuration
 
+Target the repository's minimum supported Python version (`py311` / `"3.11"` baseline, or `py312`+ when the project requires 3.12+):
+
 ```toml
 [tool.ruff]
-target-version = "py312"
+target-version = "py311"
 line-length = 120
 
 [tool.ruff.lint]
@@ -274,14 +277,14 @@ quote-style = "double"
 indent-style = "space"
 
 [tool.mypy]
-python_version = "3.12"
+python_version = "3.11"
 strict = true
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = true
 
 [tool.pyright]
-pythonVersion = "3.12"
+pythonVersion = "3.11"
 typeCheckingMode = "strict"
 ```
 
@@ -365,7 +368,7 @@ def main() -> int:
         # Main logic here
         return 0
     except Exception as e:
-        print(f"Error: {e}", file=sys.stderr)
+        sys.stderr.write(f"Error: {e}\n")
         return 1
 
 
@@ -379,31 +382,6 @@ if __name__ == "__main__":
 # Use ruff for formatting and linting
 ruff format .
 ruff check . --fix
-```
-
-### Testing with pytest
-
-```python
-# tests/test_example.py
-import pytest
-
-
-def test_function_success() -> None:
-    """Test the happy path."""
-    result = my_function(valid_input)
-    assert result == expected_output
-
-
-def test_function_error() -> None:
-    """Test error handling."""
-    with pytest.raises(ValueError, match="Invalid input"):
-        my_function(invalid_input)
-
-
-@pytest.fixture
-def sample_data() -> dict[str, str]:
-    """Fixture providing test data."""
-    return {"key": "value"}
 ```
 
 ### Script Anti-Patterns

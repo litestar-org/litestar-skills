@@ -69,7 +69,7 @@ def create_app() -> Litestar:
 | Category | Parameters | Notes |
 | --- | --- | --- |
 | Routing & Static | `route_handlers`, `path` | Mount static assets via `create_static_files_router(path=..., directories=[...])` inside `route_handlers` (`StaticFilesConfig` is deprecated). |
-| Plugins & DI | `plugins`, `dependencies`, `signature_namespace`, `signature_types` | Prefer `InitPlugin` / `CLIPluginProtocol` in `plugins` and explicit `NamedDependency[T]` at injection sites. |
+| Plugins & DI | `plugins`, `dependencies`, `signature_namespace`, `signature_types` | Prefer `InitPlugin` / `CLIPlugin` in `plugins` and explicit `NamedDependency[T]` at injection sites. |
 | Security & Middleware | `guards`, `middleware`, `cors_config`, `csrf_config`, `allowed_hosts`, `compression_config`, `security` | Built-in config objects (`CORSConfig`, `CSRFConfig`, `AllowedHostsConfig`, `CompressionConfig`) auto-register their middleware. |
 | Lifespan & Hooks | `lifespan`, `on_startup`, `on_shutdown`, `on_app_init`, `before_request`, `after_request`, `after_response`, `before_send`, `after_exception` | Prefer `lifespan=[...]` async context managers over split `on_startup`/`on_shutdown` pairs when a resource needs teardown. |
 | State, Stores & Cache | `state`, `stores`, `response_cache_config`, `cache_control`, `etag` | `stores` accepts a `StoreRegistry` or `dict[str, Store]`; registered stores join app lifespan automatically. |
@@ -79,7 +79,7 @@ def create_app() -> Litestar:
 
 ## Reference Architecture: `ApplicationCore` + `create_app()`
 
-In multi-domain applications following [`litestar-fullstack`](https://github.com/litestar-org/litestar-fullstack) and `litestar-sqlstack`, encapsulate all `AppConfig` and CLI wiring inside `ApplicationCore(InitPluginProtocol, CLIPluginProtocol)` in `server/core.py` and keep `create_app() -> Litestar` in `asgi.py` (or `server/app.py`) to a single plugin registration:
+In multi-domain applications following [`litestar-fullstack`](https://github.com/litestar-org/litestar-fullstack) and `litestar-sqlstack`, encapsulate all `AppConfig` and CLI wiring inside `ApplicationCore(InitPlugin, CLIPlugin)` in `server/core.py` and keep `create_app() -> Litestar` in `asgi.py` (or `server/app.py`) to a single plugin registration:
 
 ```python
 import click
@@ -87,12 +87,12 @@ from litestar import Litestar
 from litestar.config.app import AppConfig
 from litestar.config.response_cache import ResponseCacheConfig
 from litestar.logging import LoggingConfig
-from litestar.plugins import CLIPluginProtocol, InitPluginProtocol
+from litestar.plugins import CLIPlugin, InitPlugin
 from litestar.stores.memory import MemoryStore
 from litestar.stores.registry import StoreRegistry
 
 
-class ApplicationCore(InitPluginProtocol, CLIPluginProtocol):
+class ApplicationCore(InitPlugin, CLIPlugin):
     """Centralize application and CLI initialization in a single core plugin."""
 
     def on_app_init(self, app_config: AppConfig) -> AppConfig:
@@ -115,7 +115,7 @@ def create_app() -> Litestar:
     return Litestar(plugins=[ApplicationCore()])
 ```
 
-Use direct `Litestar(...)` keyword arguments for compact services or tests, and `ApplicationCore(InitPluginProtocol, CLIPluginProtocol)` when coordinating multiple domain routers, ecosystem plugins (`GranianPlugin`, `SQLAlchemyPlugin` / `SQLSpecPlugin`, `SAQPlugin` / `QueuePlugin`, `VitePlugin`), and custom CLI commands.
+Use direct `Litestar(...)` keyword arguments for compact services or tests, and `ApplicationCore(InitPlugin, CLIPlugin)` when coordinating multiple domain routers, ecosystem plugins (`GranianPlugin`, `SQLAlchemyPlugin` / `SQLSpecPlugin`, `SAQPlugin` / `QueuePlugin`, `VitePlugin`), and custom CLI commands.
 
 ## Lifespan and Request Lifecycle Execution Order
 

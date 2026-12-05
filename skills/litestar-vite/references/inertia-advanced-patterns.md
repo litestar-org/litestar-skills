@@ -38,6 +38,7 @@ Client-side utilities exported from `litestar-vite-plugin/inertia-helpers`:
 `InertiaPlugin` registers `exception_to_http_response` for `Exception` and `HTTPException` (plus `AdvancedAlchemyRepositoryError` and `SQLSpecRepositoryError` when installed):
 
 - **`ValidationException` (422), `HTTP_400_BAD_REQUEST`, and `PermissionDeniedException` (403)** on Inertia routes automatically flash the exception detail (`category="error"`), extract field-level errors from `exc.extra` via `error(request, field, message)`, and return `InertiaBack(request)`.
+- **`X-Inertia` 5xx masking (`0.34.0+`)**: `exception_to_http_response` detects `X-Inertia: true` headers even on plain `Request` instances (before routing or middleware). When `app.debug=False`, 5xx server exceptions are logged server-side and masked to `"Internal Server Error"` (and Inertia error payloads omit `extra` on `status_code >= 500`).
 - **Scoped error bags**: When the client sends `X-Inertia-Error-Bag: createUser` (e.g. `post("/users", { errorBag: "createUser" })`), `get_shared_props` automatically namespaces validation errors under `props["errors"]["createUser"]`.
 - **`NotAuthorizedException` (401)** redirects to `InertiaConfig.redirect_unauthorized_to` when configured (falling back to `?error=<detail>` when no writable session exists).
 - **`NotFoundException` (404/405)** redirects to `InertiaConfig.redirect_404` when configured.

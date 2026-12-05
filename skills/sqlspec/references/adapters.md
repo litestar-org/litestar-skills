@@ -106,7 +106,7 @@ All 24 adapters support `ReplicaGroup` / `ReplicaSpec` read-replica configuratio
 
 ### Testing
 
-- **sqlite / aiosqlite**: Use for local integration tests that need a real SQL engine.
+- **sqlite / aiosqlite**: Use for local integration tests that need a real SQL engine. `AiosqliteConfig` updates `statement_config` via `statement_config.replace(...)` without mutating the shared module-level default and exposes `await config.close_pool()` for primary and replica pool teardown.
 - **driver fakes**: Use project-local fakes for unit tests that should not exercise SQLSpec's adapter layer.
 
 ---
@@ -124,10 +124,10 @@ All 24 adapters support `ReplicaGroup` / `ReplicaSpec` read-replica configuratio
   - **Quack (`adbc-driver-quack`)**: `quack://` / `quack+tls://` URIs or `driver_name="quack"`, resolved via `adbc_driver_quack.dbapi.connect` with `token` (`adbc.quack.token`) authentication for remote DuckDB `quack` servers.
 - FlightSQL supports TLS/mTLS, RPC timeouts, message size, cookies, and headers via connection parameters (with native `db_kwargs` taking precedence).
 
-### AsyncPG & PostgreSQL Extension Dialects
+### AsyncPG, Psycopg & PostgreSQL Extension Dialects
 
-- Zero-copy JSON with `driver` strategy (no serialization overhead).
-- Native pgvector support, custom codecs, per-query timeouts, and Cloud SQL / AlloyDB connector integration (`psycopg` also exposes null pools and JSON codecs; `psqlpy` supports dense-vector conversion).
+- **AsyncPG native JSONB (`bytes` / objects vs `str`)**: With `enable_json_codecs=True` (default), pass Python `dict`/`list` objects or raw JSON `bytes` (`b'{"k":1}'`). Passing a pre-dumped JSON `str` causes `asyncpg`'s binary `jsonb` encoder to double-encode it as a JSON string literal.
+- **Psycopg `autocommit=False` & AlloyDB**: Outside framework middleware, psycopg3 defaults to `autocommit=False`, so a standalone DML statement inside `async with config.provide_session() as db:` opens an implicit transaction and rolls back on exit unless you call `await db.commit()`, wrap writes in `async with db.transaction():`, or set `connection_config={"autocommit": True}`. Passing `driver_features={"enable_alloydb": True}` to `PsycopgAsyncConfig` raises `ImproperConfigurationError` (`enable_alloydb` is sync-only on `PsycopgSyncConfig`).
 - **Modular PostgreSQL extension probing**: on first connection, PostgreSQL adapters (`asyncpg`, `psycopg`, `psqlpy`) probe `pg_extension` for enabled extensions (`enable_pgvector=True` -> `"vector"`, `enable_paradedb=True` -> `"pg_search"`, `enable_pg_textsearch=True` -> `"pg_textsearch"`) via `build_postgres_extension_probe_names()` and `resolve_postgres_extension_state()`.
 - When detected, the statement dialect promotes automatically from `"postgres"` to `"paradedb"` (`ParadeDB`), `"pg_textsearch"` (`PGTextSearch`, supporting the `<@>` BM25 ranking operator and pgvector operators), or `"pgvector"` (`PGVector`). All custom dialects are exported from `sqlspec.dialects` (`DB2`, `PGTextSearch`, `PGVector`, `ParadeDB`, `SQLAnywhere`, `Spangres`, `Spanner`, `Sybase`).
 
@@ -179,7 +179,17 @@ Every adapter normalizes common `connection_config` parameter aliases and DSN st
 - Defaults `fetch_lobs=False`, which materializes supported LOBs as `str` or `bytes`. Set `fetch_lobs=True` only when code needs native LOB locators.
 - Single-row `INSERT` statements populate `SQLResult.last_inserted_id` via Oracle `ROWID` when available.
 - Native JSON, `IS JSON` CLOB/BLOB, and OSON columns decode through metadata-aware handlers. Plain CLOB/BLOB values are never JSON-decoded by content heuristics.
+- `sql.merge(..., dialect="oracle")` sizes `JSON_TABLE` string projections by UTF-8 byte length (`len(value.encode("utf-8")) > 4000` -> `CLOB`, otherwise `VARCHAR2(4000)`).
 - Event channels support opt-in `aq` and `txeventq`; `poll_queue` remains the Oracle default.
+
+### SQL Server / Sybase / SQL Anywhere (`mssql_python`, `pymssql`, `sybase`, `sqlanywhere`)
+
+- Parameter scanning for `tsql`, `mssql`, `sqlserver`, `sybase`, `ase`, and `sqlanywhere` detects `DECLARE @var ...` declarations outside strings, comments, and quoted identifiers and preserves `@var` references instead of rewriting them as bind placeholders.
+
+### Snowflake & Teradata (`snowflake`, `teradata`)
+
+- `SnowflakeConfig` (`sqlspec.adapters.snowflake`) supports `SnowflakeDriverFeatures` (`enable_lowercase_column_names`, `enable_stage_parquet_load`, `stage_parquet_threshold_rows`, `enable_json_deserialization`, `enable_query_tag_correlation`, `enable_events`, `events_backend`, `tenant_strategy`) and ships `SnowflakeADKStore` / `SnowflakeADKMemoryStore` in `sqlspec.adapters.snowflake.adk`.
+- `TeradataConfig` (`sqlspec.adapters.teradata`) supports `TeradataDriverFeatures` (`arraysize`, `enable_lowercase_column_names`, `enable_fastexport`, `enable_fastload`, `query_band`, `enable_events`, `events_backend`) and ships `TeradataADKStore` / `TeradataADKMemoryStore` in `sqlspec.adapters.teradata.adk`.
 
 ### IBM Db2 (`sqlspec.adapters.db2` & `sqlspec.dialects.db2`)
 

@@ -212,6 +212,8 @@ async def list_users(
     return service.to_schema(results, total, filters=filters, schema_type=UserSchema)
 ```
 
+With `count_with_window_function=True` (default in 1.x) and `LimitOffsetFilter`, an empty page triggers a fallback `COUNT` query so `total` stays accurate instead of collapsing to `0`.
+
 ## Loader Options for Eager Loading
 
 Override default lazy loading for specific queries:
@@ -500,13 +502,19 @@ async def get_weekly_user_stats(stats_service: StatsService) -> OffsetPagination
     return stats_service.to_schema(data=rows, schema_type=s.UsersByWeek)
 ```
 
-## Idempotent Fixture Seeding (`open_fixture_async` + `upsert_many`)
+## Idempotent Fixture Seeding & Sharded JSONL Export
 
-Use `open_fixture_async` (or `open_fixture`) from `advanced_alchemy.utils.fixtures` with `service.upsert_many()` to seed JSON fixtures idempotently from CLI commands or startup hooks:
+`advanced_alchemy.utils.fixtures` provides sync and async helpers for reading (`open_fixture`, `open_fixture_async`, `open_fixture_sync`), streaming (`iter_fixture_async`, `iter_fixture_sync`), and writing sharded `.json`, `.jsonl`, or `.csv` fixtures (`write_fixture_async`, `write_fixture_sync` with `file_format=`, `compression=`, `max_bytes=`, `max_records=`):
 
 ```python
 from pathlib import Path
-from advanced_alchemy.utils.fixtures import open_fixture_async
+from advanced_alchemy.utils.fixtures import (
+    iter_fixture_async,
+    open_fixture_async,
+    open_fixture_sync,
+    write_fixture_async,
+    write_fixture_sync,
+)
 from app.config import alchemy_config
 from app.domain.accounts.services import RoleService
 
@@ -520,4 +528,22 @@ async def seed_reference_data(fixtures_path: Path) -> None:
             data=fixture_data,
             auto_commit=True,
         )
+
+
+async def stream_and_export_roles(fixtures_path: Path, roles: list[dict[str, str]]) -> list[Path]:
+    """Export sharded compressed JSONL fixtures and stream batches back."""
+    shard_paths = await write_fixture_async(
+        fixtures_path,
+        "role",
+        roles,
+        file_format="jsonl",
+        compression="gzip",
+        max_bytes=1_000_000,
+        max_records=5_000,
+    )
+    async for batch in iter_fixture_async(fixtures_path, "role", batch_size=500):
+        _ = len(batch)
+    return shard_paths
 ```
+
+Synchronous workflows can use `open_fixture_sync()`, `iter_fixture_sync()`, and `write_fixture_sync()`.

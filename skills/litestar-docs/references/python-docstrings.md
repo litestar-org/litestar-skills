@@ -109,12 +109,13 @@ To prevent this:
 
 ## Compact Parameter Table Templates (Zensical)
 
-By default, `mkdocstrings-python` renders every `TypedDict` field as an individual `<h4>` card with deep permalinks, causing 60-field configuration schemas to inflate HTML pages past 200 KB.
+By default, `mkdocstrings-python` renders every `TypedDict` field as an individual `<h4>` card with deep permalinks, causing 60-field configuration schemas to inflate HTML pages past 200 KB. Match the repository's chosen approach:
 
-Custom Jinja templates in `tools/docs/templates/python/material/` (`children.html.jinja` and `attribute.html.jinja`) detect classes subclassing `TypedDict` or `msgspec.Struct` (without requiring `griffe-fieldz`) and render their fields in a single compact 3-column table (`Parameter` | `Type` | `Description`):
+- **Option A (`griffe-fieldz` extension)**: Add `griffe-fieldz` to `[dependency-groups] doc` and `extensions = ["griffe_fieldz"]` under `[project.plugins.mkdocstrings.handlers.python.options]` to extract `msgspec.Struct`, `dataclass`, `attrs`, and Pydantic fields into structured parameter sections automatically.
+- **Option B (custom Jinja templates)**: Store `children.html.jinja` and `attribute.html.jinja` in `tools/docs/templates/python/material/` to detect `TypedDict` or `msgspec.Struct` subclasses without extra Griffe extensions and render fields as a single 3-column table (`Parameter` | `Type` | `Description`). When online `objects.inv` inventories are enabled, watch generated HTML size on `attribute.html.jinja` / `attributes.html.jinja` — cross-linking every `str`, `int`, and `None` annotation can double page size on wide config tables.
+- **Option C (AST-only config table generation)**: Run `tools/docs/generate_config_tables.py` (using `ast.parse`, zero runtime driver imports) to regenerate delimited Markdown tables (`<!-- GENERATED:START config-table:<ClassName> -->` ... `<!-- GENERATED:END -->`) for guide pages.
 
-- Keeps Reference pages well within the `<= 120 KB` HTML cap.
-- Prevents field permalinks from overwhelming the `<= 14` secondary TOC budget.
+All three keep Reference pages within the `<= 120 KB` HTML cap and `<= 14` secondary TOC budget.
 
 ## Automated Docstring Scanner (`tools/docs/scan_public_docstrings.py`)
 

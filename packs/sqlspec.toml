@@ -1,0 +1,38 @@
+retired_symbols = [
+  "sqlspec database",
+  "pgbouncer_mode",
+  "SQLiteStore",
+  "ADBCStore",
+  "DuckdbStore",
+  "DuckdbADKStore",
+  "DuckdbADKMemoryStore",
+  "run_postgres_service",
+]
+
+[pack]
+name = "sqlspec"
+detect_dependencies = ["sqlspec"]
+languages = ["python", "sql"]
+
+[rules]
+sql-correlated-scalar-subquery = "required"
+official-fake-bypass = "scored"
+retired-symbol = "required"
+
+[fakes."sqlspec.adapters.sqlite.SqliteConfig"]
+fake = "SqliteConfig(connection_config={'database': ':memory:'})"
+note = "Run real SQL against an in-memory SQLite or DuckDB driver instead of mocking driver.execute."
+language = "python"
+
+[fakes."sqlspec.adapters.duckdb.DuckDBConfig"]
+fake = "DuckDBConfig()"
+note = "Use in-memory DuckDBConfig() for analytical and Arrow unit tests."
+language = "python"
+
+[fakes."sqlspec.adapters.asyncpg.AsyncpgConfig"]
+fake = "pytest_databases.docker.postgres.provide_postgres_service / postgres_service"
+note = "Use ephemeral pytest-databases containers for PostgreSQL integration tests instead of mocking AsyncpgDriver."
+language = "python"
+
+[settings]
+ban_correlated_scalar_subquery = true

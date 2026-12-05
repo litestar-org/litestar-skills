@@ -5,20 +5,21 @@ description: "Use when working with polyfactory, ModelFactory, DataclassFactory,
 
 # polyfactory
 
-Polyfactory is a typed mock-data factory library: declare `ModelFactory[T]` (or `DataclassFactory`, `MsgspecFactory`, `AttrsFactory`, `TypedDictFactory`) and `.build()` returns a populated instance of `T`. The matching factory base inspects the model's annotations and supported constraints so tests do not need hand-written happy-path fixtures.
+Polyfactory is a typed mock-data factory library: declare `ModelFactory[T]` (or `DataclassFactory`, `MsgspecFactory`, `AttrsFactory`, `TypedDictFactory`, `SQLAlchemyFactory`) and `.build()` returns a populated instance of `T`. The matching factory base inspects the model's annotations and supported constraints so tests do not need hand-written happy-path fixtures.
 
-In Litestar projects, polyfactory's pytest plugin is the canonical way to feed `TestClient.post(...)` / `AsyncTestClient.put(...)` payloads. The companion skill `litestar:litestar-testing` covers the request side.
+In Litestar projects, polyfactory's pytest plugin feeds `TestClient.post(...)` and `AsyncTestClient.put(...)` payloads. The companion `litestar-testing` skill covers the request side.
 
 ## Code Style Rules
 
-- PEP 604 unions: `T | None`, never `Optional[T]`.
-- One factory per model. Don't reuse a factory across unrelated models — clarity beats DRY when the test fails at 3am.
-- Pick the right factory base by backend: `ModelFactory` (Pydantic), `DataclassFactory`, `MsgspecFactory`, `AttrsFactory`, `TypedDictFactory`. A mismatched base raises `ConfigurationException`.
-- Prefer `register_fixture` over hand-rolled `@pytest.fixture` wrappers. Call it in a pytest-discovered test module or `conftest.py` so the injected fixture is collected.
+- PEP 604 unions (`T | None`), never `Optional[T]`.
+- One factory per model. Do not reuse a factory across unrelated models.
+- Pick the factory base matching the model backend; a mismatched base raises `ConfigurationException`.
+- Import backend-specific factories from their concrete submodules (`polyfactory.factories.pydantic_factory`, `polyfactory.factories.msgspec_factory`, `polyfactory.factories.sqlalchemy_factory`, `polyfactory.factories.attrs_factory`), `register_fixture` from `polyfactory.pytest_plugin`, and `post_generated` from `polyfactory.decorators`.
+- Prefer `register_fixture` over hand-rolled `@pytest.fixture` wrappers in a pytest-discovered test module or `conftest.py`.
 
 ## Quick Reference
 
-### Picking the right factory base
+### Factory Bases
 
 | Model kind | Factory base | Import |
 | --- | --- | --- |
@@ -31,135 +32,52 @@ In Litestar projects, polyfactory's pytest plugin is the canonical way to feed `
 | Beanie `Document` | `BeanieDocumentFactory` | `from polyfactory.factories.beanie_odm_factory import BeanieDocumentFactory` |
 | Odmantic `Model` / `EmbeddedModel` | `OdmanticModelFactory` | `from polyfactory.factories.odmantic_odm_factory import OdmanticModelFactory` |
 
-`polyfactory.factories.__all__` only exports `BaseFactory`, `DataclassFactory`, and `TypedDictFactory`. Always import backend-specific factories (`ModelFactory`, `MsgspecFactory`, `AttrsFactory`, `SQLAlchemyFactory`, `BeanieDocumentFactory`, `OdmanticModelFactory`) from their concrete submodules (`polyfactory.factories.pydantic_factory`, `polyfactory.factories.msgspec_factory`, `polyfactory.factories.sqlalchemy_factory`, etc.), `register_fixture` from `polyfactory.pytest_plugin`, and `post_generated` from `polyfactory.decorators` so runtime imports and `mypy`/`pyright` checks succeed.
+`polyfactory.factories.__all__` exports only `BaseFactory`, `DataclassFactory`, and `TypedDictFactory`.
 
-### Defining a factory
-
-```python
-from dataclasses import dataclass
-from polyfactory.factories.dataclass_factory import DataclassFactory
-
-
-@dataclass
-class Order:
-    id: int
-    customer_email: str
-    total_cents: int
-    status: str
-
-
-class OrderFactory(DataclassFactory[Order]):
-    pass
-
-
-# Use it
-one = OrderFactory.build()
-many = OrderFactory.batch(10)
-```
-
-The single concrete generic argument lets Polyfactory infer `__model__`. `build()` returns one instance, `batch(n)` returns `list[T]`, `coverage()` yields the smallest set of instances that covers the model's supported variants, `create_sync()` / `create_batch_sync(n)` and `create_async()` / `create_batch_async(n)` build and persist instances, `seed_random(seed)` re-seeds the factory PRNG and Faker instance, and `add_provider(type_, fn)` registers a custom type generator.
-
-### Customizing fields
+### Defining and Customizing a Factory
 
 ```python
 from polyfactory import Ignore, Require, Use
 from polyfactory.decorators import post_generated
-from polyfactory.factories import DataclassFactory
+from polyfactory.factories.dataclass_factory import DataclassFactory
 
 
 class OrderFactory(DataclassFactory[Order]):
-    # Plain literal - every build returns this exact value
+    __random_seed__ = 42
     status = "pending"
-
-    # Callable - re-evaluated per build
     customer_email = Use(lambda: "test@example.com")
-
-    # Random choice - re-evaluated per build
     total_cents = Use(DataclassFactory.__random__.randint, 100, 10_000)
-
-    # Skip generation so the model's default / default_factory runs
     internal_note = Ignore()
-
-    # Force callers to supply this kwarg on build() / batch() / coverage()
     tenant_id = Require()
 
-    # Derive a field from already-generated fields on the same instance
     @post_generated
     @classmethod
     def reference(cls, id: int) -> str:
         return f"order-{id}"
 ```
 
-`Use(callable, *args, **kwargs)` is re-invoked on every `build()`, so each generated instance gets a fresh value. `Ignore()` and `Require()` must be instantiated; omitting a `Require()` field at build time raises `MissingBuildKwargException`.
+- **Build helpers**: `build(**overrides)`, `batch(n, **overrides)`, `coverage(**overrides)` (minimal representative variant set, not a Cartesian product), `create_sync()` / `create_batch_sync(n)`, `create_async()` / `create_batch_async(n)`, `seed_random(seed)`.
+- **Markers**: `Use(fn, *args, **kwargs)` re-evaluates per build; `Ignore()` delegates to model defaults; `Require()` requires a kwarg on build or raises `MissingBuildKwargException`; `PostGenerated(fn, *args, **kwargs)` or `@post_generated` (placed above `@classmethod`) derives fields from already-generated values.
+- **Core options**: `__model__` (inferred from a single concrete generic argument), `__check_model__ = True`, `__random_seed__`, `__use_defaults__ = False`, `__use_examples__ = False`, `__allow_none_optionals__ = True`, `__set_as_default_factory_for_type__ = False`, `__forward_references__` / `__base_factory_overrides__` (3.5+, plus `ModelFactory.__forward_ref_resolution_type_mapping__`). `TypedDictFactory` supports `Required`, `NotRequired`, and `ReadOnly`.
 
-For standalone post-generation callbacks, use `PostGenerated(fn, *args, **kwargs)` where `fn` has signature `(field_name, generated_values, *args, **kwargs)`:
+See [Factories](references/factories.md) for collection bounds, persistence protocols, SQLAlchemy 3.3+ flags (`__set_primary_key__`, `__set_relationships__`, `SQLAlchemyPersistenceMethod.FLUSH`), and dynamic `create_factory()`.
 
-```python
-from typing import Any
-
-from polyfactory import PostGenerated
-
-
-def order_reference(name: str, values: dict[str, Any], prefix: str) -> str:
-    return f"{prefix}-{values['id']}"
-
-
-class OrderFactory(DataclassFactory[Order]):
-    reference = PostGenerated(order_reference, "order")
-```
-
-### Determinism and configuration
+### Pytest Fixtures and Relationships
 
 ```python
-class OrderFactory(DataclassFactory[Order]):
-    __random_seed__ = 42  # seeds cls.__random__ and cls.__faker__ at class creation
+from polyfactory import Use
+from polyfactory.factories.dataclass_factory import DataclassFactory
+from polyfactory.pytest_plugin import register_fixture
 
 
-OrderFactory.seed_random(42)  # re-seed at runtime before a test or build
-```
-
-Set `__random_seed__` (or call `Factory.seed_random(seed)` / `__faker__.seed_instance(seed)` on a custom `__faker__ = Faker(locale="en_US")`) when test assertions depend on the exact generated values. Never pass `Faker(seed=...)` — `Faker.__init__` ignores a `seed` keyword argument without seeding.
-
-Core `BaseFactory` configuration attributes:
-
-- `__model__`: target model class (inferred from a single concrete generic argument when omitted).
-- `__check_model__ = True`: validates that `Use`, `PostGenerated`, `Ignore`, and `Require` attribute names exist on `__model__`.
-- `__random_seed__`: integer seed passed to `cls.seed_random(...)` during class creation.
-- `__use_defaults__ = False`: when `True`, prefers model field defaults / `default_factory` over generated values.
-- `__use_examples__ = False`: when `True`, picks from field annotation metadata `examples` (for example `pydantic.Field(examples=[...])` or `Annotated[T, msgspec.Meta(examples=[...])]`).
-- `__allow_none_optionals__ = True`: when `True`, optional fields (`T | None`) randomly produce `None`; set `False` to always populate `T`.
-- `__set_as_default_factory_for_type__ = False`: when `True`, registers the factory globally for nested fields of type `__model__`.
-- `__faker__` and `__random__`: the factory's `Faker` and `random.Random` instances.
-
-### Default factory registration
-
-```python
+@register_fixture
 class CustomerFactory(DataclassFactory[Customer]):
     __set_as_default_factory_for_type__ = True
 
 
-@dataclass
-class Order:
-    id: int
-    customer: Customer  # automatically populated by CustomerFactory.build()
-
-
-class OrderFactory(DataclassFactory[Order]):
-    pass
-```
-
-When `__set_as_default_factory_for_type__ = True`, polyfactory uses that factory whenever the type appears as a field on another model — no manual nesting required.
-
-### Pytest fixture from a factory
-
-```python
-from polyfactory.pytest_plugin import register_fixture
-from polyfactory.factories.dataclass_factory import DataclassFactory
-
-
 @register_fixture
 class OrderFactory(DataclassFactory[Order]):
-    pass
+    customer = Use(CustomerFactory.build)
 
 
 def test_order_total(order_factory: type[OrderFactory]) -> None:
@@ -167,54 +85,18 @@ def test_order_total(order_factory: type[OrderFactory]) -> None:
     assert order.total_cents >= 0
 ```
 
-`@register_fixture` returns the class unchanged and injects a pytest fixture into the caller's module. The fixture name is the snake-cased class name and its value is the factory class.
-
-### Cross-model relationships
-
-```python
-from polyfactory import Use
-from polyfactory.pytest_plugin import register_fixture
-
-
-@register_fixture
-class CustomerFactory(DataclassFactory[Customer]):
-    __set_as_default_factory_for_type__ = True
-
-
-@register_fixture
-class OrderFactory(DataclassFactory[Order]):
-    customer = Use(CustomerFactory.build)  # explicit local override
-```
-
-`__set_as_default_factory_for_type__ = True` lets Polyfactory populate nested `Customer` fields with `CustomerFactory`. Use `Use(CustomerFactory.build)` when one parent factory needs an explicit local override.
+`@register_fixture` returns the class unchanged and injects a snake-cased fixture (`order_factory`) into the calling module. Setting `__set_as_default_factory_for_type__ = True` populates nested fields of that model across factories automatically.
 
 <workflow>
 
 ## Workflow
 
-### Step 1: Pick the factory base
-
-Match the base to your model backend (table above). A mismatched base fails during factory class creation. If your project uses multiple backends (e.g., Pydantic for HTTP DTOs + msgspec for internal events), import each base separately and don't try to share a factory across backends.
-
-### Step 2: Define one factory per model
-
-Subclass the appropriate base with one concrete generic argument and let Polyfactory infer `__model__`. Set `__model__` explicitly only when the generic declaration cannot identify exactly one model. Keep factories in `tests/factories.py` or `tests/<feature>/factories.py`, outside production code paths.
-
-### Step 3: Customize only what the test cares about
-
-If a field can take any valid value, leave it for the factory to randomize. Override (literal value or `Use(...)`) only fields the assertion depends on. Tests that pin every field defeat the purpose of using a factory.
-
-### Step 4: Register as a pytest fixture (if used widely)
-
-For factories used in many tests, decorate with `@register_fixture` in a pytest-discovered module and consume the snake-cased fixture name. For one-off use, call `Factory.build()` directly inline.
-
-### Step 5: Wire cross-model relationships
-
-Set `__set_as_default_factory_for_type__ = True` on a base factory and let nested fields be populated automatically, or use `Use(OtherFactory.build)` for a local relationship override.
-
-### Step 6: Pin determinism only when needed
-
-Tests that assert on specific generated values need `__random_seed__` (or `Factory.seed_random(seed)` per test). Tests that assert on shape or invariants (e.g., `total >= 0`) should not — leaving randomization on widens coverage across runs.
+1. **Pick the factory base** matching the model backend (table above). Do not share one factory base across mixed backends.
+2. **Define one factory per model** under `tests/factories.py` or `tests/<feature>/factories.py` using one concrete generic argument (`MsgspecFactory[MyDTO]`).
+3. **Customize only asserted fields** with literals or `Use(...)`; leave unasserted fields randomized.
+4. **Register shared factories** with `@register_fixture` in `conftest.py` or a pytest-discovered test module; call `.build()` inline for one-offs.
+5. **Wire nested relationships** via `__set_as_default_factory_for_type__ = True` or explicit `Use(ChildFactory.build)`.
+6. **Pin determinism only when needed** with `__random_seed__` or `Factory.seed_random(seed)`.
 
 </workflow>
 
@@ -222,16 +104,14 @@ Tests that assert on specific generated values need `__random_seed__` (or `Facto
 
 ## Guardrails
 
-- **Import from concrete submodules for `mypy`/`pyright` and runtime safety.** `polyfactory.factories.__all__` only exports `BaseFactory`, `DataclassFactory`, and `TypedDictFactory`. Import `ModelFactory` from `polyfactory.factories.pydantic_factory`, `MsgspecFactory` from `polyfactory.factories.msgspec_factory`, `SQLAlchemyFactory` from `polyfactory.factories.sqlalchemy_factory`, `register_fixture` from `polyfactory.pytest_plugin`, and `post_generated` from `polyfactory.decorators`.
-- **Use one concrete generic argument or set `__model__`.** Polyfactory infers `__model__` from `DataclassFactory[Order]`; an unparameterized concrete factory without `__model__` raises `ConfigurationException` during class creation.
-- **Don't override fields you're about to assert on with random values.** Either pin the value (`status = "pending"`) or assert on shape, not both.
-- **Don't reuse `__random_seed__` across factories that share a Faker instance.** They will collide and produce unexpected duplicates. Use a different seed per factory or a single shared seeded `__faker__` (via `__faker__.seed_instance(seed)`).
-- **Use the right base for the backend.** `ModelFactory` on a `msgspec.Struct` raises `ConfigurationException`; use `MsgspecFactory`.
-- **Factories belong under `tests/`.** Importing them from production modules ties test data to runtime code and is a refactor hazard.
-- **`coverage()` is not a Cartesian-product generator.** It emits a minimal representative set and reuses exhausted field variants; use Hypothesis for exhaustive input-space exploration.
-- **`__allow_none_optionals__` is boolean.** `True` allows random `None` values during `build()`; `False` always generates the wrapped type. It is not a probability.
-- **Instantiate `Ignore()` and `Require()`, and place `@post_generated` above `@classmethod`.** Because `Ignore` and `Require` are classes, assigning `field = Ignore` causes `build()` to invoke `Ignore()` as a callable and assign the marker object as the field value; stacking `@classmethod` above `@post_generated` raises `TypeError` at decoration time.
-- **Async methods persist data.** `create_async()` and `create_batch_async()` require `__async_persistence__` or a backend factory that supplies it. Polyfactory has no `build_async()`.
+- **Import from concrete submodules.** `polyfactory.factories.__all__` exports only `BaseFactory`, `DataclassFactory`, and `TypedDictFactory`; concrete submodule imports keep runtime and `mypy`/`pyright` clean.
+- **Supply one concrete generic argument or explicit `__model__`.** An unparameterized concrete factory raises `ConfigurationException`.
+- **Do not mutate global provider registries carelessly.** `BaseFactory.add_provider(type_, fn)` registers a process-wide provider shared across every factory subclass; prefer per-factory `get_provider_map()` overrides or clean up global state in fixtures.
+- **Never pass `Faker(seed=...)`.** `Faker.__init__` ignores `seed`; use `__random_seed__`, `Factory.seed_random(seed)`, or `__faker__.seed_instance(seed)`. Do not share one seed across factories that share a Faker instance.
+- **Factories belong under `tests/`.** Never import test factories from production modules or reuse them for production seeding.
+- **`coverage()` is not exhaustive.** It emits a minimal representative set and reuses exhausted variants; use Hypothesis for property-based input exploration.
+- **Instantiate `Ignore()` and `Require()`, and place `@post_generated` above `@classmethod`.** Passing the uninstantiated class assigns the marker object as the field value; inverting decorator order raises `TypeError`.
+- **Async methods persist data.** `create_async()` / `create_batch_async()` require `__async_persistence__` or a backend session; there is no `build_async()`.
 
 </guardrails>
 
@@ -239,48 +119,33 @@ Tests that assert on specific generated values need `__random_seed__` (or `Facto
 
 ## Validation Checkpoint
 
-Before delivering polyfactory code, verify:
-
-- [ ] Factory base matches the model backend (Pydantic → `ModelFactory`, dataclass → `DataclassFactory`, msgspec → `MsgspecFactory`, attrs → `AttrsFactory`).
-- [ ] Each factory has one concrete generic model argument or an explicit `__model__`.
-- [ ] Factories live under `tests/` (or a sibling test-only module), never in production code.
-- [ ] Fields overridden in the factory match what the test asserts on; fields the test does not care about are left for randomization.
-- [ ] If the test asserts on exact values, `__random_seed__` is set; otherwise it is not.
-- [ ] `@register_fixture` is used for factories shared across more than ~2 test files; one-offs call `.build()` inline.
-- [ ] Cross-model relationships use `__set_as_default_factory_for_type__` or `Use(OtherFactory.build)`.
-- [ ] `register_fixture` is invoked in a pytest-discovered module.
-- [ ] Async factory calls use `create_async()` / `create_batch_async()` only when persistence is configured.
+- [ ] Factory base matches the model backend and is imported from its concrete submodule.
+- [ ] Each factory has one concrete generic model argument or explicit `__model__` and lives under `tests/`.
+- [ ] Only asserted fields are pinned; `Ignore()` / `Require()` are instantiated; `@post_generated` sits above `@classmethod`.
+- [ ] `__random_seed__` is set only when assertions depend on exact generated values.
+- [ ] `@register_fixture` is called in a pytest-discovered module for shared factories.
+- [ ] Async persistence calls (`create_async()`) have `__async_persistence__` or `__async_session__` configured.
 
 </validation>
 
 <example>
 
-## Example: Litestar handler test with msgspec DTOs and polyfactory
+## Example: Litestar Handler Test with msgspec DTOs
 
 ```python
-# tests/factories.py
 from polyfactory.factories.msgspec_factory import MsgspecFactory
+from polyfactory.pytest_plugin import register_fixture
 
-from myapp.events import OrderCreatedEvent  # msgspec.Struct
+from myapp.events import OrderCreatedEvent
 
 
+@register_fixture
 class OrderCreatedEventFactory(MsgspecFactory[OrderCreatedEvent]):
     pass
 ```
 
 ```python
-# tests/conftest.py
-from polyfactory.pytest_plugin import register_fixture
-
-from tests.factories import OrderCreatedEventFactory
-
-
-register_fixture(OrderCreatedEventFactory)
-```
-
-```python
-# tests/test_orders.py
-from __future__ import annotations  # consumer module - fine to use future annotations
+from __future__ import annotations
 
 import msgspec
 import pytest
@@ -301,32 +166,19 @@ async def test_create_order_emits_event(
     assert response.json()["id"] == payload.id
 ```
 
-The factory provides a fully-populated, validation-passing `OrderCreatedEvent`; the test focuses on the request/response contract instead of constructing fake data inline.
-
 </example>
-
----
 
 ## References Index
 
-For detailed guides, refer to the following documents in `references/`:
-
-- **[Factories](references/factories.md)** — Per-backend factory bases, model inference, randomization control, `PostGenerated`, model coverage, persistence protocols, and SQLAlchemy persistence behavior (3.3+).
-- **[Pytest integration](references/pytest-integration.md)** — `@register_fixture`, separate registration from `conftest.py`, fixture scoping and naming, collection boundaries, and async persistence.
-- **[Litestar patterns](references/litestar-patterns.md)** — Using factories with `TestClient` / `AsyncTestClient`, parametrizing handler tests via `coverage()`, integrating with `litestar-testing` fixtures, msgspec DTOs, advanced-alchemy model factories, and SAQ task payload generation.
-
----
+- **[Factories](references/factories.md)** — Per-backend bases, field customization, determinism, forward-reference overrides, `coverage()`, persistence protocols, and SQLAlchemy 3.3+ behavior.
+- **[Pytest integration](references/pytest-integration.md)** — `@register_fixture`, registration from `conftest.py`, fixture scoping and naming, collection boundaries, and async persistence.
+- **[Litestar patterns](references/litestar-patterns.md)** — `TestClient` / `AsyncTestClient` payloads, `coverage()` parametrization, `advanced-alchemy` model factories, SAQ payloads, and Channels events.
 
 ## Official References
 
 - <https://github.com/litestar-org/polyfactory>
 - <https://pypi.org/project/polyfactory/>
 - <https://polyfactory.litestar.dev/>
-- <https://polyfactory.litestar.dev/usage/index.html>
-- <https://polyfactory.litestar.dev/usage/library_factories/index.html>
-- <https://polyfactory.litestar.dev/usage/decorators.html>
-- <https://polyfactory.litestar.dev/usage/fixtures.html>
-- <https://polyfactory.litestar.dev/usage/configuration.html>
 
 ## Shared Styleguide Baseline
 

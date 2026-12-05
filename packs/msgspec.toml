@@ -1,0 +1,18 @@
+retired_symbols = [
+  "Meta(rename=",
+]
+
+[pack]
+name = "msgspec"
+detect_dependencies = ["msgspec"]
+languages = ["python"]
+
+[rules]
+struct-gc-false-container = "required"
+bypassed-serializer = "scored"
+dict-shadow-struct = "scored"
+
+[fakes."msgspec.Struct"]
+fake = "polyfactory.factories.msgspec_factory.MsgspecFactory"
+note = "Generate realistic msgspec.Struct fixtures with MsgspecFactory instead of ad-hoc dicts."
+language = "python"

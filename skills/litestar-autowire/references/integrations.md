@@ -79,8 +79,9 @@ config = AutowireConfig(
 
 The loader runs once for each existing
 `<feature_package>.<configured_module>` target. `modules` accepts a string or
-iterable. `loader` accepts a callable or a `pkg.module:callable` string; dotted
-attribute syntax is also resolved by 0.2.0, but prefer the explicit colon form.
+iterable. `loader` accepts a callable or a dotted string resolved by
+`resolve_dotted_callable` in either `pkg.module:callable` or `pkg.module.callable`
+form (prefer the explicit colon form).
 
 Absent target modules are skipped. Missing dependencies inside an existing
 target are re-raised. If the loader returns an `int`, Autowire adds it to the
@@ -115,18 +116,58 @@ router instantiation.
 Use the Dishka integration only when the project already uses Dishka:
 
 ```python
-from litestar_autowire import AutowireConfig
+from litestar import Router
+from litestar_autowire import AutowireConfig, AutowireLoader
 
 config = AutowireConfig(
     domain_packages=["my_app.domains"],
     integrations=["dishka"],
 )
+
+# Combine a custom router_class with queues or Dishka + AutowireLoader:
+combined_config = AutowireConfig(
+    domain_packages=["my_app.domains"],
+    router_class=Router,
+    integrations=[
+        "dishka",
+        AutowireLoader(
+            name="scheduled_jobs",
+            modules="jobs",
+            loader="my_app.scheduler:register_jobs",
+        ),
+    ],
+)
 ```
 
 Install `litestar-autowire[dishka]`. The integration selects
-`dishka.integrations.litestar.DishkaRouter` only when `router_class` is unset.
+`dishka.integrations.litestar.DishkaRouter` only when `router_class` is unset;
+if you supply a custom `router_class`, `DishkaIntegration` preserves it (use a
+`DishkaRouter` subclass when combining custom router defaults with Dishka).
 It does not create a Dishka container or call `setup_dishka()`. A missing
 Dishka extra raises `RuntimeError`; dependency failures within Dishka propagate.
+
+### Plugin ordering & co-locating `FromDishka` and `NamedDependency`
+
+- **Register `AutowirePlugin` before `SecurityPlugin`**: `SecurityPlugin` compiles route `auth` policies and exclusions during its `on_app_init`, so `AutowirePlugin` must run first to populate discovered controllers on `AppConfig.route_handlers`.
+- **Co-locating `FromDishka` and `NamedDependency`**: `DishkaRouter` extracts only `FromDishka[T]` parameters when wrapping controller handlers and leaves `NamedDependency[T]` (such as `CurrentUser[User]`, `Principal`, `SecurityContext`, or Litestar `Provide` dependencies) intact for Litestar's native DI:
+
+```python
+from dishka.integrations.litestar import FromDishka
+from litestar import Controller, get
+from litestar.di import NamedDependency
+
+
+class AccountController(Controller):
+    path = "/accounts"
+
+    @get("/me")
+    async def me(
+        self,
+        accounts: FromDishka[AccountService],
+        current_user: NamedDependency[User],
+    ) -> UserProfile:
+        return await accounts.profile_for(current_user.id)
+```
 
 ### Dishka controller gotchas
 

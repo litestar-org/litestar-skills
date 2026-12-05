@@ -5,232 +5,65 @@ description: "Use when working with test_*.py, conftest.py, litestar.testing, Te
 
 # litestar-testing
 
-Litestar-specific testing patterns built on pytest + anyio. Covers:
-
-- `TestClient` vs `AsyncTestClient` — constructor options, lifespan, and when to use each
-- `create_test_client` and `create_async_test_client` — inline app factories for isolated handler/controller tests
-- `@pytest.mark.anyio` setup and `pytest-asyncio` coexistence rules
-- App + lifespan fixtures (`on_startup` / `on_shutdown` / `lifespan`)
-- Mocking Guards and overriding DI dependencies (native `Provide` and Dishka `Provider`)
-- Session testing with `set_session_data` and `get_session_data`
-- WebSocket testing with `websocket_connect` and `WebSocketTestSession`
-- Unit-testing Guards and dependencies with `RequestFactory`
-- Live server subprocess testing with `subprocess_async_client` and `subprocess_sync_client`
-- Integration with `pytest-databases` (see `../pytest-databases/SKILL.md`) and `polyfactory` (see `../polyfactory/SKILL.md`)
-- Autowire discovery and cache isolation (see `../litestar-autowire/references/testing.md`)
-
-For JS-side testing (Vitest, Testing Library, Playwright), use the upstream Vitest docs and Litestar's own JS examples. Out of scope here.
+Litestar testing patterns built on `pytest` + `anyio`: `AsyncTestClient` / `TestClient`, `create_async_test_client`, lifespan fixtures, DI overrides (`Provide` and Dishka), Guard/session/WebSocket/SSE/`ChannelsPlugin` testing, `RequestFactory`, and `subprocess_async_client`. For Vitest and Testing Library, see [`../litestar-styleguide/references/testing.md`](../litestar-styleguide/references/testing.md).
 
 ## Code Style Rules
 
-- PEP 604 unions: `T | None`, never `Optional[T]`
-- Test modules MAY use `from __future__ import annotations` — they are pure consumer code.
-- Function-based tests (not class-based)
-- One assertion concern per test
-- Async Litestar tests use `@pytest.mark.anyio` by default; do not mix AnyIO and `pytest-asyncio` auto modes.
-- Prefer `AsyncTestClient` for new code; `TestClient` only for legacy / sync-only flows.
-- Always enter test clients as context managers (`async with AsyncTestClient(...)` / `with TestClient(...)`) — `LifeSpanHandler` only runs inside `__aenter__` / `__enter__`, so without a context manager `on_startup`, `on_shutdown`, and `lifespan` hooks never execute.
+- Follow [`../litestar-styleguide/references/python.md`](../litestar-styleguide/references/python.md) and [`../litestar-styleguide/references/testing.md`](../litestar-styleguide/references/testing.md) (function-based tests, `@pytest.mark.parametrize` over loops, one assertion concern per test).
+- Use `@pytest.mark.anyio` with a **session-scoped** `anyio_backend` fixture returning `"asyncio"`; never mix AnyIO and `pytest-asyncio` auto modes.
+- Prefer `AsyncTestClient[Litestar]` for new tests; always enter `AsyncTestClient` / `TestClient` as a context manager (`async with` / `with`) so `LifeSpanHandler` runs `on_startup`, `on_shutdown`, and plugin `lifespan` hooks.
+- Prefer official test doubles (`AsyncTestClient`, `RequestFactory`, `MemoryChannelsBackend`, `MemoryStore`, `InMemoryBackend`, `InMemoryQueueBackend`, `ImmediateExecutionBackend`, `InMemorySecurityBackend`, `pytest-databases`) over ad-hoc mocks. When `flow` is installed, run `flow inspect fakes` to list registered ecosystem fakes and `flow health scan --changed-only --format json` before opening a PR (both are optional; fall back to `pytest` / `ruff` when `flow` is absent).
 
 ## Quick Reference
 
-### TestClient vs AsyncTestClient
+### `AsyncTestClient` vs `TestClient`
 
-| Client | Base Class | Context Manager | Session Helpers | WebSocket Connect |
+| Client | Base Class | Lifespan Entry | Sessions | WebSockets |
 | --- | --- | --- | --- | --- |
-| `AsyncTestClient` | `httpx.AsyncClient`, `BaseTestClient` | `async with AsyncTestClient(app=app) as client:` | `await client.set_session_data(...)` / `await client.get_session_data()` | `with await client.websocket_connect("/ws") as ws:` |
-| `TestClient` | `httpx.Client`, `BaseTestClient` | `with TestClient(app=app) as client:` | `client.set_session_data(...)` / `client.get_session_data()` | `with client.websocket_connect("/ws") as ws:` |
+| `AsyncTestClient[Litestar]` | `httpx.AsyncClient` | `async with AsyncTestClient(app=app) as client:` | `await client.set_session_data(...)` / `get_session_data()` | `with await client.websocket_connect("/ws") as ws:` |
+| `TestClient[Litestar]` | `httpx.Client` | `with TestClient(app=app) as client:` | `client.set_session_data(...)` / `get_session_data()` | `with client.websocket_connect("/ws") as ws:` |
 
-Both clients accept the same constructor parameters:
+Core constructor kwargs (shared by `create_async_test_client` / `create_test_client`):
 
-```python
-from litestar.testing import AsyncTestClient, TestClient
+- `base_url="http://testserver.local"` (must contain `.` or emits `UserWarning`)
+- `raise_server_exceptions=True` (`False` converts unhandled exceptions to HTTP 500)
+- `backend="asyncio"` (`"asyncio"` | `"trio"`), `backend_options=None`
+- `session_config=None` (required when calling `set_session_data` / `get_session_data`)
+- `root_path=""`, `timeout=None`, `cookies=None`
 
-AsyncTestClient(
-    app=app,
-    base_url="http://testserver.local",  # Must contain a dot ('.') or UserWarning is emitted
-    raise_server_exceptions=True,  # False wraps unhandled server exceptions as HTTP 500 responses
-    root_path="",
-    backend="asyncio",  # "asyncio" | "trio"
-    backend_options=None,
-    session_config=None,  # Required for get_session_data() / set_session_data()
-    timeout=None,
-    cookies=None,
-)
-```
+Both set `follow_redirects=True` and `headers={"user-agent": "testclient"}`. Template responses attach `response.template` and `response.context`.
 
-Both set `follow_redirects=True` and `headers={"user-agent": "testclient"}` by default. When testing template responses, `TestClientTransport` populates `response.template` and `response.context` on the returned `httpx.Response`.
+### Overriding DI & Testing Guards (Match Your Stack)
 
-```python
-from litestar.testing import AsyncTestClient
+Litestar has no mutable `app.dependency_overrides` registry; construct a fresh app or use `create_async_test_client` with replacement providers:
 
+- **Native DI (`Provide` + `NamedDependency`)**: Pass replacement `dependencies={"svc": Provide(lambda: fake, sync_to_thread=False)}` to `create_app(...)` or `create_async_test_client(...)`. Always pass explicit `sync_to_thread=False` on sync test providers to avoid `LitestarWarning`.
+- **Dishka (`Provider` + `make_async_container`)**: Pass override providers *after* `LitestarProvider()` and production providers (`make_async_container(LitestarProvider(), AppProvider(), FakeProvider())`). Handlers using `FromDishka[T]` require `@inject` / `DishkaRouter` + `setup_dishka(container, app)`.
+- **Guards**: Test real guards via fake identity providers on a fresh app, or unit-test directly with `RequestFactory().get("/admin", user=...)` (populates `scope["litestar_app"]`).
 
-async def test_index(async_client: AsyncTestClient) -> None:
-    resp = await async_client.get("/")
-    assert resp.status_code == 200
-```
+### Sessions, WebSockets, SSE, Channels, & Subprocess Clients
 
-```python
-from litestar.testing import TestClient
-
-
-def test_index(client: TestClient) -> None:
-    resp = client.get("/")
-    assert resp.status_code == 200
-```
-
-### `create_test_client` and `create_async_test_client`
-
-For isolated route handler, controller, or router tests without bootstrapping the full application factory, use `create_async_test_client(route_handlers=..., **litestar_and_client_kwargs)` (or `create_test_client` for sync tests). Both build a `Litestar` instance and return a configured test client.
-
-```python
-import pytest
-from litestar import get
-from litestar.testing import create_async_test_client
-
-
-@get("/health")
-async def health_check() -> dict[str, str]:
-    return {"status": "ok"}
-
-
-@pytest.mark.anyio
-async def test_health_check() -> None:
-    async with create_async_test_client(route_handlers=health_check) as client:
-        resp = await client.get("/health")
-        assert resp.status_code == 200
-        assert resp.json() == {"status": "ok"}
-```
-
-### anyio vs pytest-asyncio Setup
-
-```python
-# conftest.py
-import pytest
-
-
-@pytest.fixture(scope="session")
-def anyio_backend() -> str:
-    return "asyncio"
-```
-
-Prefer `@pytest.mark.anyio` because Litestar's internal concurrency model is built on AnyIO. Do not mix `@pytest.mark.anyio` and `@pytest.mark.asyncio` in the same test module.
-
-### App + Lifespan Fixture
-
-```python
-# conftest.py
-from collections.abc import AsyncGenerator
-import pytest
-from litestar import Litestar
-from litestar.testing import AsyncTestClient
-
-from app import create_app
-
-
-@pytest.fixture
-async def app() -> Litestar:
-    return create_app()
-
-
-@pytest.fixture
-async def async_client(app: Litestar) -> AsyncGenerator[AsyncTestClient[Litestar], None]:
-    async with AsyncTestClient(app=app) as client:
-        yield client
-```
-
-`async with AsyncTestClient(...)` enters `LifeSpanHandler`, firing `on_startup` / `on_shutdown` hooks and plugin `lifespan` context managers (Vite, SAQ, SQLAlchemy, Channels, etc.). Without the context manager, `LifeSpanHandler` is never entered and startup/shutdown hooks never run.
-
-### Mocking Guards & Overriding DI Dependencies (Match Your Stack)
-
-Guards are functions of `(connection: ASGIConnection, route_handler: BaseRouteHandler) -> None | Awaitable[None]`. Test the real guard with fake identity or authorization providers, or unit-test the guard directly with `RequestFactory`. Build a fresh app with replacement providers; Litestar has no mutable `app.dependency_overrides` registry.
-
-- **Option A — Litestar Built-in DI (`Provide` + `NamedDependency`)**: Pass replacement `Provide` entries to `create_app(dependencies=...)` or `create_async_test_client(..., dependencies=...)`. Handler parameters resolved by name must use `NamedDependency[T]`. For synchronous test providers, always specify `sync_to_thread=False` (or `True`) to avoid `LitestarWarning`.
-- **Option B — Dishka DI (`Provider` + `make_async_container`)**: Subclass `Provider` in tests and pass the test provider *after* `LitestarProvider()` and production providers in `make_async_container(LitestarProvider(), AppProvider(), FakeEmailProvider(mock_email))` — later providers override earlier ones for matching return types. Route handlers using `FromDishka[T]` must be decorated with `@inject` (or `@inject_websocket`, or registered on a `DishkaRouter`) before calling `setup_dishka(container=container, app=app)`. See [Async Testing](references/async_testing.md) for full `FakeEmailProvider` and `dishka_client` fixture patterns.
-
-```python
-from collections.abc import AsyncGenerator
-from unittest.mock import AsyncMock
-
-import pytest
-from litestar import post
-from litestar.di import NamedDependency, Provide
-from litestar.testing import AsyncTestClient, create_async_test_client
-
-
-@post("/notify")
-async def notify_handler(email_service: NamedDependency[AsyncMock]) -> dict[str, bool]:
-    await email_service.send("user@example.com")
-    return {"sent": True}
-
-
-@pytest.fixture
-async def client_with_email() -> AsyncGenerator[tuple[AsyncTestClient, AsyncMock], None]:
-    fake_email = AsyncMock()
-    async with create_async_test_client(
-        route_handlers=[notify_handler],
-        dependencies={
-            "email_service": Provide(lambda: fake_email, sync_to_thread=False),
-        },
-    ) as client:
-        yield client, fake_email
-```
-
-### Session, WebSocket, SSE, and `ChannelsPlugin` Testing
-
-- **Sessions**: Pass the same `session_config` (`ServerSideSessionConfig` or `CookieBackendConfig`) to both `middleware=[session_config.middleware]` and `session_config=session_config` on `AsyncTestClient` / `TestClient` (omitting `session_config` raises `ImproperlyConfiguredException`). Call `await client.set_session_data(...)` / `await client.get_session_data()` on `AsyncTestClient` (sync on `TestClient`).
-- **WebSockets (`websocket_connect`)**: On `AsyncTestClient`, `websocket_connect` is `async def` and returns a **synchronous** `WebSocketTestSession` context manager (`with await client.websocket_connect("/ws") as ws:`). Server close causes `ws.receive*()` to raise `WebSocketDisconnect`.
-- **SSE (`ServerSentEvent`)**: Stream events via `async with client.stream("GET", "/sse") as resp:` and `resp.aiter_lines()`.
-- **`ChannelsPlugin`**: Enter `async with create_async_test_client(plugins=[ChannelsPlugin(backend=MemoryChannelsBackend(), channels=["alerts"], create_ws_route_handlers=True)]) as client:`, publish with `channels_plugin.publish(...)`, and read via `websocket_connect` or `start_subscription`.
-
-See [Async Testing](references/async_testing.md) for full runnable examples of session tests, WebSockets/SSE/Channels, `RequestFactory`, `subprocess_async_client`, `pytest-databases` wiring, request bodies, and `@pytest.mark.parametrize`.
-
-### Unit Testing with `RequestFactory` & Live Subprocess Clients
-
-- **`RequestFactory`**: Construct real `litestar.connection.Request` instances for unit-testing Guards or dependencies without ASGI transport (`factory = RequestFactory(); req = factory.get("/admin", user={"role": "viewer"})`; populates `scope["litestar_app"]` automatically).
-- **`subprocess_async_client` / `subprocess_sync_client`**: Boot `litestar --app <app> run` and yield a live `httpx` client (`async with subprocess_async_client(workdir=tmp_path, app="main:app") as client:`). See [Async Testing](references/async_testing.md).
-
-### Request Bodies & HTTP Fixtures Summary
-
-| Body Type | Pass via |
+| Surface | Idiom |
 | --- | --- |
-| JSON / Form / Raw | `json={...}` / `data={...}` / `content=b"..."` |
-| Multipart | `files={"file": ("name.txt", b"content", "text/plain")}` |
-| HTMX / Headers / Coverage | `headers={"HX-Request": "true"}` · `pytest --cov=src --cov-fail-under=90` |
+| **Sessions** | Pass the same `session_config` to both `middleware=[session_config.middleware]` and `AsyncTestClient(..., session_config=session_config)` |
+| **WebSockets** | `with await async_client.websocket_connect("/ws") as ws:` — `WebSocketTestSession` methods are sync; server close raises `WebSocketDisconnect` |
+| **SSE** | `async with client.stream("GET", "/sse") as resp:` then `async for line in resp.aiter_lines():` |
+| **Channels** | `ChannelsPlugin(backend=MemoryChannelsBackend(), channels=["alerts"], create_ws_route_handlers=True)` |
+| **Live Server** | `async with subprocess_async_client(workdir=tmp_path, app="main:app") as client:` |
+| **Bodies / HTMX** | `json={...}`, `data={...}`, `content=b"..."`, `files={"file": ("a.txt", b"x", "text/plain")}`, `headers={"HX-Request": "true"}` |
+
+See [Async Testing](references/async_testing.md) for runnable fixtures and [Isolation & Lifecycles](references/isolation-and-lifecycles.md) for `BlockingPortal` pool teardown, Dishka `ContextVar` isolation, two-event-loop `getfixturevalue`, `LoggingConfig.configure`, and mypyc driver proxying.
 
 <workflow>
 
 ## Workflow
 
-### Step 1: Set Up anyio Backend
-
-Add `anyio_backend` fixture to `conftest.py` returning `"asyncio"`. Mark async tests with `@pytest.mark.anyio`.
-
-### Step 2: App + Client Fixtures
-
-Build an `app` fixture that returns a fresh `Litestar` instance per test (or per session if no shared state). Build an `async_client` fixture that wraps the app in `AsyncTestClient` via `async with` (or use `create_async_test_client` for isolated handler/controller tests).
-
-### Step 3: Add Database Fixtures
-
-If the app talks to a DB, layer in `pytest-databases` (`postgres_service`, `mysql_service`, etc.) and pass connection details into the app config. See `../pytest-databases/SKILL.md`.
-
-### Step 4: Override DI for Externals
-
-Mock `EmailService`, HTTP clients, and other side-effect-laden dependencies by constructing a fresh app or test client with replacement `Provide` instances (or a Dishka override `Provider` passed to `make_async_container`). Avoid real network calls in tests.
-
-### Step 5: Test Guards and Sessions
-
-Build a fresh app with fake identity providers, use `RequestFactory` to unit-test Guards directly, and pass `session_config` to the test client when seeding or asserting session state via `set_session_data` / `get_session_data`.
-
-### Step 6: Write Tests
-
-- One assertion concern per test.
-- Use `@pytest.mark.parametrize` for input variations.
-- Use `AsyncTestClient` for new code (`with await client.websocket_connect(...) as ws:` for WebSockets).
-- Include HTMX / Inertia headers when testing those paths.
-
-### Step 7: Verify Coverage
-
-`pytest --cov=src --cov-fail-under=90`. Cover handlers, services, Guards, and at least one happy-path + one error-path per route.
+1. Add a session-scoped `anyio_backend` fixture returning `"asyncio"` in `conftest.py` and mark async tests with `@pytest.mark.anyio`.
+2. Provide fresh `app` and `async with AsyncTestClient(app=app)` fixtures (or `create_async_test_client` for isolated controller/handler tests).
+3. Layer in `pytest-databases` fixtures (`postgres_service`, `redis_service`, etc.) lazily only for tests that request them — never from unconditional `autouse=True` fixtures.
+4. Override external I/O via DI (`Provide` or Dishka `Provider`) and use first-party test doubles (`InMemoryBackend`, `InMemoryQueueBackend`, `InMemorySecurityBackend`).
+5. Parametrize input variations with `@pytest.mark.parametrize` (no `for` loops inside test bodies) and cover both HTMX (`HX-Request: true`) and error paths.
+6. Run `pytest --cov=src --cov-fail-under=90` (plus optional `flow health scan --changed-only --format json` when `flow` is available).
 
 </workflow>
 
@@ -238,19 +71,15 @@ Build a fresh app with fake identity providers, use `RequestFactory` to unit-tes
 
 ## Guardrails
 
-- **Use `@pytest.mark.anyio` for new Litestar async tests** — keep `pytest-asyncio` only when a project already uses it explicitly, and never mix auto modes.
-- **Always enter `AsyncTestClient` / `TestClient` as a context manager** — without `async with` / `with`, `LifeSpanHandler` never enters and plugin lifespans (Vite, SAQ, SQLAlchemy) do not run.
-- **Prefer `AsyncTestClient` over `TestClient`** for new tests — the async client matches Litestar's runtime model.
-- **Pass `session_config` to the client when using `get_session_data` / `set_session_data`** — omitting `session_config` raises `ImproperlyConfiguredException`.
-- **Await `websocket_connect` on `AsyncTestClient`, then enter `WebSocketTestSession` with sync `with`** — `with await async_client.websocket_connect("/ws") as ws:`; `WebSocketTestSession` methods (`send_json`, `receive_json`, etc.) are synchronous.
-- **Mock side effects via DI override**, not patching — keeps tests isolated from import order and global state.
-- **Build a fresh app for dependency replacements** — Litestar has no mutable dependency-override registry, and shared app mutation races under parallel tests.
-- **Use `pytest-databases` for real DB testing** — never mock SQLAlchemy / sqlspec internals; assertions on mocked queries don't catch real bugs.
-- **Function-based tests** — no class-based test containers unless absolutely needed for shared setup.
-- **One assertion concern per test** — failures should pinpoint a single behavior.
-- **Don't share state between tests** — fresh app + fresh DB per test (or per module with explicit cleanup).
-- **Test the HTMX path with `HX-Request: true`** — handlers that branch on `request.htmx` need both branches covered.
-- **Mock email via `backend="memory"` / `InMemoryBackend`** — see `../litestar-email/SKILL.md`.
+- **Enter test clients as context managers.** Reason: Skipping `async with` / `with` skips `LifeSpanHandler` so startup/shutdown hooks and plugin lifespans never run.
+- **Keep `anyio_backend` at `scope="session"`.** Reason: Function-scoped `anyio_backend` triggers `ScopeMismatch` whenever a session-scoped async fixture is introduced.
+- **Close pools created on `AsyncTestClient`'s `BlockingPortal` loop in lifespan `finally:`.** Reason: `AsyncTestClient` runs ASGI lifespans on a worker-thread event loop; unclosed portal pools leak connections across multi-file suites. See [Isolation & Lifecycles](references/isolation-and-lifecycles.md).
+- **Re-bind worker/request `ContextVar`s inside HTTP middleware when combining Dishka with inline background tasks.** Reason: `BlockingPortal` copies main-loop `ContextVar`s into its thread, causing cross-loop pool hangs.
+- **Never call `request.getfixturevalue(...)` for a session async fixture from inside an `async def` fixture.** Reason: Resolving an uninitialized session async fixture inside a running loop raises `RuntimeError: Runner.run() cannot be called from a running event loop`. Use a sync intermediate fixture.
+- **Never annotate Dishka dependencies as `Inject[T] | None = None`.** Reason: `Union` breaks Dishka's `get_origin(hint) is Annotated` check and exposes an OpenAPI query param; use `param: Inject[T] = cast("Any", None)` for direct `.fn(...)` unit calls.
+- **Isolate `DishkaRouter.register` class mutation.** Reason: `DishkaRouter` wraps `Controller.get_route_handlers` in place; isolated controller unit tests must restore it or call `setup_dishka(test_container, app)`. See `../litestar-autowire/references/testing.md`.
+- **Pass `session_config` to `AsyncTestClient` before calling `get_session_data` / `set_session_data`.** Reason: Omitting it raises `ImproperlyConfiguredException`.
+- **Never mock SQLAlchemy or SQLSpec internals.** Reason: Use `pytest-databases` or in-memory SQLite/DuckDB (or a delegating proxy for mypyc drivers); mocked queries hide SQL bugs.
 
 </guardrails>
 
@@ -258,19 +87,13 @@ Build a fresh app with fake identity providers, use `RequestFactory` to unit-tes
 
 ### Validation Checkpoint
 
-Before delivering Litestar tests, verify:
-
-- [ ] `anyio_backend` fixture returns `"asyncio"`
-- [ ] Async tests use `@pytest.mark.anyio` (no mixed AnyIO / `pytest-asyncio` auto modes)
-- [ ] `AsyncTestClient` / `create_async_test_client` is wrapped in `async with` (lifespan fires)
-- [ ] `session_config` is passed to the test client whenever `get_session_data` / `set_session_data` is called
-- [ ] WebSocket tests on `AsyncTestClient` use `with await client.websocket_connect(...) as ws:`
-- [ ] DI dependencies (email, HTTP clients) are overridden via `Provide` or Dishka `Provider`, not patched
-- [ ] DB-dependent tests use `pytest-databases` fixtures
-- [ ] Guards either pass real auth, use a fresh app with fake identity providers, or are unit-tested with `RequestFactory`
-- [ ] One assertion concern per test; parametrize for input variations
-- [ ] HTMX-targeted handlers have tests with `HX-Request: true`
-- [ ] Coverage gate (`--cov-fail-under`) is set in CI
+- [ ] `anyio_backend` fixture is `scope="session"` and returns `"asyncio"`
+- [ ] `AsyncTestClient[Litestar]` / `create_async_test_client` is entered via `async with`
+- [ ] `session_config` is supplied whenever `get_session_data` / `set_session_data` is used
+- [ ] WebSocket tests use `with await client.websocket_connect(...) as ws:`
+- [ ] External dependencies are overridden via DI or official test doubles (`flow inspect fakes` when available)
+- [ ] Variations use `@pytest.mark.parametrize` rather than `for` loops
+- [ ] `pytest --cov=src --cov-fail-under=90` passes cleanly
 
 </validation>
 
@@ -278,37 +101,28 @@ Before delivering Litestar tests, verify:
 
 ## Example
 
-**Task:** Test an account creation endpoint that hits Postgres, sends a welcome email via SAQ, and is guarded by an auth check.
-
 ```python
 # conftest.py
 from collections.abc import AsyncGenerator
-from unittest.mock import AsyncMock, Mock
 
 import pytest
 from litestar import Litestar
-from litestar.di import Provide
 from litestar.testing import AsyncTestClient
+from litestar_email import EmailConfig
+from litestar_queues import QueueConfig, WorkerConfig
 
 pytest_plugins = ["pytest_databases.docker.postgres"]
 
 
-@pytest.fixture
+@pytest.fixture(scope="session")
 def anyio_backend() -> str:
     return "asyncio"
 
 
 @pytest.fixture
-async def app(postgres_service) -> tuple[Litestar, AsyncMock]:
+async def async_client(postgres_service) -> AsyncGenerator[AsyncTestClient[Litestar], None]:
     from app import create_app
     from app.config import Settings
-
-    fake_queue = AsyncMock()
-    fake_task_queues = Mock()
-    fake_task_queues.get.return_value = fake_queue
-
-    async def provide_fake_task_queues() -> Mock:
-        return fake_task_queues
 
     settings = Settings(
         database_url=(
@@ -316,61 +130,41 @@ async def app(postgres_service) -> tuple[Litestar, AsyncMock]:
             f"@{postgres_service.host}:{postgres_service.port}/{postgres_service.database}"
         ),
     )
-    return (
-        create_app(
-            settings=settings,
-            dependencies={
-                "task_queues": Provide(provide_fake_task_queues),
-            },
+    app = create_app(
+        settings=settings,
+        email_config=EmailConfig(backend="memory"),
+        queue_config=QueueConfig(
+            queue_backend="memory",
+            execution_backend="immediate",
+            worker=WorkerConfig(placement="external"),
         ),
-        fake_queue,
     )
-
-
-@pytest.fixture
-async def async_client(
-    app: tuple[Litestar, AsyncMock],
-) -> AsyncGenerator[tuple[AsyncTestClient, AsyncMock], None]:
-    test_app, fake_queue = app
-    async with AsyncTestClient(app=test_app) as client:
-        yield client, fake_queue
+    async with AsyncTestClient(app=app) as client:
+        yield client
 ```
 
 ```python
 # tests/test_accounts.py
 import pytest
-
-
-@pytest.mark.anyio
-async def test_create_account_persists_and_queues_email(async_client):
-    client, fake_queue = async_client
-
-    resp = await client.post(
-        "/api/accounts",
-        json={"email": "alice@example.com", "name": "Alice"},
-    )
-
-    assert resp.status_code == 201
-    body = resp.json()
-    assert body["email"] == "alice@example.com"
-    fake_queue.enqueue.assert_awaited_once()
-    args, kwargs = fake_queue.enqueue.await_args
-    assert args[0] == "send_welcome_email"
-    assert kwargs["email"] == "alice@example.com"
+from litestar import Litestar
+from litestar.testing import AsyncTestClient
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "payload, expected_status",
+    ("payload", "expected_status"),
     [
-        ({"email": "valid@example.com", "name": "Valid"}, 201),
-        ({"email": "", "name": "Valid"}, 400),
-        ({"email": "valid@example.com", "name": ""}, 400),
+        ({"email": "alice@example.com", "name": "Alice"}, 201),
+        ({"email": "", "name": "Alice"}, 400),
+        ({"email": "alice@example.com", "name": ""}, 400),
     ],
 )
-async def test_create_account_validation(async_client, payload, expected_status):
-    client, _ = async_client
-    resp = await client.post("/api/accounts", json=payload)
+async def test_create_account(
+    async_client: AsyncTestClient[Litestar],
+    payload: dict[str, str],
+    expected_status: int,
+) -> None:
+    resp = await async_client.post("/api/accounts", json=payload)
     assert resp.status_code == expected_status
 ```
 
@@ -380,12 +174,15 @@ async def test_create_account_validation(async_client, payload, expected_status)
 
 ## References Index
 
-- **[Async Testing](references/async_testing.md)** — anyio setup, async fixtures, `create_async_test_client`, session/WebSocket/`RequestFactory`/subprocess helpers, and common pitfalls.
+- **[Async Testing](references/async_testing.md)** — `anyio` setup, `create_async_test_client`, sessions, WebSockets, SSE, `ChannelsPlugin`, `RequestFactory`, and `subprocess_async_client`.
+- **[Isolation & Lifecycles](references/isolation-and-lifecycles.md)** — `BlockingPortal` pool cleanup, Dishka `ContextVar` & `Inject[T]` gotchas, two-event-loop `getfixturevalue`, `LoggingConfig.configure`, and mypyc driver proxying.
 - **[litestar](../litestar/SKILL.md)** — Litestar fundamentals.
-- **[pytest-databases](../pytest-databases/SKILL.md)** — Container-based DB fixtures.
-- **[polyfactory](../polyfactory/SKILL.md)** — Model, dataclass, and msgspec test data factories.
-- **[litestar-email](../litestar-email/SKILL.md)** — `backend="memory"` and `InMemoryBackend` for email tests.
-- **[litestar-saq](../litestar-saq/SKILL.md)** — Mocking task queues.
+- **[pytest-databases](../pytest-databases/SKILL.md)** — Clientless container and embedded DB fixtures.
+- **[polyfactory](../polyfactory/SKILL.md)** — Typed model, dataclass, and msgspec test factories.
+- **[litestar-queues](../litestar-queues/SKILL.md)** — `InMemoryQueueBackend` + `ImmediateExecutionBackend` testing.
+- **[litestar-email](../litestar-email/SKILL.md)** — `InMemoryBackend` / `backend="memory"` testing.
+- **[litestar-saq](../litestar-saq/SKILL.md)** — SAQ task queue testing.
+- **[litestar-autowire testing](../litestar-autowire/references/testing.md)** — Cache clearing and `DishkaRouter` isolation.
 
 ## Official References
 

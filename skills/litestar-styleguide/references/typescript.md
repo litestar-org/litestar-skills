@@ -54,7 +54,7 @@ function findUser(id: string): User | null {
 ### Avoid These
 
 ```typescript
-// Never use any - prefer unknown
+// Bad: Using any - prefer unknown
 function bad(data: any) { ... }
 function good(data: unknown) {
   if (typeof data === 'string') { ... }

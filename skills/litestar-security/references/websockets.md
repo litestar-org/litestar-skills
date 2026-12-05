@@ -75,7 +75,18 @@ current authoritative epoch. Password resets and other security changes then
 invalidate outstanding connect tokens.
 
 Local-auth configuration automatically wires its account store for
-handshake-time epoch revalidation.
+handshake-time epoch revalidation. Custom or token-based setups pass an async
+epoch lookup callback directly on `WebSocketSecurityConfig(current_security_epoch=...)`:
+
+```python
+from litestar_security import WebSocketSecurityConfig
+
+ws_config = WebSocketSecurityConfig(
+    allowed_origins=frozenset({"https://app.example.com"}),
+    connect_token_store=connect_token_store,
+    current_security_epoch=fetch_user_security_epoch,
+)
+```
 
 ## Manual Control
 

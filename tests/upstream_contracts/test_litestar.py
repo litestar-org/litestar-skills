@@ -33,6 +33,7 @@ from litestar import (
     Response,
     Router,
     WebSocket,
+    asgi,
     delete,
     get,
     patch,
@@ -189,7 +190,7 @@ from litestar.security.session_auth import SessionAuth
 from litestar.stores.file import FileStore
 from litestar.stores.memory import MemoryStore
 from litestar.stores.registry import StoreRegistry
-from litestar.testing import TestClient
+from litestar.testing import AsyncTestClient, TestClient
 from litestar.types import ASGIApp, Receive, Send
 from litestar.types import Scope as ASGIScope
 
@@ -354,8 +355,8 @@ def test_litestar_app_and_app_config_contract() -> None:
     assert hasattr(CLIPlugin, "server_lifespan")
     assert hasattr(InitPlugin, "on_app_init")
 
-    class ApplicationCore(InitPluginProtocol, CLIPluginProtocol):
-        """Test ApplicationCore plugin implementing InitPluginProtocol and CLIPluginProtocol."""
+    class ApplicationCore(InitPlugin, CLIPlugin):
+        """Test ApplicationCore plugin implementing InitPlugin and CLIPlugin."""
 
         def on_app_init(self, app_config: AppConfig) -> AppConfig:
             app_config.stores = StoreRegistry(stores={"response_cache": MemoryStore()})
@@ -366,7 +367,10 @@ def test_litestar_app_and_app_config_contract() -> None:
         def on_cli_init(self, cli: click.Group) -> None:
             _ = cli
 
-    app = Litestar(plugins=[ApplicationCore()])
+    core_plugin = ApplicationCore()
+    app = Litestar(plugins=[core_plugin])
+    assert app.plugins.get(ApplicationCore) is core_plugin
+    assert app.plugins.get("ApplicationCore") is core_plugin
     assert app.state["service"] == "hub-contract"
     assert app.response_cache_config is not None
     assert app.response_cache_config.default_expiration == 90
@@ -433,6 +437,8 @@ def test_litestar_logging_and_observability_contract() -> None:
     assert logging_config.log_exceptions == "always"
     assert logging_config.disable_stack_trace == {404, ValueError}
     assert logging_config.configure_root_logger is True
+    assert callable(logging_config.configure)
+    assert callable(logging_config.configure())
 
     struct_logging_config = StructLoggingConfig(
         log_exceptions="always",
@@ -507,6 +513,28 @@ def test_litestar_routing_and_datastructures_contract() -> None:
 
     assert issubclass(Controller, object)
     assert issubclass(Router, object)
+
+    @asgi("/mount", is_mount=True, copy_scope=True)
+    async def mounted_asgi_app(scope: ASGIScope, receive: Receive, send: Send) -> None:
+        _ = (scope, receive, send)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        asgi_app = Litestar(route_handlers=[mounted_asgi_app])
+    assert any(route.path == "/mount" for route in asgi_app.routes)
+
+    async_client_params = set(inspect.signature(AsyncTestClient).parameters)
+    assert {
+        "app",
+        "base_url",
+        "raise_server_exceptions",
+        "root_path",
+        "backend",
+        "backend_options",
+        "session_config",
+        "timeout",
+        "cookies",
+    } <= async_client_params
     assert all(
         cls is not None
         for cls in (

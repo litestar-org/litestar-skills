@@ -1,4 +1,4 @@
-# litestar-security — Providers Reference
+# litestar-security — Providers Reference (`0.9.5`)
 
 A provider is where identity is established. Adding one makes its
 authentication mechanism available; route policy decides where that mechanism
@@ -10,14 +10,14 @@ verified principal.
 | Provider | Use for | Configuration |
 | --- | --- | --- |
 | Local accounts | Session cookies, bearer tokens, or hybrid; requires `[argon2]` (plus `[mfa]` for TOTP) | `SecurityConfig(local_auth=LocalAuth.session(...) / .tokens(...) / .hybrid(...))` |
-| OAuth / OpenID Connect | Browser sign-in, account linking, OIDC identity | `SecurityConfig(oauth=OAuthConfig(...))` |
+| OAuth / OpenID Connect | Browser sign-in, account linking, OIDC identity, `303` callback redirects | `SecurityConfig(oauth=OAuthConfig(...))` |
 | OAuth Protected Resource | RFC 9728 `/.well-known/oauth-protected-resource` metadata and `WWW-Authenticate` challenges | `SecurityConfig(protected_resource=ProtectedResourceConfig(...))` |
-| Google IAP | Verifying Google Identity-Aware Proxy JWT assertions | `SecurityConfig(iap=GoogleIAPConfig(...))` |
-| API keys | Machine/service clients with digest-only storage | `SecurityConfig(api_key=APIKeyConfig(...))` |
+| Google IAP | Single or multi-IAP verification (`GoogleIAPConfig`, `GoogleIAPRequestAudience`, federated claims) | `SecurityConfig(iap=GoogleIAPConfig(...) \| [GoogleIAPConfig(...), ...])` |
+| API keys | Machine/service clients with digest-only storage and optional `Bearer` prefix routing | `SecurityConfig(api_key=APIKeyConfig(...))` |
 | Local JWKS | Exposing application public keys for issued JWTs | `SecurityConfig(local_jwks=LocalJWKSConfig(...))` |
 | Service tokens | Validating incoming workload JWTs from external OIDC issuers | `SecurityConfig(service_token=ServiceTokenConfig(...))` |
 | MFA | TOTP, recovery codes, step-up, and login MFA (`require_at_login=False \| "enrolled" \| True`) | `SecurityConfig(mfa=MFAConfig(...))` |
-| Passkeys | WebAuthn FIDO2 registration, assertion, and step-up | `SecurityConfig(passkeys=PasskeyConfig(...))` |
+| Passkeys | WebAuthn FIDO2 registration, assertion, discoverable login, and step-up | `SecurityConfig(passkeys=PasskeyConfig(...))` |
 
 ## Installation Extras
 
@@ -33,21 +33,29 @@ verification, and OIDC token verification.
 
 Combine extras directly when multiple capabilities are needed (for example `litestar-security[argon2,mfa,passkeys]`); `litestar-security` defines no `[all]` extra.
 
-## OAuth Transaction and Account Protection
+## OAuth (`0.9.5` Callbacks, Scopes, Tokens & Step-Up)
 
-The in-memory OAuth references require an `OAuthTransactionProtector` so the
-PKCE verifier, nonce, and refreshable provider tokens are never kept as
-plaintext. The first-party AES-256-GCM protector supplies that port to both
-stores:
+`OAuthConfig` and `OAuthEndpointConfig` govern interactive OAuth/OIDC login, linking, and step-up flows:
+
+- **`callback_redirect: bool = True` & `failure_redirect: str | None = None`**: Generated OAuth callbacks respond to browsers with `303 See Other` redirects to the transaction's `return_to` path (or `failure_redirect` with `?error=...` on callback failure). Set `callback_redirect=False` for JSON API responses.
+- **Scoped `_CALLBACK_FAILURES` (`0.9.5`)**: Only expected OAuth callback failures (`InvalidOAuthCallback`, `OAuthProviderError`, `OAuthTransactionUnavailable`, `OAuthAccountError`, `NotAuthorizedException`, `ServiceUnavailableException`) map to `failure_redirect` redirects; unrelated `5xx`, `429`, or `403` errors propagate normally to Litestar exception handlers.
+- **Cancelled provider callbacks**: Call `await oauth_service.cancel_callback(provider=..., state=..., request=...)` when the provider returns an error query param (`?error=access_denied`) so the transaction burns and redirects safely to its stored `return_to`.
+- **Comma-delimited scope providers**: Set `OAuthEndpointConfig(response_scope_separator=",")` for providers (such as GitHub) that return comma-separated scope strings rather than space-separated scopes.
+- **Protectors & token envelope serialization**: Wrap `ProviderTokenSet` values with `encode_provider_tokens(tokens)` / `decode_provider_tokens(payload)` before storing them behind an `OAuthTransactionProtector`, and build step-up OAuth authorizers via `StepUpOAuthAuthorizer.from_step_up_service(step_up_service, epochs=epoch_store)`.
 
 ```python
+from litestar_security.providers import OAuthConfig
 from litestar_security.providers.oauth import (
     AESGCMOAuthTransactionProtector,
     MemoryOAuthAccountStore,
     MemoryOAuthTransactionStore,
+    OAuthClientAuth,
+    OAuthEndpointConfig,
     OAuthTransactionProtectorKey,
+    StepUpOAuthAuthorizer,
+    decode_provider_tokens,
+    encode_provider_tokens,
 )
-
 
 protector = AESGCMOAuthTransactionProtector(
     active_key=OAuthTransactionProtectorKey(
@@ -67,28 +75,45 @@ account_store = MemoryOAuthAccountStore(
     client_id="github-client-id",
     protector=protector,
 )
+
+github_endpoint = OAuthEndpointConfig(
+    name="github",
+    client_id="github-client-id",
+    client_secret=application_secret_store.get_secret("github-client-secret"),
+    client_auth=OAuthClientAuth.CLIENT_SECRET_POST,
+    authorization_endpoint="https://github.com/login/oauth/authorize",
+    token_endpoint="https://github.com/login/oauth/access_token",
+    revocation_endpoint=None,
+    allowed_scopes=frozenset({"read:user", "user:email"}),
+    required_scopes=frozenset({"read:user"}),
+    response_scope_separator=",",
+)
+
+oauth_config = OAuthConfig(
+    oauth_service=oauth_lifecycle,
+    route_prefix="/auth",
+    register_routes=True,
+    callback_redirect=True,
+    failure_redirect="/login",
+)
+
+step_up_authorizer = StepUpOAuthAuthorizer.from_step_up_service(
+    step_up_service,
+    epochs=security_epoch_store,
+)
 ```
 
-Values returned by the secret store are application-owned, exactly 32-byte key
-material from a KMS or secret store — never source literals.
+Retain the previous `OAuthTransactionProtectorKey` in `retained_keys` **before** promoting a new `active_key`, and verify custom protectors with `litestar_security.testing.assert_oauth_transaction_protector_conformance`.
 
-**Rotation order:** retain the previous key *before* making the new key active,
-then remove it only after envelopes under the earlier version have expired or
-been replaced.
+## Local Accounts, Session Binding, MFA, and Passkeys
 
-An application may supply its own protector. Verify it against the public
-contract with
-`litestar_security.testing.assert_oauth_transaction_protector_conformance`,
-run against a fresh instance factory.
+Compose `LocalAuth.session` (or `.tokens` / `.hybrid`) with `SessionBindingConfig` (`__Host-` cookie prefix when `secure=True`), `RegistrationPolicy`, `forwarded_client_key(trusted_proxies=...)` (versus `trusted_client_key`, which inspects only the direct peer without trusting `X-Forwarded-For`), `MFAConfig`, and `PasskeyConfig`:
 
-## Local Accounts, Session Binding, and MFA
-
-Compose `LocalAuth.session` with `SessionBindingConfig` (`__Host-` cookie
-prefix when `secure=True`), `RegistrationPolicy`, `forwarded_client_key`, and
-`MFAConfig`:
+- **MFA login challenges (`0.9.5`)**: When login requires TOTP, `MFARequired` includes `totp_method_ids: tuple[str, ...]` alongside `challenge`, `account_id`, `expires_at`, and `methods` so UIs can target enrolled authenticators directly.
+- **Discoverable passkeys**: `PasskeyConfig(discoverable_authentication=True)` (default `True`) enables usernameless/resident-key passkey assertions yielding `VerifiedPasskeyAuthentication(account_id=..., evidence=...)`.
 
 ```python
-from litestar_security import MFAConfig
+from litestar_security import MFAConfig, PasskeyConfig
 from litestar_security.accounts import (
     AESGCMSecretProtector,
     LocalAuth,
@@ -141,25 +166,43 @@ mfa = MFAConfig(
     route_prefix="/api/access",
     issuer="my-app",
 )
+
+passkeys = PasskeyConfig(
+    store=passkey_store,
+    challenge_store=webauthn_challenge_store,
+    rp_id="app.example.com",
+    origins=("https://app.example.com",),
+    discoverable_authentication=True,
+)
 ```
 
-## Google IAP (`GoogleIAPConfig` + `CachedJWKSProvider`)
+## Multi-IAP and Federated Google IAP (`0.8–0.9.5`)
 
-Verify Google Identity-Aware Proxy (`x-goog-iap-jwt-assertion`) tokens with
-`CachedJWKSProvider` and `HttpxJWKSFetcher`, and set `jwks_warmup_failure="lazy"`
-on `SecurityConfig` so startup does not block on external JWKS reachability.
+`SecurityConfig(iap=...)` accepts either one `GoogleIAPConfig` or a sequence of `GoogleIAPConfig` entries (exposed via `config.iap_configs`), allowing distinct named mechanisms for human IAP ingress and federated/workload IAP ingress:
 
-In **stateful mode** (loading or auto-provisioning an account row), catch
-storage exceptions and return `VerificationUnavailable()` so routes fail closed
-with `503` instead of misreporting a storage outage as `401`. In **stateless
-mode**, construct the `User` directly from verified IAP claims:
+- **`GoogleIAPConfig` parameters**: `name` (distinct mechanism name, default `"google-iap"`), `header_name` (distinct header name when pairing multiple IAP configs, default `"X-Goog-IAP-JWT-Assertion"`), `issuer`, `subject_required` (`True` by default; set `False` for federated workforce identities without `sub`), `additional_claim_names`, and `audience=GoogleIAPRequestAudience(origins=...)` (validates request-derived host/origin audiences dynamically from `ASGIConnection`).
+- **`GoogleIAPClaims` federated fields**: exposes `workforce_identity` (`GoogleIAPWorkforceIdentity`), `iam_principal`, `additional_claims`, nullable `subject: str | None`, `is_agent_identity`, `is_machine_principal`, and `spiffe_id` (reading `iam_principal` first, then `normalized_subject`; returning `None` when `external_identity` is set).
+- **Resolver `IdentityResolution`**: an `identity_resolver.resolve(claims)` method returns `Principal[User] | NoCredentials | InvalidCredentials | VerificationUnavailable`. Return `NoCredentials()` to decline claims without failing the request when another mechanism can satisfy it, or `VerificationUnavailable()` when storage fails so routes fail closed with `503`.
 
 ```python
 from datetime import timedelta
 
-from litestar_security import InvalidCredentials, Principal, VerificationUnavailable
-from litestar_security.providers import CachedJWKSProvider, HttpxJWKSFetcher, JWKSSource
-from litestar_security.providers.iap import GoogleIAPClaims, GoogleIAPConfig
+from litestar_security import (
+    IdentityResolution,
+    InvalidCredentials,
+    NoCredentials,
+    Principal,
+    SecurityConfig,
+    VerificationUnavailable,
+)
+from litestar_security.providers import (
+    CachedJWKSProvider,
+    GoogleIAPClaims,
+    GoogleIAPConfig,
+    GoogleIAPRequestAudience,
+    HttpxJWKSFetcher,
+    JWKSSource,
+)
 
 IAP_JWKS = JWKSSource(
     issuer="https://cloud.google.com/iap",
@@ -173,9 +216,11 @@ class StatefulIAPIdentityResolver:
         self.allowed_domains = allowed_domains
         self.auto_provision = auto_provision
 
-    async def resolve(self, claims: GoogleIAPClaims) -> Principal[User] | InvalidCredentials | VerificationUnavailable:
+    async def resolve(self, claims: GoogleIAPClaims) -> IdentityResolution[User]:
         email = (claims.email or "").strip().lower()
-        if not email or email.rsplit("@", maxsplit=1)[-1] not in self.allowed_domains:
+        if not email:
+            return NoCredentials() if claims.workforce_identity is None else InvalidCredentials()
+        if email.rsplit("@", maxsplit=1)[-1] not in self.allowed_domains:
             return InvalidCredentials(code="unauthorized_domain")
         try:
             user = await load_or_provision_user(email, auto_provision=self.auto_provision)
@@ -186,21 +231,78 @@ class StatefulIAPIdentityResolver:
         return Principal(id=str(user.id), display_name=user.email, user=user)
 
 
-iap_config = GoogleIAPConfig(
-    audience="/projects/123/global/backendServices/456",
+jwks_provider = CachedJWKSProvider(entries=[IAP_JWKS], fetcher=HttpxJWKSFetcher(), fetcher_owned=True)
+
+human_iap = GoogleIAPConfig(
+    name="google-iap",
+    issuer="https://cloud.google.com/iap",
+    audience=GoogleIAPRequestAudience(origins=frozenset({"https://app.example.com"})),
     identity_resolver=StatefulIAPIdentityResolver(allowed_domains=frozenset({"example.com"})),
-    jwks=CachedJWKSProvider(entries=[IAP_JWKS], fetcher=HttpxJWKSFetcher(), fetcher_owned=True),
+    jwks=jwks_provider,
+    subject_required=True,
     clock_skew=timedelta(seconds=30),
+)
+
+workforce_iap = GoogleIAPConfig(
+    name="google-iap-workforce",
+    header_name="X-Goog-IAP-Workforce-JWT-Assertion",
+    issuer="https://cloud.google.com/iap",
+    audience="/projects/123/global/backendServices/456",
+    identity_resolver=workforce_resolver,
+    jwks=jwks_provider,
+    subject_required=False,
+    additional_claim_names=frozenset({"workforce_pool_name"}),
+)
+
+security_config = SecurityConfig(
+    iap=[human_iap, workforce_iap],
+    jwks_warmup_failure="lazy",
+    wire_rename="camel",
 )
 ```
 
-`GoogleIAPClaims` also exposes `spiffe_id`, `is_agent_identity`, and `is_machine_principal` to distinguish Workload Identity (`spiffe://...`), Google Cloud Agent Identity (`principal://agents.global.` / `principal://agents-nonprod.global.` / `principalSet://agents...`, `0.7.3+`), and Cloud service accounts from human accounts.
+## JWKS, OIDC, and Per-Token Audience Verification
 
-## API Keys and Self-Service Rotation
+- **`JWKSJWTVerifier` & `oidc_provider(..., jwks=...)`**: Share a single `CachedJWKSProvider` across `JWKSJWTVerifier` and `oidc_provider(..., jwks=jwks_provider)` so discovery keys reuse one cache and fetcher lifecycle. Set `SecurityConfig(jwks_warmup_failure="lazy")` when startup must succeed if external JWKS endpoints are temporarily unreachable.
+- **Per-token `audiences=`**: Pass `audiences=frozenset({...})` to `PyJWTVerifier.verify(token, now=..., audiences=...)` (or `verify_jwks_jwt(..., audiences=...)`) to narrow accepted audiences per route or tenant without instantiating separate verifier caches.
 
-Configure `APIKeyConfig` on `SecurityConfig(api_key=...)` for request
-authentication, and use `APIKeyService` with `APIKeyCodec` to mint and rotate
-reveal-once keys with an overlap window:
+```python
+from datetime import UTC, datetime
+
+from litestar_security.providers import JWKSJWTVerifier, oidc_provider
+from litestar_security.providers.jwt import JWTValidationConfig, PyJWTVerifier
+
+jwt_verifier = JWKSJWTVerifier(
+    config=JWTValidationConfig(
+        issuer="https://auth.example.com",
+        audiences=frozenset({"https://api.example.com"}),
+    ),
+    jwks=jwks_provider,
+    jwks_uri="https://auth.example.com/.well-known/jwks.json",
+)
+
+oidc = oidc_provider(
+    name="corp-oidc",
+    client_id="client-123",
+    client_secret=None,
+    metadata=oidc_metadata,
+    jwks=jwks_provider,
+)
+
+# Narrow audience check on a single PyJWTVerifier instance:
+outcome = py_jwt_verifier.verify(
+    raw_token,
+    now=datetime.now(UTC),
+    audiences=frozenset({"https://admin.example.com"}),
+)
+```
+
+## API Keys (`accept_authorization_bearer` & OpenAPI)
+
+Configure `APIKeyConfig` on `SecurityConfig(api_key=...)`. Setting `accept_authorization_bearer=True` lets clients send `Authorization: Bearer <prefix>_<key_id>_<secret>` in addition to `X-API-Key`:
+
+- **Automatic bearer slot exclusion**: When `authorization.bearer` is also registered (e.g., JWT/OIDC bearer tokens), `AuthenticationRegistry` automatically wraps the bearer slot so tokens starting with `<prefix>_` yield `NoCredentials` on the JWT bearer slot and route exclusively to the API-key slot (`coexists_with_bearer_slot=True`).
+- **OpenAPI schemes**: `APIKeyConfig` always emits the `APIKey` header scheme (`type="apiKey"`), and adds `APIKeyBearer` (`type="http"`, `scheme="bearer"`) when `accept_authorization_bearer=True`.
 
 ```python
 from datetime import UTC, datetime, timedelta
@@ -212,13 +314,15 @@ from litestar_security.providers.api_key import APIKeyCodec
 api_key_config = APIKeyConfig(
     store=api_key_store,
     pepper=api_key_pepper,
+    prefix="lsk",
+    accept_authorization_bearer=True,
     identity_resolver=api_key_identity_resolver,
     usage_sink=api_key_usage_sink,
 )
 
 issuer = APIKeyService(
-    config=APIKeyConfig(store=api_key_store, pepper=api_key_pepper),
-    codec=APIKeyCodec(pepper=api_key_pepper),
+    config=APIKeyConfig(store=api_key_store, pepper=api_key_pepper, prefix="lsk"),
+    codec=APIKeyCodec(pepper=api_key_pepper, prefix="lsk"),
     clock=lambda: datetime.now(UTC),
 )
 
@@ -298,7 +402,7 @@ the intersection of what each carries.
 
 - **[Authentication](authentication.md)** — naming these mechanisms in policy.
 - **[Authorization](authorization.md)** — turning a verified principal into grants.
-- **[Hardening](hardening.md)** — pinning issuers, audiences, and JWKS behavior.
+- **[Hardening](hardening.md)** — pinning issuers, audiences, HKDF keys, and JWKS behavior.
 
 ## Official References
 

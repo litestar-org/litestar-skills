@@ -9,10 +9,11 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 
-from litestar import Litestar, Request
-from litestar.datastructures import State
-from litestar.di import NamedDependency, Provide
-from sqlalchemy.ext.asyncio import AsyncSession
+from litestar import Litestar
+from litestar import Request  # noqa: TC002
+from litestar.datastructures import State  # noqa: TC002
+from litestar.di import NamedDependency, Provide  # noqa: TC002
+from sqlalchemy.ext.asyncio import AsyncSession  # noqa: TC002
 
 
 async def provide_db_session(state: State) -> AsyncGenerator[AsyncSession, None]:
@@ -84,6 +85,28 @@ async def provide_transaction_session(
 - **Normal completion**: after the handler returns, `DependencyCleanupGroup` advances all active generators (`next` / `anext`). When multiple generators are active, cleanup runs concurrently in reverse registration order inside an `anyio.TaskGroup`.
 - **Exception handling**: if the handler (or a downstream dependency) raises an exception, `DependencyCleanupGroup` throws the exception into each active generator via `gen.throw(exc)` / `await gen.athrow(exc)` sequentially. If cleanup raises additional exceptions, they are bundled into an `ExceptionGroup`.
 - **No caching**: combining a generator provider with `use_cache=True` raises `ImproperlyConfiguredException("Cannot cache generator dependency, consider using Lifespan Context instead.")`.
+
+### Avoiding the `Provide(ServiceClass)` Optional-Init Query-Param Trap
+
+Passing a class directly to `Provide(ServiceClass)` inspects `ServiceClass.__init__`. Any parameter not matching a dependency key or reserved kwarg — including internal configuration defaults like `timeout: float = 10.0` — becomes a public HTTP query parameter on every route that injects the service and leaks into OpenAPI:
+
+```python
+from litestar.di import Provide
+
+
+class ExportClient:
+    def __init__(self, timeout: float = 10.0) -> None:
+        self.timeout = timeout
+
+
+def provide_export_client() -> ExportClient:
+    return ExportClient(timeout=15.0)
+
+
+dependencies = {"export_client": Provide(provide_export_client, sync_to_thread=False)}
+```
+
+Wrap instantiation in a dedicated provider factory (or Dishka `@provide`) whenever a service accepts non-dependency constructor defaults.
 
 ### Layered Dependency Resolution (`Litestar -> Router -> Controller -> Handler`)
 
@@ -286,6 +309,23 @@ async def task_ws_handler(
 - **Sync retrieval on `AsyncContainer`**: Dishka `1.10.1` provides `container.get_sync(DepType)` on `AsyncContainer` for retrieving already-cached or synchronous dependencies from synchronous contexts without `await`.
 - **`DishkaRouter` class mutation in tests**: `DishkaRouter.register()` wraps `Controller.get_route_handlers` on the `Controller` class. In tests that mount the same `Controller` class on a plain `Litestar` test app without `setup_dishka`, either call `setup_dishka` with a test `AsyncContainer` or inject a mock `scope["state"]["dishka_container"]` in middleware.
 - **Auth middleware ordering**: `setup_dishka(container, app)` wraps `app.asgi_handler` at the outermost ASGI layer, so `connection.state.dishka_container` is available inside `retrieve_user_handler` callbacks via `await connection.state.dishka_container.get(UserService)`.
+- **Sibling `Scope.REQUEST` container (`with_lookup_scope`) for auth and guard DB lookups**: `setup_dishka` keeps `connection.state.dishka_container` open across the entire HTTP request lifecycle (including request body parsing and SSE/file streaming). When an auth callback or guard runs a DB lookup, open an independent `Scope.REQUEST` child container directly off `app.state.dishka_container` so the session and pooled DB connection close immediately after verification:
+
+```python
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from dishka import AsyncContainer, Scope
+from litestar.connection import ASGIConnection
+
+
+@asynccontextmanager
+async def with_lookup_scope(connection: ASGIConnection) -> AsyncIterator[AsyncContainer]:
+    """Open a short-lived Scope.REQUEST container for auth/guard DB lookups."""
+    root: AsyncContainer = connection.app.state.dishka_container
+    async with root(scope=Scope.REQUEST) as lookup:
+        yield lookup
+```
 
 ## When to Scale Up
 

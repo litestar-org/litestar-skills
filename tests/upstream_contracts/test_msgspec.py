@@ -1,8 +1,12 @@
+import dataclasses
 import enum
 import inspect as stdlib_inspect
+import types
+from collections.abc import Callable
+from datetime import UTC, datetime
 from decimal import Decimal
 from importlib.metadata import version
-from typing import Annotated, Any, Generic, Literal, TypeVar, cast
+from typing import Annotated, Any, Generic, Literal, TypedDict, TypeVar, cast
 
 import msgspec
 import pytest
@@ -13,9 +17,9 @@ from litestar.testing import TestClient
 
 
 def test_msgspec_0220_public_api_and_exceptions_contract() -> None:
-    """Verify top-level exports, submodules, and exception hierarchy in msgspec 0.22.0."""
-    assert version("msgspec") == "0.22.0"
-    assert msgspec.__version__ == "0.22.0"
+    """Verify top-level exports, submodules, and exception hierarchy in msgspec 0.23.0."""
+    assert version("msgspec") == "0.23.0"
+    assert msgspec.__version__ == "0.23.0"
 
     expected_exports = {
         "NODEFAULT",
@@ -247,3 +251,43 @@ def test_msgspec_0220_meta_schema_and_codecs_contract() -> None:
     assert {"Encoder", "Decoder", "Ext", "encode", "decode"} <= set(dir(msgspec.msgpack))
     assert set(msgspec.yaml.__all__) == {"encode", "decode"}
     assert set(msgspec.toml.__all__) == {"encode", "decode"}
+
+
+def test_msgspec_0230_contracts() -> None:
+    """Verify msgspec 0.23.0 mapping conversion, schema defaults, UTC Z, identity checks, and defaults."""
+
+    class UserTypedDict(TypedDict):
+        id: int
+        name: str
+
+    proxy_payload = types.MappingProxyType({"id": 7, "name": "Ada"})
+    assert msgspec.convert(proxy_payload, UserTypedDict) == {"id": 7, "name": "Ada"}
+
+    @dataclasses.dataclass
+    class DefaultFactoryDataclass:
+        items: list[int] = dataclasses.field(default_factory=cast("Callable[[], list[int]]", list))
+        meta: dict[str, int] = dataclasses.field(default_factory=cast("Callable[[], dict[str, int]]", dict))
+
+    dc_schema = msgspec.json.schema(DefaultFactoryDataclass)
+    dc_props = dc_schema["$defs"]["DefaultFactoryDataclass"]["properties"]
+    assert dc_props["items"]["default"] == []
+    assert dc_props["meta"]["default"] == {}
+
+    utc_dt = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
+    assert msgspec.to_builtins(utc_dt) == "2026-01-01T12:00:00Z"
+    assert utc_dt.isoformat() == "2026-01-01T12:00:00+00:00"
+
+    @dataclasses.dataclass
+    class BaseDataclass:
+        x: int
+
+    @dataclasses.dataclass
+    class SubDataclass(BaseDataclass):
+        y: int
+
+    with pytest.raises(msgspec.ValidationError):
+        msgspec.convert(SubDataclass(1, 2), BaseDataclass, from_attributes=False)
+    assert msgspec.convert(SubDataclass(1, 2), BaseDataclass, from_attributes=True) == BaseDataclass(1)
+
+    with pytest.raises(TypeError, match="non-empty mutable collection"):
+        msgspec.defstruct("InvalidMutableDefault", [("items", list[int], [1])])

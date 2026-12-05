@@ -114,7 +114,9 @@ Prefer the built-in provider generators in `advanced_alchemy.extensions.litestar
 
 ### Reusable Service Providers (`create_service_provider`)
 
-Configure default relationship loading (`load_only`, `selectinload`, `joinedload`), custom `error_messages`, and `execution_options` once per service provider:
+`create_service_provider` and `create_service_dependencies` support CRUD services, read-only services (`SQLAlchemyAsyncRepositoryReadService`, `SQLAlchemySyncRepositoryReadService`), query services (`SQLAlchemyAsyncQueryService`, `SQLAlchemySyncQueryService`), and `ServiceGroup`. Passing repository-only options (`statement`, `error_messages`, `load`, `execution_options`, `uniquify`, `count_with_window_function`) for a `QueryService` raises `ImproperConfigurationError`.
+
+Configure default relationship loading (`load_only`, `selectinload`, `joinedload`), custom `error_messages`, and `execution_options` once per repository service provider:
 
 ```python
 from advanced_alchemy.extensions.litestar.providers import create_service_provider
@@ -145,7 +147,7 @@ provide_users_service = create_service_provider(
 
 ### Controller Wiring (`create_service_dependencies` & `create_filter_dependencies`)
 
-Use `create_service_dependencies()` to register both a service provider and query filter dependencies in one dictionary, or combine `Provide(provide_users_service)` with `create_filter_dependencies({...})`. Always annotate the injected `filters: list[FilterTypes]` parameter with `Dependency(skip_validation=True)`:
+Use `create_service_dependencies()` to register both a service provider and query filter dependencies in one dictionary, or combine `Provide(provide_users_service)` with `create_filter_dependencies({...})`. Annotate the injected `filters` parameter with `NamedDependency[SkipValidation[list[FilterTypes]]]`:
 
 ```python
 from __future__ import annotations
@@ -160,8 +162,8 @@ from advanced_alchemy.extensions.litestar.providers import (
 from advanced_alchemy.filters import InCollectionFilter
 from advanced_alchemy.service import schema_dump
 from litestar import Controller, delete, get, patch, post
-from litestar.di import Provide
-from litestar.params import Dependency, Parameter
+from litestar.di import NamedDependency, Provide
+from litestar.params import Parameter, SkipValidation
 from app import schemas as s
 from app import services
 from app.db import models as m
@@ -203,7 +205,7 @@ class TagController(Controller):
     async def list_tags(
         self,
         tags_service: services.TagService,
-        filters: Annotated[list[FilterTypes], Dependency(skip_validation=True)],
+        filters: NamedDependency[SkipValidation[list[FilterTypes]]],
     ) -> OffsetPagination[s.Tag]:
         results, total = await tags_service.get_many_and_count(*filters)
         return tags_service.to_schema(results, total, filters=filters, schema_type=s.Tag)

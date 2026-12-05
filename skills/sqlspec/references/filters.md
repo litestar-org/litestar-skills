@@ -268,3 +268,5 @@ Query parameters are automatically extracted and bounded by the provider:
 - `?searchString=alice&searchIgnoreCase=true` for `SearchFilter` (`search_escape_wildcards=True` escapes `%` / `_` literals)
 - `?createdBefore=2025-12-31&createdAfter=2025-01-01` when `created_at=True`
 - `?ids=<value>` for the configured ID collection filter (`id_field` defaults to `"id"`)
+
+For joined queries with overlapping column names (`id`, `name`, `created_at`), wrap the joined query in a derived subquery (`sql.select("*").from_(joined, alias="base").to_statement()`) so `SearchFilter` and `OrderByFilter` bind against unambiguous projected columns.

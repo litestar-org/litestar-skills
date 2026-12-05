@@ -76,7 +76,7 @@ class V1Request(msgspec.Struct, tag="v1", tag_field="version", kw_only=True):
 
 class V2Request(msgspec.Struct, tag="v2", tag_field="version", kw_only=True):
     payload: str
-    metadata: dict[str, str] = {}
+    metadata: dict[str, str] = msgspec.field(default_factory=dict)
 
 
 Request = V1Request | V2Request
@@ -228,7 +228,7 @@ class SendEmailCommand(msgspec.Struct, tag="send_email", kw_only=True):
 
 class GenerateReportCommand(msgspec.Struct, tag="generate_report", kw_only=True):
     report_type: str
-    filters: dict[str, object] = {}
+    filters: dict[str, object] = msgspec.field(default_factory=dict)
     requested_by: int
 
 

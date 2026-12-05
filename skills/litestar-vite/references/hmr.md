@@ -26,9 +26,9 @@ In dev mode:
 7. The browser opens the HMR WebSocket against Litestar; Litestar proxies it
    to Vite.
 
-This single-port ASGI contract (`ViteProxyMiddleware` + `/static/vite-hmr`, implemented with AnyIO byte-streaming in `0.32.0+`) is the supported development path across `spa`, `hybrid`, and `template` modes. Legacy
+This single-port ASGI contract (`ViteProxyMiddleware` + `/static/vite-hmr`, implemented with AnyIO byte-streaming and `httpx2` in `0.32.0+`/`0.33.0+`) is the supported development path across `spa`, `hybrid`, and `template` modes. Legacy
 `VITE_PROXY_MODE=direct` warns and becomes `"vite"`; `"direct"` is not a valid
-`RuntimeConfig.proxy_mode`.
+`RuntimeConfig.proxy_mode`. When splitting HMR ports in framework mode, `create_hmr_target_getter` checks the `<hotfile>.hmr` sibling file (e.g. `hot.hmr`) before falling back to the main hotfile. `ViteProxyMiddleware` also passes through `node_modules/.pnpm`, `node_modules/.vite`, and `.yarn` requests while blocking `.litestar.json`, `.env*`, `.git`, and dot-prefixed final segments.
 
 For secondary HTML documents opened outside the application origin and resolved via `ViteAssetLoader.resolve_html_entry(...)`, pass `absolute_dev_asset_urls=True` (`0.30.0+`).
 

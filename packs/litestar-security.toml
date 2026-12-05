@@ -1,0 +1,29 @@
+retired_symbols = [
+  "guard_any_of",
+  "guard_all_of",
+  "guard_at_least",
+  "guard_one_of",
+  "requires_team_role",
+  "team_parameter=",
+]
+
+[pack]
+name = "litestar-security"
+detect_dependencies = ["litestar-security"]
+languages = ["python"]
+
+[rules]
+runtime-imports-testing = "required"
+per-call-awaitable-branch = "required"
+official-fake-bypass = "scored"
+retired-symbol = "required"
+
+[fakes."litestar_security.SecurityConfig"]
+fake = "litestar_security.testing.InMemorySecurityBackend"
+note = "Use InMemorySecurityBackend and litestar_security.testing store conformance helpers instead of hand-rolled auth mocks."
+language = "python"
+
+[fakes."litestar_security.providers.jwks.JWKSProvider"]
+fake = "litestar_security.providers.LocalKeyRing"
+note = "Sign test JWTs with LocalKeyRing instead of mocking JWKS HTTP fetchers."
+language = "python"

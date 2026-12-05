@@ -1,8 +1,23 @@
 {
   "name": "litestar-skills",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "description": "Opinionated first-party agent skills, plugins, subagents, slash commands, and MCP servers for the Litestar framework ecosystem",
   "main": ".opencode/plugins/litestar.js",
+  "exports": {
+    ".": "./.opencode/plugins/litestar.js",
+    "./server": "./.opencode/plugins/litestar.js"
+  },
+  "files": [
+    ".opencode/plugins/",
+    "agents/",
+    "hooks/",
+    "hooks.json",
+    "packs/",
+    "plugin.json",
+    "rules/",
+    "skills/",
+    "templates/"
+  ],
   "type": "module",
   "license": "MIT",
   "author": "Cody Fincher <cofin@litestar.dev>",

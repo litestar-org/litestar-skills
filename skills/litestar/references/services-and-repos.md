@@ -280,8 +280,6 @@ In production applications that perform slow non-database work during a request 
 Instead of injecting a request-scoped driver session (`session=driver`), inject the `AsyncpgConfig` (`app_db`) and `SQLFileLoader` (`loader`) — both registered at `Scope.APP` in Dishka — into a `Scope.REQUEST` service subclass (`super().__init__(config=app_db, loader=loader)`). Each service operation acquires a pooled connection only for the millisecond duration of the SQL query or transaction via `async with self.provide_session() as session:` (or `async with self.begin_transaction() as session:`):
 
 ```python
-from __future__ import annotations
-
 from uuid import UUID
 
 from dishka import Provider, Scope, provide

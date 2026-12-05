@@ -33,16 +33,20 @@ See [`docs/roadmap.md`](docs/roadmap.md) for deferred candidates and graduation 
 
 Subagents live in two synchronized files:
 
-1. `agents/<name>.md` — shared Markdown subagent consumed by Google Antigravity, Claude Code, and Cursor. Must declare `name`, `description`, `model: inherit`, `mainAgent: false`, `subagent: true`, `readonly: true`, YAML lists for `tools`, `disallowedTools`, and `skills`, and `#` H1 section headings in the Markdown body (never `##` H2+).
-2. `.codex/agents/<name>.toml` — Codex CLI TOML subagent declaring `name`, `description`, `model_reasoning_effort`, `sandbox_mode`, and `developer_instructions` (never a top-level `tools` array).
+1. `agents/<name>.md` — shared Markdown subagent consumed by Google Antigravity, Claude Code, and Cursor. Must declare `name`, `description`, `model: inherit`, `mainAgent: false`, `subagent: true`, `readonly: true`, `inheritMcp: false`, `commandExecutionPolicy: sandbox`, YAML lists for `disallowedTools` (including `Agent`) and `skills`, and `#` H1 section headings in the Markdown body (never `##` H2+).
+2. `.codex/agents/<name>.toml` — Codex CLI TOML subagent declaring `name`, `description`, and `developer_instructions` (never a top-level `tools` array or no-op `sandbox_mode`).
 
 Both files are validated by `tools/validate.py`.
+
+## Declarative Health Packs (`packs/*.toml`)
+
+Pure-TOML packs under `packs/` register dependency-gated rules (`[pack].detect_dependencies`), retired upstream tokens (`retired_symbols`), and official test doubles (`[fakes]`) for `flow health` without adding runtime dependencies. `tools/validate.py` validates every pack's syntax, allowed keys, rule levels, and `[fakes]` entries.
 
 ## Hooks Maintenance
 
 - `hooks/session-start.sh` — pure POSIX `sh` + `awk` detector and JSON envelope emitter (`--harness agy|claude|cursor`, `--json`).
-- `hooks/session-start.ps1` — native Windows PowerShell equivalent (`-Harness agy|claude|cursor`, `-Json`) wired via `commandWindows` in `hooks/hooks-claude.json`.
-- `.opencode/plugins/litestar.js` — in-process Node (`node:fs` / `node:path`) OpenCode V2 plugin.
+- `hooks/session-start.ps1` — native Windows PowerShell equivalent (`-Harness agy|claude|cursor`, `-Json`) wired via `commandWindows` (Codex) and `powershell` (VS Code) in `hooks/hooks-claude.json` using exact `${CLAUDE_PLUGIN_ROOT}` expansion.
+- `.opencode/plugins/litestar.js` — in-process Node (`node:fs` / `node:path`) OpenCode V2 plugin registering bundled skills via `ctx.skill.transform` and `litestar-reviewer` via `AgentEditor`.
 
 ## Version Sync Rule
 
@@ -60,4 +64,4 @@ git push origin HEAD --tags
 - **Python 3.11+**, PEP 604 unions (`T | None`), Google-style docstrings, zero inline `#` comments in repository Python code.
 - **Linting:** `ruff` + `oxlint` + `markdownlint-cli2` (`make lint`).
 - **Type-checking:** `mypy` + `pyright` (`make type-check`).
-- **Validation:** `tools/validate.py` + `tools/check-upstream-imports.py` + `tools/check-sample-kwargs.py` (`make validate`).
+- **Validation:** `tools/validate.py` + `tools/check-upstream-imports.py` + `tools/check-sample-kwargs.py` + `tools/check-skill-snippets.py` (`make validate`).

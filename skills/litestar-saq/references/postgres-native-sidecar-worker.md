@@ -1,5 +1,7 @@
 # Postgres-native sidecar worker
 
+> **First-party default:** Prefer [`litestar-queues`](../../litestar-queues/SKILL.md) for SQLSpec-backed durable queues, workers, schedules, heartbeats, and Channels event streams. Use the custom pattern below only when your project explicitly owns its own queue schema and worker loop.
+
 This reference documents a project-owned sidecar worker directly over PostgreSQL: one project-owned `job` table, SQLSpec-backed state transitions, a `@task` registry, a dedicated sidecar for wakeups, heartbeats, and channel publishing, and optional execution-target routing.
 
 <!-- NOTE: do NOT use `from __future__ import annotations` in modules that define

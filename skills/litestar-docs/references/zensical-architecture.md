@@ -9,7 +9,7 @@ Canonical configuration, plugins, markdown extensions, and companion tooling for
 doc = [
   "zensical>=0.1.3",
   "mkdocstrings-python>=2.0.10",
-  "pymdown-extensions>=13.0",
+  "pymdown-extensions>=10.16,<12",
   "ruff>=0.17.6",
 ]
 ```
@@ -41,7 +41,6 @@ features = [
   "navigation.sections",
   "navigation.top",
   "navigation.footer",
-  "navigation.indexes",
   "navigation.instant",
   "navigation.tracking",
   "search.highlight",
@@ -149,6 +148,9 @@ generator = false
 - **`mkdocstrings-python`**: Parses Python source code statically using Griffe without executing library modules.
   - Set `enable_inventory = true` at the top-level `[project.plugins.mkdocstrings]` table to emit `site/objects.inv`.
   - Set `inherited_members = false` and `show_bases = true` on leaf classes so inherited base methods are documented once on the base class reference page.
+  - Optional **`griffe-fieldz`** (`extensions = ["griffe_fieldz"]` under `[project.plugins.mkdocstrings.handlers.python.options]`): enables native Griffe extraction of `msgspec.Struct`, `dataclass`, `attrs`, and Pydantic fields alongside or instead of custom parameter-table Jinja templates.
+  - **Online `objects.inv` size budget**: Loading external `inventories` (such as `docs.python.org/3/objects.inv`) links every builtin type token (`str`, `int`, `None`) into `<a class="autorefs">` tags; on attribute-heavy reference pages, measure built HTML size after enabling external inventories to stay within the `<= 120 KB` cap.
+  - **`exclude_docs` syntax**: Always pass `exclude_docs` as a multiline string (`"""\nexamples/**\n"""`), never a TOML array (Zensical expects gitignore-style lines).
 - **`mkdocstrings-typescript`**: Optional handler extracting TypeScript/JavaScript APIs from TypeDoc JSON ASTs into the same search index.
 
 ### 4. Developer Tools & IDE Support
@@ -175,6 +177,8 @@ Maintain documentation quality and compact asset budgets using the following com
      - Zero internal compiler leaks (`mypyc`, `PyCapsule`, `Sentinel.UNSET`, PEP 604 `types.UnionType.__doc__`).
 4. **`tools/docs/scan_public_docstrings.py`**:
    - Pre-build AST scanner ensuring every public `TypedDict` and `msgspec.Struct` field has an inline PEP 257 docstring and zero `@overload` stub docstrings.
+5. **`tools/docs/generate_config_tables.py`**:
+   - AST-only generator that scans config classes and `TypedDict` definitions without importing optional database or framework extras, updating fenced marker blocks (`<!-- GENERATED:START config-table:... -->` / `<!-- GENERATED:END -->`) in Markdown pages.
 
 ## Theme CSS Invariants (`docs/stylesheets/extra.css`)
 
@@ -217,7 +221,7 @@ Maintain documentation quality and compact asset budgets using the following com
   display: none;
 }
 
-:root:not([data-md-color-scheme="slate"]) .lv-hero-banner--dark,
+body:not([data-md-color-scheme="slate"]) .lv-hero-banner--dark,
 [data-md-color-scheme="default"] .lv-hero-banner--dark {
   display: none !important;
 }

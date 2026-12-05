@@ -53,6 +53,14 @@ Refs: [litestar-fullstack](https://github.com/litestar-org/litestar-fullstack) (
 - **`lib/settings.py`** — `@dataclass` config (see [settings.md](settings.md))
 - **`lib/deps.py`** — common filter / pagination dependencies reused across Controllers
 
+Enforce domain boundaries in `pyproject.toml` with Ruff's `flake8-tidy-imports.banned-api` so controllers, services, and shared libraries cannot cross into forbidden layers:
+
+```toml
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"sqlalchemy.ext.asyncio.AsyncSession".msg = "Access persistence through domain services/repositories, not raw AsyncSession in controllers."
+"app.db.models".msg = "Do not import ORM models directly into HTTP controllers; map via DTOs/schemas."
+```
+
 When something in `lib/` becomes domain-specific, move it to that domain's folder.
 
 ## Multi-tenant Workspaces
@@ -81,8 +89,6 @@ A complete feature using every canonical pattern: Advanced Alchemy model + Repos
 ### Layer 1 — Model (`app/db/models/task.py`)
 
 ```python
-from __future__ import annotations
-
 from datetime import datetime
 from uuid import UUID
 
@@ -102,8 +108,6 @@ class Task(UUIDAuditBase):
 ### Layer 2 — Schemas (`app/domain/tasks/schemas.py`)
 
 ```python
-from __future__ import annotations
-
 from datetime import datetime
 from uuid import UUID
 

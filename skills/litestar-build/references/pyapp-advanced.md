@@ -38,15 +38,15 @@ Three things make this different from simple hatch-binary:
 
 ## The bundler
 
-`tools/bundler.py` is a single-file PEP 723 script (runs with `uv run`, with `rich-click`, `rich`, and `tomli; python_version < '3.11'` declared in its `/// script` header):
+`tools/bundler.py` is a single-file PEP 723 script: invoke it with `uv run tools/bundler.py build ...` (which reads the `/// script` header and installs `rich-click`, `rich`, and `tomli; python_version < '3.11'` in an isolated script environment), **not** `uv run python tools/bundler.py build ...` (which executes inside the project's `.venv` and ignores PEP 723 `/// script` dependencies):
 
 ```python
 """Bundle Python dependencies into a standalone distribution for PyApp."""
 ```
 
-### Target mapping
+### Target mapping & Linux wheel-tag verification
 
-`DEFAULT_PLATFORMS` maps Rust target triples to `uv --python-platform` values (not PEP 425 wheel tags), using `manylinux_2_28` when native wheels such as `duckdb` require glibc 2.28+:
+`DEFAULT_PLATFORMS` maps Rust target triples to `uv --python-platform` values (not PEP 425 wheel tags), choosing `manylinux_2_28` vs `manylinux_2_34` to match the oldest glibc floor of native wheels in the lockfile (and verifying resolved wheel filename tags before packing so a `manylinux_2_34` wheel does not slip into a `2_28` bundle):
 
 ```python
 DEFAULT_URLS: dict[str, str] = {
@@ -269,7 +269,8 @@ Everything the advanced build sets:
 | `PYAPP_PROJECT_FEATURES` | `cloudrun` | cargo build | Pass extras to `uv pip install` at first run (ignored when `PYAPP_SKIP_INSTALL=true`) |
 | `PYAPP_DISTRIBUTION_VARIANT_CPU` | `v1` | cargo build | CPU baseline (x86-64-v1/v2/v3) |
 | `PYAPP_DISTRIBUTION_VARIANT_GIL` | `freethreaded` *(optional)* | cargo build | On Python 3.13+, select the free-threaded (no-GIL) distribution variant |
-| `PYAPP_DISTRIBUTION_PATH` | `dist/python-dist.tar.gz` | cargo build | Use pre-built tarball instead of downloading PBS |
+| `PYAPP_DISTRIBUTION_PATH` | `dist/python-dist.tar.gz` | cargo build | Local pre-built distribution tarball path embedded into or read by PyApp (never pass an HTTPS URL here; use `PYAPP_DISTRIBUTION_SOURCE` for remote URLs) |
+| `PYAPP_DISTRIBUTION_SOURCE` | `https://...` *(optional)* | cargo build | Remote download URL for a custom Python distribution archive when not using `PYAPP_DISTRIBUTION_PATH` |
 | `PYAPP_DISTRIBUTION_EMBED` | `true` | cargo build | Embed the tarball *in* the binary |
 | `PYAPP_DISTRIBUTION_PYTHON_PATH` | `python/bin/python3` | cargo build | Path to Python *inside* the tarball |
 | `PYAPP_SKIP_INSTALL` | `true` | cargo build | Do not run `uv pip install` on first launch — deps already in tarball |
@@ -334,6 +335,13 @@ Options:
   --refresh                  Force re-download of PBS archives
   --keep-temp                Keep temp working dir after completion (for debugging)
 ```
+
+## Containerized Pre-Extracted PyApp
+
+When shipping an offline PyApp binary inside a container image (e.g. distroless or minimal runtime) without first-boot extraction delay:
+
+1. Extract during image build under a deterministic root (`HOME=/app /opt/dist/app --help`, or set `PYAPP_INSTALL_DIR_<PROJECT_NAME>=/app/runtime` at build/runtime), then `chown -R 65532:65532 /app`.
+2. At container `CMD`, invoke the extracted runtime interpreter directly (`/app/.<app>/runtime/bin/python -m <app>.cli ...`) or keep `HOME=/app` consistent at runtime rather than relying on `uv pip`-written console-script shebangs under a different user home directory.
 
 ## Verification
 

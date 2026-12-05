@@ -1,0 +1,29 @@
+retired_symbols = [
+  "litestar database revision",
+  "litestar database current",
+  "litestar database create-database",
+]
+
+[pack]
+name = "advanced-alchemy"
+detect_dependencies = ["advanced-alchemy"]
+languages = ["python"]
+
+[rules]
+official-fake-bypass = "scored"
+retired-symbol = "required"
+
+[fakes."advanced_alchemy.repository.SQLAlchemyAsyncRepository"]
+fake = "advanced_alchemy.repository.memory.SQLAlchemyAsyncMockRepository"
+note = "Use Advanced Alchemy's built-in async mock repository or in-memory SQLite instead of unittest.mock."
+language = "python"
+
+[fakes."advanced_alchemy.repository.SQLAlchemySyncRepository"]
+fake = "advanced_alchemy.repository.memory.SQLAlchemySyncMockRepository"
+note = "Use Advanced Alchemy's built-in sync mock repository or in-memory SQLite instead of unittest.mock."
+language = "python"
+
+[fakes."sqlalchemy.ext.asyncio.AsyncSession"]
+fake = "pytest_databases.docker.postgres.postgres_service / aiosqlite"
+note = "Use ephemeral pytest-databases containers or in-memory aiosqlite rather than mocking AsyncSession."
+language = "python"

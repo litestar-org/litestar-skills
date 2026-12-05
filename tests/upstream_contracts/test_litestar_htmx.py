@@ -16,6 +16,7 @@ from litestar import Litestar, Request, get
 from litestar.config.app import AppConfig
 from litestar.exceptions import ImproperlyConfiguredException
 from litestar.plugins.jinja import JinjaTemplateEngine
+from litestar.response import Template
 from litestar.template.config import TemplateConfig
 from litestar.testing import TestClient
 from litestar_htmx import (
@@ -222,6 +223,8 @@ def test_litestar_htmx_050_response_helper_contract() -> None:
         "params",
         "after",
     ]
+    assert issubclass(HTMXTemplate, Template)
+    assert "replace_url" not in inspect.signature(HTMXTemplate).parameters
     assert "replace_url" in inspect.signature(ReplaceUrl).parameters
     assert "push_url" in inspect.signature(PushUrl).parameters
 
@@ -308,6 +311,24 @@ def test_litestar_htmx_050_response_helper_contract() -> None:
 
     with pytest.raises(ImproperlyConfiguredException):
         HTMXTemplate(template_name="partials/item-list.html", trigger_event="itemsLoaded")
+
+    @get("/client-redirect")
+    async def client_redirect_route() -> ClientRedirect:
+        return ClientRedirect("/login?next=/items")
+
+    @get("/hx-location")
+    async def hx_location_route() -> HXLocation:
+        return HXLocation("/items", target="#content")
+
+    nav_app = Litestar(route_handlers=[client_redirect_route, hx_location_route], plugins=[HTMXPlugin()])
+    with TestClient(app=nav_app) as client:
+        redirect_resp = client.get("/client-redirect", follow_redirects=False)
+        assert redirect_resp.status_code == 200
+        assert redirect_resp.headers["hx-redirect"] == "/login?next=/items"
+
+        location_resp = client.get("/hx-location", follow_redirects=False)
+        assert location_resp.status_code == 200
+        assert json.loads(location_resp.headers["hx-location"]) == {"path": "/items", "target": "#content"}
 
 
 def test_litestar_htmx_050_types_and_headers_enum_contract() -> None:

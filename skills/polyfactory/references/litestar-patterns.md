@@ -1,6 +1,6 @@
 # Litestar patterns
 
-How polyfactory fits into a Litestar test suite. The companion skill `litestar:litestar-testing` covers TestClient/AsyncTestClient setup; this page covers what to feed them.
+How polyfactory fits into a Litestar test suite. The companion `litestar-testing` skill covers `TestClient`/`AsyncTestClient` setup; this page covers what to feed them.
 
 ## The default pairing
 
@@ -162,14 +162,24 @@ For SAQ task tests, factories provide the task payload; the queue fixture (funct
 
 ## Channels event-system tests
 
-When testing realtime event publishing, factories drop straight into `RealtimePublisher` calls:
+When testing realtime event publishing with `ChannelsPlugin`, build event payloads with a `MsgspecFactory` and publish directly through the plugin:
 
 ```python
+import msgspec
+import pytest
+from litestar.channels import ChannelsPlugin
+
+
 @pytest.mark.anyio
-async def test_order_event_publishes(realtime_publisher, order_created_event_factory) -> None:
+async def test_order_event_publishes(
+    channels_plugin: ChannelsPlugin,
+    order_created_event_factory: type[OrderCreatedEventFactory],
+) -> None:
     event = order_created_event_factory.build()
-    await realtime_publisher.publish_workspace_event(event)
-    # assert subscriber observed event
+    async with channels_plugin.start_subscription(["orders"]) as subscriber:
+        channels_plugin.publish(msgspec.json.encode(event), channels=["orders"])
+        raw = await anext(subscriber.iter_events())
+        assert msgspec.json.decode(raw, type=OrderCreatedEvent) == event
 ```
 
 This pairs with the `litestar-testing` skill's WebSocket / Channels fixtures.
@@ -182,6 +192,6 @@ This pairs with the `litestar-testing` skill's WebSocket / Channels fixtures.
 
 ## Cross-skill links
 
-- Request side: [`litestar:litestar-testing`](../../litestar-testing/SKILL.md) — TestClient/AsyncTestClient, lifespan, Guard mocks, DI overrides.
-- Database fixtures: [`litestar:pytest-databases`](../../pytest-databases/SKILL.md) — container-based DB fixtures that pair with SQLAlchemy factories.
-- Data shapes: [`litestar:msgspec`](../../msgspec/SKILL.md), [`litestar:advanced-alchemy`](../../advanced-alchemy/SKILL.md) for the model side; polyfactory inspects whatever those skills produce.
+- Request side: [`litestar-testing`](../../litestar-testing/SKILL.md) — TestClient/AsyncTestClient, lifespan, Guard mocks, DI overrides.
+- Database fixtures: [`pytest-databases`](../../pytest-databases/SKILL.md) — container-based DB fixtures that pair with SQLAlchemy factories.
+- Data shapes: [`msgspec`](../../msgspec/SKILL.md), [`advanced-alchemy`](../../advanced-alchemy/SKILL.md) for the model side; polyfactory inspects whatever those skills produce.

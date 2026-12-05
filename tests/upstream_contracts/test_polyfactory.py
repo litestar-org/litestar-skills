@@ -41,11 +41,15 @@ from polyfactory.factories.typed_dict_factory import TypedDictFactory
 from polyfactory.pytest_plugin import register_fixture
 from sqlalchemy import Computed, Integer, String
 from sqlalchemy.orm import DeclarativeBase, Mapped, MappedAsDataclass, mapped_column
+from typing_extensions import ReadOnly
 
 
-def test_polyfactory_330_public_exports_and_factory_bases() -> None:
+def test_polyfactory_350_public_exports_and_factory_bases() -> None:
     """Verify polyfactory 3.5.0 version, top-level exports, submodule export boundaries, and all 8 factory bases."""
     assert version("polyfactory") == "3.5.0"
+    assert hasattr(BaseFactory, "__forward_references__")
+    assert hasattr(BaseFactory, "__base_factory_overrides__")
+    assert hasattr(ModelFactory, "__forward_ref_resolution_type_mapping__")
     assert polyfactory.factories.__all__ == ("BaseFactory", "DataclassFactory", "TypedDictFactory")
     assert not hasattr(polyfactory.factories, "ModelFactory")
     assert not hasattr(polyfactory.factories, "MsgspecFactory")
@@ -88,7 +92,7 @@ def test_polyfactory_330_public_exports_and_factory_bases() -> None:
     assert "OdmanticModelFactory" in class_names
 
 
-def test_polyfactory_330_fields_and_post_generated_contract() -> None:
+def test_polyfactory_350_fields_and_post_generated_contract() -> None:
     """Verify Use, Ignore(), Require(), PostGenerated, @post_generated, seed_random, and add_provider behavior."""
     assert list(inspect.signature(PostGenerated).parameters)[:2] == ["fn", "args"]
 
@@ -221,7 +225,7 @@ def test_polyfactory_330_fields_and_post_generated_contract() -> None:
     assert len(async_store) == 3
 
 
-def test_polyfactory_330_pydantic_msgspec_attrs_typeddict_contract() -> None:
+def test_polyfactory_350_pydantic_msgspec_attrs_typeddict_contract() -> None:
     """Verify ModelFactory, MsgspecFactory, AttrsFactory, and TypedDictFactory."""
 
     class PayloadModel(pydantic.BaseModel):
@@ -297,18 +301,20 @@ def test_polyfactory_330_pydantic_msgspec_attrs_typeddict_contract() -> None:
     class ConfigDict(TypedDict):
         host: Required[str]
         port: NotRequired[int]
+        region: ReadOnly[str]
 
     class ConfigDictFactory(TypedDictFactory[ConfigDict]):
         pass
 
     td_instance = ConfigDictFactory.build()
     assert "host" in td_instance
+    assert "region" in td_instance
 
     with pytest.raises(ConfigurationException):
         ModelFactory.create_factory(cast("Any", EventStruct))
 
 
-def test_polyfactory_330_sqlalchemy_and_pytest_plugin_contract() -> None:
+def test_polyfactory_350_sqlalchemy_and_pytest_plugin_contract() -> None:
     """Verify SQLAlchemyFactory 3.3 flags, persistence enum, MappedAsDataclass, and register_fixture."""
     assert hasattr(SQLAlchemyPersistenceMethod, "FLUSH")
     assert hasattr(SQLAlchemyPersistenceMethod, "COMMIT")

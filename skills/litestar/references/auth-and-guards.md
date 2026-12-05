@@ -191,8 +191,6 @@ Requires `litestar[jwt]` (`pyjwt` and `cryptography`).
 `JWTAuth[UserType, TokenT]` authenticates requests via a header (`Authorization: Bearer <token>`) and registers the OpenAPI bearer security scheme. `JWTCookieAuth[UserType, TokenT]` checks the header first and falls back to an HTTP-only cookie, setting both on `.login()`.
 
 ```python
-from __future__ import annotations
-
 from datetime import timedelta
 import os
 from typing import Any

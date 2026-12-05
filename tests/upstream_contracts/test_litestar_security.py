@@ -1,10 +1,13 @@
-"""Upstream contract verification for litestar-security 0.6.0."""
+"""Upstream contract verification for litestar-security 0.9.5."""
 
 import dataclasses
 import inspect
+import json
+from datetime import UTC, datetime
 from importlib.metadata import version
 from typing import Any, ClassVar
 
+import msgspec
 import pytest
 from litestar import Controller, Litestar, Router, get, post
 from litestar.config.csrf import CSRFConfig
@@ -28,6 +31,7 @@ from litestar_security import (
     CSPMode,
     CurrentUser,
     ExternalCSRF,
+    IdentityResolution,
     InvalidCredentials,
     MFAConfig,
     NoCredentials,
@@ -73,8 +77,10 @@ from litestar_security import (
     testing,
 )
 from litestar_security._cli import routes_command, security_group
+from litestar_security._internal import FrozenDict
 from litestar_security.accounts import (
     LocalAccountState,
+    MFARequired,
     OperationMessage,
     RateLimitPolicy,
     RegistrationMode,
@@ -87,6 +93,7 @@ from litestar_security.accounts import (
     UserAuthSessionResolver,
     VerificationOutcome,
     VerificationStatus,
+    VerifiedPasskeyAuthentication,
 )
 from litestar_security.authentication import AUTH_POLICY_OPT_KEY
 from litestar_security.guards import AuthorizationDecision
@@ -99,9 +106,12 @@ from litestar_security.providers import (
     GoogleIAPClaims,
     GoogleIAPConfig,
     GoogleIAPExternalIdentity,
+    GoogleIAPRequestAudience,
+    GoogleIAPWorkforceIdentity,
     HttpxJWKSFetcher,
     JWKSFetchOutcome,
     JWKSFetchTarget,
+    JWKSJWTVerifier,
     JWKSSource,
     LocalJWKSConfig,
     LocalKeyRing,
@@ -110,9 +120,11 @@ from litestar_security.providers import (
     ServiceTokenConfig,
     SigningKey,
 )
+from litestar_security.providers.oauth import StepUpOAuthAuthorizer
 from litestar_security.testing import (
     BackendBarrier,
     FakeClock,
+    InMemorySecurityBackend,
     OAuthRequestObservation,
     StoreConformanceFactories,
     assert_api_key_store_conformance,
@@ -125,8 +137,8 @@ from litestar_security.testing import (
 
 
 def test_litestar_security_060_version() -> None:
-    """Verify installed library version matches the upstream 0.7.3 release."""
-    assert version("litestar-security") == "0.7.3"
+    """Verify installed library version matches the upstream 0.9.5 release."""
+    assert version("litestar-security") == "0.9.5"
 
 
 def test_litestar_security_060_authorization_predicates_and_combinators() -> None:
@@ -220,6 +232,11 @@ def test_litestar_security_060_config_and_snapshot_contract() -> None:
     assert GoogleIAPConfig is not None
     assert GoogleIAPClaims is not None
     assert GoogleIAPExternalIdentity is not None
+    assert GoogleIAPRequestAudience is not None
+    assert GoogleIAPWorkforceIdentity is not None
+    assert JWKSJWTVerifier is not None
+    assert IdentityResolution is not None
+    assert NoCredentials in getattr(IdentityResolution, "__args__", ())
     assert CachedJWKSProvider is not None
     assert HttpxJWKSFetcher is not None
     assert JWKSSource is not None
@@ -656,3 +673,107 @@ def test_litestar_security_060_custom_mechanism_openapi_and_non_default_controll
     assert nonprod_claims.spiffe_id == "principal://agents-nonprod.global.proj-123.agent.id.goog/ns/default/sa/bot"
     assert nonprod_claims.is_agent_identity is True
     assert nonprod_claims.is_machine_principal is True
+
+
+def test_litestar_security_095_contract_upgrades() -> None:
+    """Verify 0.8-0.9.5 Multi-IAP, FrozenDict, APIKey bearer, OAuth redirects, passkeys, and MFA upgrades."""
+    backend = InMemorySecurityBackend()
+    jwks_provider = CachedJWKSProvider(
+        entries=[
+            JWKSSource(
+                issuer="https://cloud.google.com/iap",
+                jwks_uri="https://www.gstatic.com/iap/verify/public_key-jwk",
+                algorithms=frozenset({"ES256"}),
+            )
+        ],
+        fetcher=HttpxJWKSFetcher(),
+        fetcher_owned=True,
+    )
+
+    class _DummyIAPResolver:
+        async def resolve(self, claims: GoogleIAPClaims) -> IdentityResolution[_User]:
+            if claims.subject is not None:
+                return Principal(id=claims.subject, user=_User(id=claims.subject))
+            if claims.workforce_identity is not None:
+                subject = claims.workforce_identity.iam_principal
+                return Principal(id=subject, user=_User(id=subject))
+            return NoCredentials()
+
+    iap_a = GoogleIAPConfig(
+        name="google-iap-human",
+        issuer="https://cloud.google.com/iap",
+        audience=GoogleIAPRequestAudience(origins=frozenset({"https://app.example.com"})),
+        identity_resolver=_DummyIAPResolver(),
+        jwks=jwks_provider,
+        subject_required=True,
+    )
+    iap_b = GoogleIAPConfig(
+        name="google-iap-workforce",
+        header_name="X-Goog-IAP-Workforce-JWT-Assertion",
+        issuer="https://cloud.google.com/iap",
+        audience="/projects/123/global/backendServices/456",
+        identity_resolver=_DummyIAPResolver(),
+        jwks=jwks_provider,
+        subject_required=False,
+        additional_claim_names=frozenset({"workforce_pool_name"}),
+    )
+    multi_iap_config: SecurityConfig[_User] = SecurityConfig(
+        iap=[iap_a, iap_b],
+        jwks_warmup_failure="lazy",
+    )
+    assert multi_iap_config.iap_configs == (iap_a, iap_b)
+
+    federated_claims = GoogleIAPClaims(
+        subject=None,
+        iam_principal="principal://agents.global.proj-123.agent.id.goog/ns/default/sa/worker",
+        workforce_identity=GoogleIAPWorkforceIdentity(
+            iam_principal="principal://iam.googleapis.com/locations/global/workforcePools/pool/subject/alice",
+            workforce_pool_name="pool",
+        ),
+        additional_claims=FrozenDict({"department": "eng"}),
+    )
+    assert federated_claims.subject is None
+    assert federated_claims.spiffe_id == "principal://agents.global.proj-123.agent.id.goog/ns/default/sa/worker"
+    assert isinstance(federated_claims.additional_claims, FrozenDict)
+    assert json.loads(json.dumps(federated_claims.additional_claims)) == {"department": "eng"}
+    assert json.loads(msgspec.json.encode(federated_claims.additional_claims)) == {"department": "eng"}
+
+    class _DummyAPIKeyResolver:
+        async def resolve(self, claims: Any) -> IdentityResolution[_User]:
+            return Principal(id=claims.subject_id, user=_User(id=claims.subject_id))
+
+    api_key_config = APIKeyConfig(
+        store=backend.api_keys,
+        pepper=b"k" * 32,
+        prefix="app",
+        accept_authorization_bearer=True,
+        identity_resolver=_DummyAPIKeyResolver(),
+    )
+    assert api_key_config.accept_authorization_bearer is True
+    assert api_key_config.prefix == "app"
+
+    api_key_app = Litestar(
+        route_handlers=[PublicController],
+        plugins=[SecurityPlugin(SecurityConfig[_User](api_key=api_key_config))],
+    )
+    api_key_schemes = api_key_app.openapi_schema.components.security_schemes
+    assert api_key_schemes is not None
+    assert {"APIKey", "APIKeyBearer"} <= set(api_key_schemes)
+
+    oauth_params = inspect.signature(OAuthConfig).parameters
+    assert oauth_params["callback_redirect"].default is True
+    assert "failure_redirect" in oauth_params
+    assert callable(StepUpOAuthAuthorizer.from_step_up_service)
+
+    passkey_fields = {f.name: f for f in dataclasses.fields(PasskeyConfig)}
+    assert passkey_fields["discoverable_authentication"].default is True
+    assert VerifiedPasskeyAuthentication is not None
+
+    mfa_required = MFARequired(
+        challenge="chal-1",
+        account_id="user-1",
+        expires_at=datetime.now(UTC),
+        methods=frozenset({"totp"}),
+        totp_method_ids=("totp-1",),
+    )
+    assert mfa_required.totp_method_ids == ("totp-1",)

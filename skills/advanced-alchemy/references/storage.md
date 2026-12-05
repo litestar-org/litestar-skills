@@ -372,7 +372,7 @@ engine = create_async_engine(url, execution_options={"enable_file_object_listene
 
 ## Pydantic Integration
 
-`FileObject` provides a `__get_pydantic_core_schema__` method for seamless Pydantic v2 validation and serialization:
+`FileObject` provides a `__get_pydantic_core_schema__` method for direct Pydantic v2 validation and serialization:
 
 ```python
 from pydantic import BaseModel

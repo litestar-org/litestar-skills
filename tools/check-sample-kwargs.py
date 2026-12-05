@@ -34,32 +34,25 @@ import importlib
 import inspect
 import re
 import sys
+import tomllib
 from pathlib import Path
 from typing import Final
 
 REPO_ROOT: Final = Path(__file__).resolve().parent.parent
-SEARCH_ROOTS: Final = ("skills", "commands")
+SEARCH_ROOTS: Final = ("skills",)
+UPSTREAM_MANIFEST: Final = REPO_ROOT / "tools" / "upstream-releases.toml"
 
-#: Root modules this repository ships guidance for.
-UPSTREAM_ROOTS: Final = frozenset(
-    {
-        "advanced_alchemy",
-        "litestar",
-        "litestar_autowire",
-        "litestar_email",
-        "litestar_granian",
-        "litestar_htmx",
-        "litestar_mcp",
-        "litestar_queues",
-        "litestar_saq",
-        "litestar_security",
-        "litestar_vite",
-        "msgspec",
-        "polyfactory",
-        "pytest_databases",
-        "sqlspec",
-    }
-)
+
+def _load_upstream_roots(path: Path = UPSTREAM_MANIFEST) -> frozenset[str]:
+    """Load audited upstream import roots from ``tools/upstream-releases.toml``."""
+    if not path.is_file():
+        return frozenset()
+    with path.open("rb") as file:
+        data = tomllib.load(file)
+    return frozenset(str(root) for package in data.get("package", []) for root in package.get("imports", []))
+
+
+UPSTREAM_ROOTS: Final = _load_upstream_roots()
 
 PYTHON_FENCE: Final = re.compile(r"```python(?P<info>[^\n]*)\n(?P<code>.*?)```", re.DOTALL)
 LEGACY_PRAGMA: Final = "pragma: legacy-example"

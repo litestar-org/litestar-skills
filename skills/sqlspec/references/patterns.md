@@ -99,11 +99,15 @@ Use the query builder for INSERT ... ON CONFLICT:
 from sqlspec import sql
 
 query = (
-    sql.insert("users")
+    sql.insert("users", dialect="postgres")
     .columns("id", "name", "email", "updated_at")
-    .values(id=1, name="Alice", email="alice@example.com", updated_at="now()")
+    .values(id=1, name="Alice", email="alice@example.com", updated_at=sql.raw("NOW()"))
     .on_conflict("id")
-    .do_update(name="src.name", email="src.email", updated_at="NOW()")
+    .do_update(
+        name=sql.col("name", "EXCLUDED"),
+        email=sql.col("email", "EXCLUDED"),
+        updated_at=sql.raw("NOW()"),
+    )
 )
 
 stmt = query.to_statement()
@@ -224,7 +228,7 @@ def build_projection(columns: list[str], table: str) -> str:
 
 ## Table Fixtures (`sqlspec.utils.fixtures`)
 
-Load and export per-table `.json` or `.jsonl` (including `.gz`) fixtures with automatic schema-driven type coercion, sparse row normalization, topological `table_order`, `conflict_keys` upserts (accepting a bare column name string or sequence of column names per table), `ignore_unknown_columns=True` for evolved schemas, `exclude_update_columns` to preserve immutable columns (such as `["created_at"]`) on conflict updates, `batch_size`, and identity sequence resynchronization (`resync_sequences=True`). Exported JSON strings that look like JSON literals (such as `"true"` or `"[1]"`) round-trip as strings rather than being coerced to booleans or arrays:
+Load and export per-table `.json` or `.jsonl` (including `.gz`) fixtures with automatic schema-driven type coercion, sparse row normalization, topological `table_order`, `conflict_keys` upserts (accepting a bare column name string or sequence of column names per table), `ignore_unknown_columns=True` for evolved schemas, `exclude_update_columns` to preserve immutable or referenced key columns (such as `["created_at"]`) on conflict updates, `batch_size`, and identity sequence resynchronization (`resync_sequences=True`). Exported JSON strings that look like JSON literals (such as `"true"` or `"[1]"`) round-trip as strings rather than being coerced to booleans or arrays:
 
 ```python
 from pathlib import Path
@@ -233,23 +237,63 @@ from sqlspec.utils.fixtures import export_table_fixtures_async, load_table_fixtu
 loaded_counts = await load_table_fixtures_async(
     db_session,
     Path("db/fixtures"),
-    table_order=["roles", "users"],
-    conflict_keys={"roles": "slug", "users": ["email"]},
+    table_order=["roles", "users", "order_items"],
+    conflict_keys={"roles": "slug", "users": ["email"], "order_items": ["order_id", "line_no"]},
     ignore_unknown_columns=True,
     exclude_update_columns=["created_at"],
     resync_sequences=True,
 )
 
-exported_paths = await export_table_fixtures_async(
+exported_counts: dict[str, int] = await export_table_fixtures_async(
     db_session,
     Path("db/fixtures/snapshots"),
     tables=["roles", "users"],
     jsonl=True,
     compress=True,
+    max_shard_bytes=5_000_000,
+    max_rows_per_shard=50_000,
 )
 ```
 
-Synchronous drivers use `load_table_fixtures_sync()` and `export_table_fixtures_sync()`.
+`export_table_fixtures_async()` and `export_table_fixtures_sync()` return `dict[str, int]` mapping each table name to its exported row count (not file paths). Use `max_shard_bytes` and `max_rows_per_shard` to split large exports into numbered shards. When loading or exporting JSONL fixtures on a PostgreSQL config promoted to `"pg_textsearch"`, `"paradedb"`, or `"pgvector"`, pass `statement_config=config.statement_config.replace(dialect="postgres")` to `config.provide_session(...)` to keep fixture DDL/DML on standard PostgreSQL syntax. With composite `conflict_keys` on tables referenced by `ON UPDATE CASCADE` foreign keys, list key columns in `exclude_update_columns` so `DO UPDATE SET` updates only non-key attributes. Synchronous drivers use `load_table_fixtures_sync()` and `export_table_fixtures_sync()`.
+
+---
+
+## Production Edge Cases & Gotchas
+
+### `to_schema(..., normalize_nested=...)` Asymmetry
+
+`driver.to_schema(data, schema_type=Parent, normalize_nested=True)` defaults `normalize_nested=True`, whereas `sqlspec.utils.schema.to_schema(data, schema_type=Parent, normalize_nested=False)` defaults `normalize_nested=False`. Pass `normalize_nested=True` explicitly to `utils.schema.to_schema()` when mapping snake_case DB dicts into nested `msgspec.Struct` models with `rename="camel"`.
+
+```python
+from sqlspec.utils.schema import to_schema
+
+model = to_schema(row_dict, schema_type=ParentStruct, normalize_nested=True)
+```
+
+### `create_filter_dependencies` / `SearchFilter` Join Ambiguity
+
+When a joined base query selects tables that share column names (`id`, `name`, `created_at`), applying `SearchFilter`, `OrderByFilter`, or `create_filter_dependencies()` directly produces unqualified column predicates that raise `AmbiguousColumn` errors. Wrap the joined query in a derived subquery before filtering:
+
+```python
+from sqlspec import sql
+from sqlspec.core.filters import SearchFilter, apply_filter
+
+joined = (
+    sql.select("u.id", "u.name", "o.status").from_("users", alias="u").join("orders", on="u.id = o.user_id", alias="o")
+)
+wrapped = sql.select("*", dialect="postgres").from_(joined, alias="base").to_statement()
+filtered = apply_filter(wrapped, SearchFilter(field_name="name", value="ada"))
+```
+
+### Mypyc Driver Proxies & Active `except:` Blocks
+
+- **Delegating proxy**: Compiled drivers may set `@mypyc_attr(allow_interpreted_subclasses=False)`. Wrap a driver with a plain Python proxy class that forwards via `__getattr__` instead of subclassing the driver directly.
+- **Never query inside active `except:` blocks**: Save the error, roll back any failed transaction, and exit the `except:` block before executing fallback queries. Querying while an exception is active risks aborted-transaction errors and `sys.exc_info()` interference across compiled `__exit__` / `__aexit__` handlers.
+
+### AsyncPG Native `JSONB` Payloads
+
+With `enable_json_codecs=True` (default on `AsyncpgConfig`), pass Python objects (`dict`, `list`) or raw JSON `bytes` (`b'{"k":1}'`). Passing a pre-dumped JSON `str` double-encodes it as a JSON string literal (`"{\"k\":1}"`).
 
 ---
 

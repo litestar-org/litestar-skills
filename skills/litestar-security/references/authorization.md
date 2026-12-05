@@ -6,7 +6,7 @@ request.
 
 ## The Snapshot
 
-`AuthorizationSnapshot` is the single source of truth for a request's grants.
+`AuthorizationSnapshot` is the single source of truth for a request's grants. Mapping fields (`tenant_roles`, `resources`, `attributes`) use `FrozenDict` (`dict` subclass), so snapshots serialize directly with `json.dumps` and `msgspec.json.encode`.
 
 | Field | Holds |
 | --- | --- |

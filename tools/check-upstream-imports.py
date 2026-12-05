@@ -49,7 +49,6 @@ from typing import NamedTuple
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SKILLS_DIR = REPO_ROOT / "skills"
-COMMANDS_DIR = REPO_ROOT / "commands"
 UPSTREAM_MANIFEST = REPO_ROOT / "tools" / "upstream-releases.toml"
 
 _ANCILLARY_ROOTS = frozenset({"dishka", "sqlalchemy"})
@@ -264,14 +263,9 @@ def classify_import(
 
 
 def iter_skill_sources() -> Iterator[Path]:
-    """Yield canonical Markdown and command TOML sources in stable order."""
-    sources: list[Path] = []
+    """Yield canonical Markdown sources under ``skills/`` in stable order."""
     if SKILLS_DIR.is_dir():
-        sources.extend(SKILLS_DIR.rglob("*.md"))
-    if COMMANDS_DIR.is_dir():
-        sources.extend(COMMANDS_DIR.rglob("*.md"))
-        sources.extend(COMMANDS_DIR.rglob("*.toml"))
-    yield from sorted(sources)
+        yield from sorted(SKILLS_DIR.rglob("*.md"))
 
 
 def main(argv: list[str] | None = None) -> int:

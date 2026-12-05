@@ -1,0 +1,29 @@
+retired_symbols = [
+  "AdvancedAlchemyBackendConfig",
+  "QueueEventConfig",
+  "run_in_app",
+  "EnqueueSpec",
+  "EventConfig",
+  "EventLogConfig",
+  "in_app_worker",
+  "allow_unauthenticated",
+]
+
+[pack]
+name = "litestar-queues"
+detect_dependencies = ["litestar-queues"]
+languages = ["python"]
+
+[rules]
+official-fake-bypass = "scored"
+retired-symbol = "required"
+
+[fakes."litestar_queues.QueueService"]
+fake = "InMemoryQueueBackend + ImmediateExecutionBackend"
+note = "Drive real QueueService execution in unit tests with queue_backend='memory' (InMemoryQueueBackend) and execution_backend='immediate' (ImmediateExecutionBackend)."
+language = "python"
+
+[fakes."litestar_queues.backends.base.BaseQueueBackend"]
+fake = "litestar_queues.backends.InMemoryQueueBackend"
+note = "Use InMemoryQueueBackend (queue_backend='memory') instead of mocking BaseQueueBackend methods."
+language = "python"

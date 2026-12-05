@@ -4,7 +4,7 @@ import inspect
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from importlib.metadata import version
-from typing import Any
+from typing import Any, cast
 
 import litestar_queues
 import pytest
@@ -49,6 +49,7 @@ from litestar_queues import (
     TaskStatus,
     Worker,
     WorkerConfig,
+    build_maintenance_route,
     consume_one,
     discover_tasks,
     get_current_task_context,
@@ -94,11 +95,16 @@ from litestar_queues.task import clear_task_registry, get_default_service
 
 def test_litestar_queues_0120_contract() -> None:
     """Verify litestar-queues 0.15.0 package metadata, configs, and CLI contract."""
-    assert version("litestar-queues") == "0.15.0"
+    assert version("litestar-queues") == "0.15.1"
 
     config = QueueConfig()
     assert config.worker == WorkerConfig()
     assert config.worker.placement == "server"
+    assert config.worker.cancel_on_claim_loss is True
+    assert config.worker.expiry_check_interval == 60.0
+    assert config.worker.terminal_retention is None
+    assert config.worker.terminal_check_interval == 300.0
+    assert config.worker.run_app_lifespan is True
     assert config.queue_backend == "ephemeral"
     assert config.execution_backend == "local"
     assert config.stale_requeue_priority == "preserve"
@@ -128,6 +134,7 @@ def test_litestar_queues_0120_contract() -> None:
             configure_queue_migration_extension,
             queue_migration_directory,
         )
+        from litestar_queues.backends.sqlspec.schema import validate_queue_sqlspec_config
 
         sqlspec_backend = SQLSpecBackendConfig()
         assert sqlspec_backend.manage_schema is True
@@ -136,9 +143,22 @@ def test_litestar_queues_0120_contract() -> None:
         assert sqlspec_backend.event_history_table_name is None
         assert sqlspec_backend.maintenance_table_name is None
         assert sqlspec_backend.task_reservation_table_name is None
+        assert sqlspec_backend.terminal_ttl is None
         assert isinstance(sqlspec_backend.worker_wakeups, SQLSpecWorkerWakeupConfig)
         assert callable(configure_queue_migration_extension)
+        assert callable(validate_queue_sqlspec_config)
         assert queue_migration_directory().is_dir()
+
+        class _ReplicaStub:
+            is_replica = True
+
+        class _TenantStub:
+            driver_features = {"tenant_strategy": "schema"}
+
+        with pytest.raises(QueueConfigurationError, match="read-replica"):
+            validate_queue_sqlspec_config(_ReplicaStub(), parameter_name="heartbeat_pool_config")
+        with pytest.raises(QueueConfigurationError, match="tenant_strategy"):
+            validate_queue_sqlspec_config(_TenantStub(), parameter_name="SQLSpecBackendConfig.sqlspec")
     except ImportError:
         pass
     assert RedisBackendConfig().worker_wakeups is True
@@ -150,6 +170,23 @@ def test_litestar_queues_0120_contract() -> None:
     maintenance_config = QueueMaintenanceConfig()
     assert maintenance_config.external_limit == 100
     assert maintenance_config.event_retention_rules == ()
+    assert maintenance_config.mount_route is False
+    assert maintenance_config.route_path == "/_litestar-queues/maintenance"
+    assert cast("Any", maintenance_config).guards == ()
+    assert maintenance_config.trust_platform_auth is False
+    assert maintenance_config.verify_oidc is False
+    assert maintenance_config.oidc_service_account_email is None
+    assert maintenance_config.oidc_audience is None
+    with pytest.raises(QueueConfigurationError, match="oidc_audience"):
+        QueueMaintenanceConfig(mount_route=True, verify_oidc=True)
+    guarded_maintenance = QueueMaintenanceConfig(
+        mount_route=True,
+        verify_oidc=True,
+        oidc_audience="https://worker.example.run.app/_litestar-queues/maintenance",
+        oidc_service_account_email="scheduler@example-project.iam.gserviceaccount.com",
+    )
+    assert callable(build_maintenance_route)
+    assert build_maintenance_route(QueueConfig(maintenance=guarded_maintenance)) is not None
     assert QueueMaintenanceService is not None
     assert QueueMaintenanceSummary is not None
     assert ObservabilityConfig is not None
@@ -232,6 +269,30 @@ def test_litestar_queues_0120_contract() -> None:
     assert SqsExecutionConfig is not None
     assert CloudRunExecutionConfig is not None
     assert CloudTasksExecutionConfig is not None
+    producer_cloud_tasks = CloudTasksExecutionConfig(
+        project_id="example-project",
+        location="us-central1",
+        queue_id="default",
+        service_url="https://worker.example.run.app",
+        service_account_email="queues@example-project.iam.gserviceaccount.com",
+        mount_route=False,
+    )
+    assert producer_cloud_tasks.mount_route is False
+    consumer_cloud_tasks = CloudTasksExecutionConfig(
+        project_id="example-project",
+        location="us-central1",
+        queue_id="default",
+        service_url="https://worker.example.run.app",
+        service_account_email="queues@example-project.iam.gserviceaccount.com",
+        verify_oidc=True,
+    )
+    assert consumer_cloud_tasks.verify_oidc is True
+    assert callable(QueuePlugin.open_worker_service)
+    assert callable(QueuePlugin.standalone_app_lifespan)
+    empty_page = TaskListPage(items=[], limit=10, offset=0, total=25)
+    assert empty_page.has_more is True
+    last_page = TaskListPage(items=[], limit=10, offset=25, total=25)
+    assert last_page.has_more is False
 
     for non_existent_symbol in (
         "AdvancedAlchemyAsyncBackendConfig",

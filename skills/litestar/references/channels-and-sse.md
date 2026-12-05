@@ -58,6 +58,31 @@ def stream_export_ndjson(export_id: FromPath[UUID]) -> Stream:
     return Stream(chunk_generator(), media_type="application/x-ndjson")
 ```
 
+### `Struct | Stream` Union Return Type Gotcha
+
+When a route handler annotates a union return type such as `-> ReportResult | Stream`, Litestar infers `media_type = MediaType.JSON` for the route from the non-`Response` branch and applies that header to responses unless overridden. Pass an explicit `Content-Type` entry in `Stream(..., headers={"Content-Type": ...})` when returning a stream branch from a JSON/Stream union handler:
+
+```python
+import msgspec
+from litestar import get
+from litestar.response import Stream
+
+
+class ReportSummary(msgspec.Struct):
+    rows: int
+
+
+@get("/api/reports/{report_id:str}")
+async def get_report(report_id: str, download: bool = False) -> ReportSummary | Stream:
+    if download:
+        return Stream(
+            iter([b"id,status\n", f"{report_id},ready\n".encode()]),
+            media_type="text/csv",
+            headers={"Content-Type": "text/csv; charset=utf-8"},
+        )
+    return ReportSummary(rows=1)
+```
+
 ---
 
 ## Channels Plugin (Real-time Broadcasting)
@@ -198,7 +223,7 @@ Note: `RedisChannelsStreamBackend.flush_all()` deletes all stream keys matching 
 
 ### Branch C — Litestar PostgreSQL `LISTEN` / `NOTIFY` (`AsyncPgChannelsBackend` / `PsycoPgChannelsBackend`)
 
-Use when the app already depends on `asyncpg` or `psycopg` v3 and only needs ephemeral cross-process fan-out (`get_history` is not supported). `AsyncPgChannelsBackend` accepts either `dsn: str` or a keyword-only `make_connection: Callable[[], Awaitable[asyncpg.Connection]]` factory. Note the capital `P` in `PsycoPgChannelsBackend` (imported from `litestar.channels.backends.psycopg`, sometimes informally referred to as `PsycopgChannelsBackend`).
+Use when the app already depends on `asyncpg` or `psycopg` v3 and only needs ephemeral cross-process fan-out (`get_history` is not supported). `AsyncPgChannelsBackend` accepts either `dsn: str` or a keyword-only `make_connection: Callable[[], Awaitable[asyncpg.Connection]]` factory. Note the capital `P` in `PsycoPgChannelsBackend` (imported from `litestar.channels.backends.psycopg`, sometimes informally referred to as `PsycopgChannelsBackend`). In Litestar `2.25.0`, both backends serialize `LISTEN` and `UNLISTEN` operations across an internal `asyncio.Lock` (`_listener_lock`) to avoid concurrent connection-state races during subscribe/unsubscribe churn.
 
 ```python
 from litestar.channels import ChannelsPlugin

@@ -1,0 +1,20 @@
+retired_symbols = [
+  "InertiaPlugin(",
+  "hot.ssr",
+]
+
+[pack]
+name = "litestar-vite"
+detect_dependencies = ["litestar-vite", "litestar-vite-plugin"]
+languages = ["python", "typescript", "javascript"]
+
+[rules]
+js-missing-node-protocol = "scored"
+unsafe-ts-assertion = "scored"
+jsx-array-index-key = "scored"
+retired-symbol = "required"
+
+[fakes."litestar_vite.VitePlugin"]
+fake = "ViteConfig(dev_mode=False) + AsyncTestClient"
+note = "Test production asset and Inertia routes via AsyncTestClient without spawning a Vite dev server."
+language = "python"

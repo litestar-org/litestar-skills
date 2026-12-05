@@ -1,6 +1,6 @@
 # `litestar-skills` Agent Context
 
-This file is loaded by AI coding agents that consume this repository: Google Antigravity, Claude Code, Codex CLI, Cursor, OpenCode, and VS Code / Copilot.
+This file is loaded by AI coding agents working **inside the `litestar-skills` repository checkout** (Google Antigravity, Claude Code, Codex CLI, Cursor, OpenCode, and VS Code / Copilot). Installed plugin users receive skills, hooks, rules, and subagents via the plugin manifests rather than this root `AGENTS.md`.
 
 ## Mission
 
@@ -39,8 +39,8 @@ Every `SKILL.md` MUST follow these conventions:
 | **Google Antigravity** | `plugin.json` + `hooks.json` + `rules/litestar-antigravity.md` + `agents/*.md` + `skills/` | Single-root plugin with H1 Markdown subagent templates, routing rules, and `SessionStart` hooks in root `hooks.json`. |
 | **Claude Code** | `.claude-plugin/plugin.json` + `.claude-plugin/marketplace.json` + `hooks/hooks-claude.json` + `agents/*.md` + `skills/` | Single-root plugin with auto-discovered `skills/` and `agents/` plus POSIX/Windows `SessionStart` hooks. |
 | **Codex CLI** | `.codex-plugin/plugin.json` + `.agents/plugins/marketplace.json` + `.codex/agents/*.toml` + `skills/` | Single-root `"./"` marketplace source and pure TOML subagents. |
-| **Cursor** | `.cursor-plugin/plugin.json` + `hooks/hooks-cursor.json` + `agents/*.md` + `skills/` | Single-root plugin with `sessionStart` hook and auto-discovered `skills/`. |
-| **OpenCode** | `.opencode/plugins/litestar.js` + `skills/` | In-process Node (`node:fs` / `node:path`) plugin wrapper + native `.agents/skills/` discovery. |
+| **Cursor (Grok Build)** | `.cursor-plugin/plugin.json` + `hooks/hooks-cursor.json` + `agents/*.md` + `skills/` | Single-root plugin with `sessionStart` hook and auto-discovered `skills/`. Local symlinks outside `~/.cursor/plugins/local` are skipped. |
+| **OpenCode** | `.opencode/plugins/litestar.js` + `package.json` (`exports`) + `skills/` | In-process Node (`node:fs` / `node:path`) OpenCode V2 plugin registering bundled skills via `ctx.skill.transform` and `litestar-reviewer` via `AgentEditor`. |
 | **VS Code / Copilot** | `skills/` via `chat.skillsLocations` | Raw `SKILL.md` tree. |
 
 ## File Resolution
@@ -48,11 +48,12 @@ Every `SKILL.md` MUST follow these conventions:
 | Resource | Location |
 | --- | --- |
 | Skills | `skills/<skill-name>/SKILL.md` |
-| Subagents (Antigravity, Claude Code, Cursor) | `agents/<agent-name>.md` (`#` H1 sections, YAML list `tools`, `disallowedTools`, `skills`, `model: inherit`, `readonly: true`) |
-| Subagents (Codex CLI) | `.codex/agents/<agent-name>.toml` (pure TOML; `developer_instructions` holds the prompt; no top-level `tools`) |
-| Hooks | Root `hooks.json` (`SessionStart` for Antigravity), `hooks/hooks-claude.json` (Claude Code POSIX + `commandWindows`), `hooks/hooks-cursor.json` (Cursor); zero-dependency runtime in `hooks/session-start.sh` and `hooks/session-start.ps1` |
+| Subagents (Antigravity, Claude Code, Cursor) | `agents/<agent-name>.md` (`#` H1 sections, `inheritMcp: false`, `commandExecutionPolicy: sandbox`, YAML list `disallowedTools` including `Agent`, `skills`, `model: inherit`, `readonly: true`) |
+| Subagents (Codex CLI) | `.codex/agents/<agent-name>.toml` (pure TOML; `developer_instructions` holds the prompt and read-only constraints; no top-level `tools` or no-op `sandbox_mode`) |
+| Hooks | Root `hooks.json` (`SessionStart` for Antigravity), `hooks/hooks-claude.json` (POSIX `command`, Codex `commandWindows` with `${CLAUDE_PLUGIN_ROOT}`, VS Code `powershell`), `hooks/hooks-cursor.json` (Cursor); zero-dependency runtime in `hooks/session-start.sh` and `hooks/session-start.ps1` |
+| Health Rule Packs | `packs/*.toml` (pure-TOML declarative rules and `[fakes]` registry, exposed via `flow.health_packs` entry point in `tools/packs.py`) |
 | Rules | `rules/litestar-antigravity.md` |
-| Validator | `tools/validate.py` |
+| Validators | `tools/validate.py`, `tools/check-upstream-imports.py`, `tools/check-sample-kwargs.py`, `tools/check-skill-snippets.py` |
 
 ## Harness Names
 
@@ -78,7 +79,7 @@ make install         # uv sync + bun install + prek install
 make lint            # ruff + oxlint + markdownlint
 make type-check      # mypy + pyright
 make test            # pytest
-make validate        # tools/validate.py + upstream import & kwarg checks
+make validate        # tools/validate.py + upstream import, kwarg, and skill snippet checks
 make check           # lint + type-check + test + validate (CI parity)
 make release bump=patch   # atomic bump of all 8 manifests via bump-my-version
 ```

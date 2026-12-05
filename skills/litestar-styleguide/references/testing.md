@@ -47,22 +47,18 @@ async def test_async_endpoint(async_client: AsyncTestClient) -> None:
     assert isinstance(response.json(), list)
 ```
 
-### Python — Fixtures
+### Python — Fixtures & Mocking
 
-Always enter `AsyncTestClient` (`async with`) or `TestClient` (`with`) inside the fixture so Litestar's `LifeSpanHandler` runs `on_startup` / `on_shutdown` and `lifespan` context managers.
+- Always enter `AsyncTestClient` (`async with`) or `TestClient` (`with`) inside the fixture so Litestar's `LifeSpanHandler` runs `on_startup` / `on_shutdown` and `lifespan` context managers. See [litestar-testing](../../litestar-testing/SKILL.md) for canonical client, Dishka container, `RequestFactory`, WebSocket, session, and `subprocess_async_client` fixtures.
+- Prefer overriding DI providers (`Provide` or Dishka `Provider`) over `unittest.mock.patch` for Litestar route/service dependencies.
+- Never write mock-echo tests that only assert a `MagicMock` / `AsyncMock` returned the value the test itself configured. Assert real behavioral side effects, wire payloads, or database state (and run `flow inspect fakes --format json` when `flow` is installed to detect mock-only tests).
+- Use `@pytest.mark.parametrize` and parameterized `@pytest.fixture(params=...)` instead of `for` loops inside test functions so every case reports independently on failure.
 
 ```python
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator
 
 import pytest
-from litestar import Litestar
-from litestar.testing import AsyncTestClient, TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
-
-
-@pytest.fixture
-def sample_user() -> User:
-    return User(name="Test", email="test@example.com")
 
 
 @pytest.fixture
@@ -70,41 +66,6 @@ async def db_session(engine) -> AsyncGenerator[AsyncSession, None]:
     async with AsyncSession(engine) as session:
         yield session
         await session.rollback()
-
-
-@pytest.fixture
-async def async_client(app: Litestar) -> AsyncGenerator[AsyncTestClient[Litestar], None]:
-    async with AsyncTestClient(app=app) as client:
-        yield client
-
-
-@pytest.fixture
-def client(app: Litestar) -> Generator[TestClient[Litestar], None, None]:
-    with TestClient(app=app) as test_client:
-        yield test_client
-```
-
-### Python — Mocking
-
-Prefer overriding DI providers (`Provide` or Dishka `Provider`) over `unittest.mock.patch` for Litestar route/service dependencies; see [litestar-testing](../../litestar-testing/SKILL.md).
-
-```python
-from unittest.mock import AsyncMock, MagicMock, patch
-
-
-def test_with_mock() -> None:
-    with patch("module.external_api") as mock_api:
-        mock_api.return_value = {"status": "ok"}
-        result = function_that_calls_api()
-        assert result["status"] == "ok"
-        mock_api.assert_called_once()
-
-
-@pytest.fixture
-def mock_service() -> MagicMock:
-    service = MagicMock(spec=MyService)
-    service.fetch_data = AsyncMock(return_value=[])
-    return service
 ```
 
 ### Python — HTTP Testing with Litestar
@@ -253,7 +214,19 @@ describe('Counter', () => {
 });
 ```
 
-### TypeScript — Vitest Configuration
+### TypeScript — Vitest Configuration and `jest-dom` Setup
+
+Import `@testing-library/jest-dom/vitest` in a dedicated `tests/setup.ts` file wired via `setupFiles`, and declare its ambient matchers in `tests/vitest.d.ts` (with `"node"` included in `tsconfig.test.json` `types` when tests reference `process` or Node paths). Never run `litestar assets generate-types` in parallel with `vitest` — generate types first so `vitest` reads a complete `generated/` tree.
+
+```typescript
+// tests/setup.ts
+import '@testing-library/jest-dom/vitest';
+```
+
+```typescript
+// tests/vitest.d.ts
+import '@testing-library/jest-dom/vitest';
+```
 
 ```typescript
 // vitest.config.ts
@@ -263,6 +236,7 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'jsdom',
+    setupFiles: ['./tests/setup.ts'],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'html'],
@@ -279,18 +253,17 @@ export default defineConfig({
 ### Python best practices
 
 - Use function-based tests (not class-based)
-- Use `pytest.mark.anyio` for async tests
-- Use fixtures for setup/teardown
-- Use `@pytest.mark.parametrize` for multiple inputs
+- Use `@pytest.mark.anyio` for async tests (with an `anyio_backend` fixture scoped to match async fixtures)
+- Use `@pytest.mark.parametrize` and parameterized fixtures instead of `for` loops inside test bodies
+- Avoid mock-echo tests; prefer DI overrides and real containers (`pytest-databases`)
 - Target 90%+ coverage on modified modules
 
 ### TypeScript best practices
 
-- Use `describe` for grouping related tests
-- Use `beforeEach` to reset state
-- Use `vi.mock` for module mocking
-- Use Testing Library for component tests
-- Prefer user-centric queries (`getByRole`, `getByText`)
+- Use `describe` for grouping related tests and `beforeEach` to reset state
+- Register `@testing-library/jest-dom/vitest` via `setupFiles` and `tests/vitest.d.ts`
+- Run `generate-types` sequentially before `vitest` in CI and local scripts
+- Prefer user-centric Testing Library queries (`getByRole`, `getByText`)
 
 ## Test Organization
 

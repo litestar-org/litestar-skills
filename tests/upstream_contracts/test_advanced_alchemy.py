@@ -1,7 +1,11 @@
+import asyncio
 import inspect
 from importlib.metadata import version
-from typing import Any
+from pathlib import Path
+from typing import Any, cast
+from unittest.mock import MagicMock
 
+import pytest
 from advanced_alchemy import (
     alembic,
     base,
@@ -25,13 +29,16 @@ from advanced_alchemy.repository import memory as repo_memory
 from advanced_alchemy.types import encrypted_string
 from advanced_alchemy.types.password_hash import base as password_hash_base
 from advanced_alchemy.utils import dependencies as dep_utils
+from advanced_alchemy.utils import fixtures as aa_fixtures
 from advanced_alchemy.utils import serialization as ser_utils
 from litestar import Litestar
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Mapped, mapped_column
 
 
 def test_advanced_alchemy_111_public_api_contract() -> None:
-    """Verify the documented Advanced Alchemy 1.13.0b3 public entrypoints."""
-    assert version("advanced-alchemy") == "1.13.0b3"
+    """Verify the documented Advanced Alchemy 1.13.0b4 public entrypoints."""
+    assert version("advanced-alchemy") == "1.13.0b4"
     assert {
         "AdvancedDeclarativeBase",
         "BasicAttributes",
@@ -172,8 +179,12 @@ def test_advanced_alchemy_111_public_api_contract() -> None:
         "escape_like_value",
     } <= set(filters.__all__)
     assert {
+        "NO_VALUE",
+        "AsyncCacheRegionProtocol",
         "CacheConfig",
         "CacheManager",
+        "NullRegion",
+        "SyncCacheRegionProtocol",
         "default_deserializer",
         "default_serializer",
         "setup_cache_listeners",
@@ -427,3 +438,84 @@ def test_advanced_alchemy_litestar_exception_handler_contract() -> None:
         explicit_app.exception_handlers.get(exceptions.RepositoryError)
         is litestar_exc_handler.exception_to_http_response
     )
+
+
+def test_advanced_alchemy_113_providers_mock_and_fixtures_contract(tmp_path: Path) -> None:
+    """Verify 1.13.0b4 query/read service providers, mock MultipleResultsFoundError, and JSONL fixture helpers."""
+
+    class ContractItem(base.UUIDBase):
+        __tablename__ = "aa_contract_item"
+
+        name: Mapped[str] = mapped_column()
+
+    class ContractReadService(service.SQLAlchemyAsyncRepositoryReadService[ContractItem]):
+        pass
+
+    class ContractSyncReadService(service.SQLAlchemySyncRepositoryReadService[ContractItem]):
+        pass
+
+    class ContractMockRepo(repo_memory.SQLAlchemyAsyncMockRepository[ContractItem]):
+        model_type = ContractItem
+
+    service_classes: tuple[Any, ...] = (
+        ContractReadService,
+        ContractSyncReadService,
+        service.SQLAlchemyAsyncQueryService,
+        service.SQLAlchemySyncQueryService,
+    )
+    for svc_cls in service_classes:
+        assert callable(cast("object", litestar.providers.create_service_provider(svc_cls)))
+        deps = litestar.providers.create_service_dependencies(svc_cls, key="svc")
+        assert "svc" in deps
+
+    query_svc_any: Any = service.SQLAlchemyAsyncQueryService
+    with pytest.raises(exceptions.ImproperConfigurationError, match="not supported for query services"):
+        litestar.providers.create_service_provider(query_svc_any, load=[])
+
+    try:
+        from advanced_alchemy.extensions import fastapi
+
+        async_ext = fastapi.AdvancedAlchemy(
+            config=fastapi.SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite:///:memory:")
+        )
+        sync_ext = fastapi.AdvancedAlchemy(config=fastapi.SQLAlchemySyncConfig(connection_string="sqlite:///:memory:"))
+        assert callable(cast("object", async_ext.provide_service(ContractReadService)))
+        assert callable(cast("object", async_ext.provide_service(query_svc_any)))
+        assert callable(cast("object", sync_ext.provide_service(ContractSyncReadService)))
+        assert callable(cast("object", sync_ext.provide_service(cast("Any", service.SQLAlchemySyncQueryService))))
+        with pytest.raises(exceptions.ImproperConfigurationError, match="not supported for query services"):
+            async_ext.provide_service(query_svc_any, load=[])
+    except ImportError:
+        pass
+
+    async def _check_mock_and_fixtures() -> None:
+        repo_memory.SQLAlchemyAsyncMockRepository.__database_clear__()
+        mock_repo = ContractMockRepo(session=MagicMock(spec=AsyncSession))
+        await mock_repo.add(ContractItem(name="dup"))
+        await mock_repo.add(ContractItem(name="dup"))
+        with pytest.raises(exceptions.MultipleResultsFoundError):
+            await mock_repo.get_one_or_none(name="dup")
+
+        written_async = await aa_fixtures.write_fixture_async(
+            tmp_path,
+            "async_items",
+            [{"name": "a"}, {"name": "b"}],
+            file_format="jsonl",
+            max_records=1,
+        )
+        assert len(written_async) == 2
+        async_batches = [batch async for batch in aa_fixtures.iter_fixture_async(tmp_path, "async_items", batch_size=1)]
+        assert len(async_batches) == 2
+
+    asyncio.run(_check_mock_and_fixtures())
+
+    written_sync = aa_fixtures.write_fixture_sync(
+        tmp_path,
+        "sync_items",
+        [{"name": "x"}, {"name": "y"}],
+        file_format="jsonl",
+    )
+    assert len(written_sync) == 1
+    assert len(aa_fixtures.open_fixture_sync(tmp_path, "sync_items")) == 2
+    sync_batches = list(aa_fixtures.iter_fixture_sync(tmp_path, "sync_items", batch_size=1))
+    assert len(sync_batches) == 2

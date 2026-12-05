@@ -157,7 +157,8 @@ litestar --app app:app run --workers-lifetime 4h
 - `--respawn-interval` (default: `3.5`s): Cooldown between respawning workers during reload or lifetime rotation.
 - `--workers-kill-timeout` (default: `5`s in the Litestar CLI): Grace period
   allowed for worker shutdown; the supervisor adds five seconds before forced
-  termination.
+  termination. In containers using `STOPSIGNAL SIGTERM`, set Kubernetes
+  `terminationGracePeriodSeconds` strictly greater than `--workers-kill-timeout` + 5s (for example, `--workers-kill-timeout 20` with `terminationGracePeriodSeconds: 30`) so workers drain in-flight requests before `SIGKILL`.
 - **Linux TCP Migration (`net.ipv4.tcp_migrate_req`):** On Linux (kernel >= 5.14), when running `--workers > 1` with `--workers-lifetime` or `--workers-max-rss` over TCP (not UDS), enable `sysctl net.ipv4.tcp_migrate_req=1` so queued connections are migrated instead of reset when a worker respawns.
 - **Reload Exclusions:** Enabling `--reload` (or passing `--reload-paths` / `--reload-dir`, `--reload-include`, or `--reload-exclude`) automatically disables `--workers-lifetime`, `--workers-max-rss`, and `--metrics` in Granian.
 
@@ -165,15 +166,13 @@ litestar --app app:app run --workers-lifetime 4h
 
 ## Python Runtime & Platform Constraints
 
-### Free-Threaded Python (PEP 703 / GIL-Disabled)
+### Free-Threaded Python (`3.14t` / `3.15t`, PEP 703)
 
-When running on Python builds with the GIL disabled (`Py_GIL_DISABLED=1`, Python 3.14+ in Granian 2.8+):
+When running on Python builds with the GIL disabled (`Py_GIL_DISABLED=1`, Python `3.14t`/`3.15t` in Granian 2.8+):
 
-- `--reload` is not supported and will raise a `UsageError`.
-- `--workers-max-rss` is not supported and will raise a `UsageError`.
-- On free-threaded Python, Granian workers are threads (`MTServer`) rather than processes (`MPServer`);
-  ASGI still runs one event loop per worker. Free-threaded support is
-  experimental, so tune workers and threads against the actual workload.
+- `--reload` is not supported and raises a `UsageError`.
+- `--workers-max-rss` is not supported and raises a `UsageError`.
+- On free-threaded Python, Granian runs workers as threads (`MTServer`) rather than processes (`MPServer`), maintaining CLI and runtime parity for standard serving flags (`--workers`, `--runtime-threads`, `--access-log`, `--metrics`). ASGI still runs one event loop per worker; tune workers and threads against the actual workload.
 
 ### Windows Platform Differences
 
