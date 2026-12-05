@@ -5,25 +5,23 @@ description: "Use when working with sqlspec, SQLSpec, SQLFileLoader, drivers, qu
 
 # SQLSpec Skill
 
-SQLSpec is a **type-safe SQL query mapper for Python** -- NOT an ORM. It provides flexible connectivity with consistent interfaces across its database adapter packages. Write raw SQL, use the builder API, or load SQL from files. Statements pass through a sqlglot-powered AST pipeline for validation, parameter handling, and dialect conversion.
+SQLSpec (`0.74.3`) is a **type-safe SQL query mapper for Python** -- NOT an ORM. Write raw SQL, use the builder API, or load SQL from files; statements pass through a sqlglot-powered AST pipeline for validation, parameter binding, and dialect conversion.
 
 ## Match-Your-Framework — read first
 
-sqlspec ships first-party extensions for five web frameworks. If your project uses one of these, **jump directly to the matching integration guide and skip the others**:
+If your project uses one of these frameworks, **jump to its guide and skip the others**:
 
-- **Litestar** — register configs on `SQLSpec`, then pass that registry to `SQLSpecPlugin`. The plugin adds DI, the `litestar db` CLI, and request observability. See [`references/extensions.md`](references/extensions.md).
-- **FastAPI** → [`references/fastapi-integration.md`](references/fastapi-integration.md) — `Depends(plugin.provide_session())` DI, `Annotated[...]` handlers, filter providers.
+- **Litestar** — register configs on `SQLSpec` and pass to `SQLSpecPlugin` for DI, `litestar db` CLI, and observability. See [`references/extensions.md`](references/extensions.md).
+- **FastAPI** → [`references/fastapi-integration.md`](references/fastapi-integration.md) — `Depends(plugin.provide_session())`, `Annotated[...]` handlers, filter providers.
 - **Flask** → [`references/flask-integration.md`](references/flask-integration.md) — `plugin.init_app(app)`, pull-based `plugin.get_session()`, async-via-portal.
-- **Starlette** → [`references/starlette-integration.md`](references/starlette-integration.md) — `request.state`-based session access, lifespan wrapping, middleware variants.
-- **Sanic** — first-party ASGI-style extension for Sanic applications; match Sanic's app/request lifecycle instead of copying Litestar DI examples.
+- **Starlette** → [`references/starlette-integration.md`](references/starlette-integration.md) — `request.state` sessions, lifespan wrapping, middleware.
+- **Sanic** — first-party ASGI-style extension; match Sanic's app/request lifecycle.
 
-Shared topics that apply to every framework live in [`references/commit-modes.md`](references/commit-modes.md) (autocommit / manual middleware) and [`references/multi-database.md`](references/multi-database.md) (multi-config registry). Read the framework guide first, then those for depth.
-
-The rest of this SKILL.md covers framework-agnostic topics: adapter setup, query builder, driver methods, filters, observability, migrations, the ADK extension, and data-dictionary introspection.
+Shared middleware semantics live in [`references/commit-modes.md`](references/commit-modes.md) and [`references/multi-database.md`](references/multi-database.md).
 
 ## Code Style Rules
 
-- **`from __future__ import annotations` rule** — SQLSpec adapter config modules and driver definitions avoid `from __future__ import annotations` because configs are introspected at runtime. Consumer application modules (handlers, services, tests that *use* a configured driver) MAY and typically SHOULD use it — canonical Litestar apps use it in 100+ files.
+- **No `from __future__ import annotations` in adapter/driver config modules** (introspected at runtime). Consumer application modules (handlers, services, tests) MAY use it.
 
 ## Quick Reference
 
@@ -34,21 +32,13 @@ from sqlspec import SQLSpec
 from sqlspec.adapters.asyncpg import AsyncpgConfig
 
 config = AsyncpgConfig(
-    connection_config={
-        "dsn": "postgresql://user:pass@localhost:5432/mydb",
-        "min_size": 2,
-        "max_size": 10,
-    },
+    connection_config={"dsn": "postgresql://user:pass@localhost:5432/mydb", "min_size": 2, "max_size": 10},
 )
 db_manager = SQLSpec()
 db_manager.add_config(config)
 
 async with db_manager.provide_session(config) as db:
-    users = await db.select(
-        "SELECT * FROM users WHERE active = $1",
-        True,
-        schema_type=User,
-    )
+    users = await db.select("SELECT * FROM users WHERE active = $1", True, schema_type=User)
 ```
 
 ### Query Builder Essentials
@@ -61,13 +51,9 @@ stmt = (
     .from_("users")
     .where_eq("status", "active")
     .where("created_at > :since", since=cutoff_date)
-    .order_by("created_at", desc=True)
+    .order_by("created_at", "desc", "id", "asc")
     .limit(50)
     .to_statement()
-)
-
-insert_stmt = (
-    sql.insert("users").columns("name", "email").values(name="Alice", email="alice@example.com").to_statement()
 )
 
 merge_stmt = (
@@ -75,35 +61,22 @@ merge_stmt = (
     .using("updates")
     .on("inventory.product_id = updates.product_id")
     .when_matched_then_update(qty=sql.col("qty", "updates"))
-    .when_not_matched_then_insert(
-        product_id=sql.col("product_id", "updates"),
-        qty=sql.col("qty", "updates"),
-    )
+    .when_not_matched_then_insert(product_id=sql.col("product_id", "updates"), qty=sql.col("qty", "updates"))
     .to_statement()
 )
 ```
 
-### Driver Method Summary
+### Core Driver Methods
 
 | Method | Returns | Use Case |
 | --- | --- | --- |
-| `select()` / `fetch()` | List of rows | Filtered queries, listing |
-| `select_value()` | Single scalar | `COUNT(*)`, `MAX()`, existence checks |
-| `select_value_or_none()` | Scalar or `None` | Optional scalar lookup |
-| `select_one()` | One row (strict) | Get-by-ID, raises `NotFoundError` |
-| `select_one_or_none()` | One row or `None` | Optional lookup |
-| `select_with_total()` | Rows plus total | Pagination |
-| `select_stream()` / `fetch_stream()` | Context-managed row stream | Bounded row iteration where adapter supports native streaming |
-| `select_to_arrow()` / `fetch_to_arrow()` | `ArrowResult` | Bulk data export, analytics |
-| `select_to_storage()` | `StorageBridgeJob` | Export query results to local or cloud storage |
-| `execute()` | `SQLResult` | INSERT/UPDATE/DELETE metadata |
-| `execute_many()` | `SQLResult` | Batch operation metadata |
-| `execute_script()` | `SQLResult` | Multi-statement SQL script execution |
-| `execute_stack()` | `tuple[StackResult, ...]` | Ordered statement-stack execution |
-| `load_from_arrow()` | `StorageBridgeJob` | Adapter-supported Arrow ingest |
-| `load_from_storage()` | `StorageBridgeJob` | Adapter-supported staged-file ingest |
-| `load_from_records()` | `StorageBridgeJob` | Records normalized through the Arrow ingest path |
-| `transaction()` | Context manager | Atomic transaction or savepoint scope on a driver |
+| `select()` / `fetch()` | `list[T]` | Multi-row queries with `schema_type` mapping |
+| `select_one()` / `select_one_or_none()` | `T` / `T \| None` | Single-row lookup (`NotFoundError` or `None`) |
+| `select_value()` / `select_with_total()` | Scalar / `(rows, total)` | Aggregates and paginated totals |
+| `select_stream()` / `select_to_arrow()` | `RowStream` / `ArrowResult` | Chunked row streaming or Arrow analytics |
+| `execute()` / `execute_many()` / `transaction()` | `SQLResult` / context | DML execution, batches, and atomic scopes |
+
+Full 17-method matrix (`select_to_storage()`, `execute_stack()`, `load_from_*()`, savepoints) in [Driver Method Reference](references/driver_api.md).
 
 ### Arrow Integration Basics
 
@@ -114,7 +87,6 @@ arrow_result = await db.select_to_arrow(
     return_format="reader",
     batch_size=10_000,
 )
-
 await db.load_from_arrow("users", arrow_result)
 await db.load_from_records("users", [{"id": 1, "name": "Ada"}])
 ```
@@ -125,38 +97,28 @@ await db.load_from_records("users", [{"id": 1, "name": "Ada"}])
 
 ### Step 1: Choose Adapter and Pattern
 
-| Need | Adapter | Key Feature |
+| Need | Adapter / API | Key Feature |
 | --- | --- | --- |
-| PostgreSQL async | `asyncpg`, `psycopg` | Async, NUMERIC/PYFORMAT params, auto-probed `pgvector` / `pg_textsearch` / `paradedb` |
-| PostgreSQL sync | `psycopg` | Sync+async, PYFORMAT params |
-| SQLite | `sqlite`, `aiosqlite` | QMARK params, local dev |
-| DuckDB analytics | `duckdb` | Arrow-native OLAP, extension load/install lifecycle, direct object-store transfer |
-| Arrow / multi-engine ETL | `adbc` | Arrow-native ingest/export across DuckDB, PostgreSQL, BigQuery, Flight SQL, GizmoSQL, Quack, Oracle, and Db2 |
-| MySQL async | `asyncmy` | PYFORMAT params |
-| Oracle | `oracledb` | NAMED_COLON params, sync+async |
-| IBM Db2 | `db2` | QMARK params, sync+async via `ibm_db`, `SYSCAT` catalog reflection |
-| SQL Server / Sybase / SQL Anywhere | `mssql_python`, `pymssql`, `sybase`, `sqlanywhere` | T-SQL (`tsql`), Sybase ASE (`sybase`), and SAP SQL Anywhere (`sqlanywhere`) dialects |
-| BigQuery / Spanner / Snowflake / Teradata | `bigquery`, `spanner`, `snowflake`, `teradata` | NAMED_AT / PYFORMAT / QMARK params, cloud job/session controls, Spanner sync+async & Property Graph/Vector AST, Snowflake (`snowflake`), Teradata (`vantage`) |
-| Read Replicas & Routing | `ReplicaGroup`, `ReplicaSpec` | Primary/replica pools across all 24 adapters, read-after-write primary pinning, `provide_replica_session()` / `provide_routing_session()` |
-| Tenant Isolation | `TenantContext`, `SQLSpecTenantMiddleware` | Request-scoped `tenant_id` session variables, RLS/bind routing, `tenant_bypass()` |
-| Raw SQL strings | Driver methods | `select()`, `execute()` |
-| Dynamic queries | Query builder | `sql.select()...to_statement()`, `sql.func()`, `sql.col()` / `sql.c`, `sql.var()`, `sql.update()...from_()`, `sql.upsert()` |
-| SQL from files | `SQLFileLoader` | Metadata directives, `-- param:`, `-- fragment:`, `/* include: */`, `/* slot: */`, caching |
-| High-volume ingest/export | Storage bridge | Check the adapter matrix before selecting `load_from_arrow()`, `load_from_storage()`, `load_from_records()`, or `select_to_storage()` |
+| PostgreSQL | `asyncpg`, `psycopg`, `psqlpy` | Async/sync, `$1`/`%s` params, auto-probed `pgvector` / `pg_textsearch` / `paradedb` |
+| SQLite / DuckDB | `sqlite`, `aiosqlite`, `duckdb` | QMARK `?`, local dev, DuckDB Arrow OLAP and `ARROW_MIN_ROWS=64` contract |
+| MySQL / MariaDB | `asyncmy`, `aiomysql`, `pymysql`, `mysqlconnector` | PYFORMAT `%s` (or `?`->`%s`), async/sync |
+| Oracle / IBM Db2 | `oracledb`, `db2` | `:name` / `?`, sync+async, `JSON_TABLE` UTF-8 4000B handling, `SYSCAT` reflection |
+| SQL Server / Sybase | `mssql_python`, `pymssql`, `sybase`, `sqlanywhere` | `tsql` (`DECLARE @var` preserved), `sybase`, `sqlanywhere` dialects |
+| Cloud / Analytics | `bigquery`, `spanner`, `snowflake`, `teradata`, `adbc`, `arrow_odbc` | `@name` / `%s` / `?`, Spanner Property Graph/Vector, Snowflake & Teradata ADK, Arrow-first ETL |
+| Routing & Tenancy | `ReplicaGroup`, `TenantContext`, `SQLSpecTenantMiddleware` | Read/write splitting, primary pinning, RLS/session-var isolation |
+| Queries & Files | `sql.*`, `SQLFileLoader` | Builder AST, `-- param:`, `-- fragment:`, `/* include: */`, `/* slot: */` |
+| Bulk Ingest / Export | `load_from_*()`, `select_to_storage()` | Check adapter matrix before picking native Arrow/storage paths |
 
 ### Step 2: Implement
 
-1. Configure the adapter with connection details (standardized aliases like `dsn`/`url`/`conninfo`, `database`/`dbname`, `user`/`username` normalize automatically) and pool settings
-2. Register the config with `SQLSpec.add_config()` and use `SQLSpec.provide_session(config)` or config-backed `SQLSpecAsyncService(config=..., loader=...)` for connection lifecycle
-3. Choose the appropriate driver method for your query shape
-4. Use `schema_type` parameter for typed results (msgspec Structs, dataclasses, or Pydantic models)
-5. Apply filters with `LimitOffsetFilter`, `CursorFilter`, `OrderByFilter`, `SearchFilter`, `BeforeAfterFilter`, or `InCollectionFilter`
-6. Use `select_stream(..., native_only=True)` when bounded-memory streaming is mandatory
-7. Check adapter ingest capabilities, then use `load_from_records()`, `load_from_arrow()`, `load_from_storage()`, or `select_to_storage()` for high-volume data movement
+1. Configure the typed adapter (`connection_config` normalizes `dsn`/`url`/`conninfo`, `database`/`dbname`, `user`/`username`).
+2. Register via `SQLSpec.add_config()` and scope connections with `provide_session()` or config-backed `SQLSpecAsyncService`.
+3. Pass `schema_type=` (msgspec Struct, dataclass, or Pydantic) and apply `LimitOffsetFilter`, `CursorFilter`, `OrderByFilter`, `SearchFilter`, `BeforeAfterFilter`, or `InCollectionFilter`.
+4. Use `select_stream(..., native_only=True)` when bounded-memory streaming is mandatory, and verify native capabilities before calling `load_from_arrow()` / `load_from_storage()`.
 
 ### Step 3: Validate
 
-Run through the validation checkpoint below before considering the work complete.
+Verify the checklist below before finishing.
 
 </workflow>
 
@@ -164,20 +126,14 @@ Run through the validation checkpoint below before considering the work complete
 
 ## Guardrails
 
-- **Always use typed adapters**: import the specific adapter config, not generic base classes
-- **Always use `schema_type`** for query results -- get typed objects, not raw dicts
-- **Always use context managers** for driver lifecycle -- `async with db_manager.provide_session(config) as db:` or `async with service.provide_session() as db:`
-- **Prefer the query builder** for complex dynamic queries -- avoids string concatenation, handles dialect conversion
-- **Prefer `SQLFileLoader`** for static queries -- keeps SQL out of Python, supports reusable `-- fragment:` / `/* include: */` blocks and validated `/* slot: */` splicing, and reuses the global file-cache namespace
-- **Use `-- param:` declarations for named SQL files that cross service boundaries** -- load-time and execute-time validation catches name drift and required parameter omissions
-- **Use `native_only=True` for streaming or Arrow paths only when fallback is unacceptable** -- unsupported adapters otherwise use eager row conversion
-- **Pass regular query bind values as positional arguments** -- `await db.select("... WHERE id = $1", user_id, schema_type=User)`, not `await db.select(..., [user_id], ...)`
-- **Never concatenate SQL strings** -- use parameterized queries, query builder expressions, or declared `/* slot: <name> */` fragments
-- **Never hold connections outside context managers** -- connection leaks exhaust the pool; prefer config-backed services (`SQLSpecAsyncService(config=...)`) when operations should hold a connection only for the duration of a single query or `begin_transaction()` block
-- **Match parameter style to adapter**: `$1` for asyncpg, `%s` for psycopg, `?` for sqlite/duckdb/db2, `:name` for oracledb
-- **Cloud & framework controls** -- BigQuery requires `commit_mode="manual"` (rejects `"autocommit"` / `"autocommit_include_redirect"`) while other framework integrations default to `"autocommit"` with lazy connection checkout; Spanner request controls live in `driver_features` or `provide_session()` kwargs
-- **Merge & Expression columns** -- in `sql.merge().when_matched_then_update(...)` / `when_not_matched_then_insert(...)`, pass column references via `sql.col("col", "src")` / `sql.c.col` and raw SQL expressions via `sql.var(...)` because plain strings bind as literal values
-- **Adapter config / driver modules avoid `from __future__ import annotations`**. Consumer app modules MAY use it.
+- **Import specific typed adapters** (`sqlspec.adapters.<name>`), never generic base classes; pass `schema_type` for typed row mapping.
+- **Always use context managers** (`provide_session()` or config-backed `SQLSpecAsyncService`); never hold connections outside them or query inside active `except:` blocks.
+- **Bind regular parameters as positional arguments**: `await db.select("... WHERE id = $1", user_id)` — not `[user_id]`. Never concatenate SQL strings; use the builder, `-- param:` / `/* slot: */` directives, or `SQLFileLoader`.
+- **Match parameter style to adapter**: `$1` (`asyncpg`/`psqlpy`), `%s` (`psycopg`/`asyncmy`), `?` (`sqlite`/`duckdb`/`db2`/`mssql_python`), `:name` (`oracledb`), `@name` (`bigquery`/`spanner`).
+- **Query builder expressions**: in `merge()` / `on_conflict().do_update()`, pass column references via `sql.col("col", "src")` / `sql.c.col` and SQL functions/tokens via `sql.raw("NOW()")` or `sql.var(...)` because strings bind as literals.
+- **Psycopg & AsyncPG gotchas**: `PsycopgAsyncConfig` defaults `autocommit=False` outside framework middleware (commit or use `transaction()` on standalone writes) and rejects `enable_alloydb=True`; on `AsyncpgConfig` with `enable_json_codecs=True`, pass Python dicts/lists or raw `bytes` (not pre-dumped JSON strings) for `JSONB`.
+- **BigQuery & `to_schema` defaults**: BigQuery requires `commit_mode="manual"`; `driver.to_schema()` defaults `normalize_nested=True` while `sqlspec.utils.schema.to_schema()` defaults `normalize_nested=False`.
+- **`native_only=True` & `return_format="reader"`**: set `native_only=True` when eager fallback would hide a bug, and treat `ArrowResult` readers as single-pass streams.
 
 </guardrails>
 
@@ -185,18 +141,11 @@ Run through the validation checkpoint below before considering the work complete
 
 ### Validation Checkpoint
 
-Before delivering SQLSpec code, verify:
-
-- [ ] Adapter config uses the correct import path (`sqlspec.adapters.<name>`)
-- [ ] Connection lifecycle uses `SQLSpec.provide_session(config)` or `service.provide_session()` context manager
-- [ ] Parameter style matches the adapter (see adapter registry table)
-- [ ] Query results use `schema_type` for type-safe mapping
-- [ ] Complex dynamic queries use the builder API or declared SQL slots, not string concatenation
-- [ ] Filters use SQLSpec filter objects (`LimitOffsetFilter`, `CursorFilter`, `OrderByFilter`, etc.) not manual LIMIT/OFFSET
-- [ ] Dishka-first Litestar apps that disable SQLSpec DI set `extension_config={"litestar": {"disable_di": True, "manage_lifespan": True}}` when `SQLSpecPlugin` should still manage pool lifespan
-- [ ] Streaming code uses context managers and sets `native_only=True` when eager fallback would be a bug
-- [ ] Bulk ingest/export code checks the adapter matrix before using `load_from_arrow()`, `load_from_storage()`, `load_from_records()`, or `select_to_storage()`
-- [ ] ADK stores are selected from supported adapter `adk` packages; BigQuery is not an OLTP live-agent ADK backend
+- [ ] Typed adapter imported from `sqlspec.adapters.<name>` with matching parameter style and context-managed lifecycle
+- [ ] Queries use `schema_type`, builder expressions (`sql.col()` / `sql.raw()`), or validated `SQLFileLoader` slots (no string concatenation)
+- [ ] Filters use SQLSpec filter objects (`LimitOffsetFilter`, `CursorFilter`, `OrderByFilter`, `SearchFilter`), wrapping joined tables in a derived subquery if column names overlap
+- [ ] Dishka-first Litestar apps disabling SQLSpec DI set `extension_config={"litestar": {"disable_di": True, "manage_lifespan": True}}`
+- [ ] Streaming/Arrow paths check adapter matrix (`native_only=True` where required); BigQuery uses `commit_mode="manual"` and is not used as an OLTP ADK store
 
 </validation>
 
@@ -222,11 +171,7 @@ class User:
 
 
 config = AsyncpgConfig(
-    connection_config={
-        "dsn": "postgresql://user:pass@localhost:5432/mydb",
-        "min_size": 2,
-        "max_size": 10,
-    },
+    connection_config={"dsn": "postgresql://user:pass@localhost:5432/mydb", "min_size": 2, "max_size": 10},
 )
 db_manager = SQLSpec()
 db_manager.add_config(config)
@@ -237,100 +182,58 @@ async def list_active_users(page: int = 1, page_size: int = 25) -> list[User]:
         OrderByFilter(field_name="name", sort_order="asc"),
         LimitOffsetFilter(limit=page_size, offset=(page - 1) * page_size),
     ]
-
     async with db_manager.provide_session(config) as db:
-        users = await db.select(
+        return await db.select(
             "SELECT id, name, email, active FROM users WHERE active = $1",
             True,
             *filters,
             schema_type=User,
         )
-        return users
 
 
 async def get_user_count() -> int:
     async with db_manager.provide_session(config) as db:
-        count = await db.select_value("SELECT COUNT(*) FROM users WHERE active = $1", True)
-        return count
+        return await db.select_value("SELECT COUNT(*) FROM users WHERE active = $1", True)
 ```
 
 </example>
 
 ## References Index
 
-> **Choosing between `sqlspec` and `advanced-alchemy`:** `advanced-alchemy` gives you an opinionated ORM service layer with `UUIDAuditBase`, lifecycle hooks, repository / service / Alembic integration, and `OffsetPagination[T]` out of the box — pick it when you want a complete CRUD surface with attribute-style row access and you're happy inside the SQLAlchemy ecosystem. `sqlspec` gives you direct SQL control, first-party database adapter packages (asyncpg, oracledb, Db2, Sybase ASE, SQL Anywhere, DuckDB, BigQuery, Spanner, SQLite, and more), Arrow result paths for analytics, and a builder API when you need it — pick it when you want explicit SQL, heterogeneous database backends, or Arrow integration. Both skills integrate with Litestar via first-party plugins; see [`../advanced-alchemy/SKILL.md`](../advanced-alchemy/SKILL.md) for the ORM path.
+> **Choosing `sqlspec` vs `advanced-alchemy`:** Pick `advanced-alchemy` (`../advanced-alchemy/SKILL.md`) for an opinionated SQLAlchemy ORM service/repository layer (`UUIDAuditBase`, lifecycle hooks, Alembic). Pick `sqlspec` for explicit SQL, multi-engine adapters (PostgreSQL, Oracle, Db2, Sybase, DuckDB, BigQuery, Spanner, Snowflake, Teradata), and Arrow pipelines.
 
-For detailed instructions, patterns, and API guides, refer to the following documents:
-
-### Standards & Style
-
-- **[Code Quality & Mypyc](references/standards.md)** -- Type annotation rules, import standards, test structure.
-
-### Core Utilities
-
-- **[SQLglot Best Practices](references/sqlglot.md)** -- v30+ guardrails, AST manipulation, `copy=False` pattern.
-
-### Architecture & Performance
-
-- **[Architecture & Caching](references/architecture.md)** -- Core data flow, global cache configuration, namespaces, `StatementCacheHolder`, and zero-copy AST sharing.
-- **[Performance & Cloud Controls](references/performance.md)** -- Bounded async bridge, cache/fetch tuning, BigQuery job controls, Spanner sync/async session controls.
-- **[Data Dictionary](references/data-dictionary.md)** -- Dialect feature flags, runtime introspection (`get_tables`, `get_columns`, `get_indexes`), Spanner Property Graph/Change Stream metadata, ADBC native metadata/statistics.
-
-### Query Building & Execution
-
-- **[Query Builder API](references/query_builder.md)** -- `sql` factory: select, insert, update, delete, merge.
-- **[Driver Method Reference](references/driver_api.md)** -- `select()`, `select_one()`, `select_stream()`, `select_to_arrow()`, load methods.
-- **[Filter & Pagination System](references/filters.md)** -- `LimitOffsetFilter`, `OrderByFilter`, `SearchFilter`.
-
-### Data Integration
-
-- **[Arrow & ADBC Integration](references/arrow.md)** -- `select_to_arrow()` formats, Arrow-native paths, conversion fallbacks.
-- **[Native Bulk Ingest](references/bulk-ingest.md)** -- `load_from_arrow()`, `load_from_storage()`, `load_from_records()`, adapter gates.
-- **[SQL File Loading](references/loader.md)** -- `SQLFileLoader` with search paths, metadata directives.
-
-### Adapters & Drivers
-
-- **[Adapter & Driver Registry](references/adapters.md)** -- Full adapter registry with dialects and parameter styles.
-
-### Framework & Storage Integrations
-
-- **[Framework Extensions](references/extensions.md)** -- Litestar plugin, FastAPI/Starlette integration.
-- **[Storage Integration](references/storage.md)** -- ADK store, Litestar session stores, event channel backends.
-- **[Event Channels (Pub/Sub)](references/events.md)** -- `AsyncEventChannel`, subscribe/publish patterns.
-- **[ADK Extension](references/adk.md)** -- ADK 2 session/memory/artifact stores, scoped state, Spanner hybrid vector/FTS/RRF & Property Graph memory.
-
-### Migrations & Schema
-
-- **[Native Migration Runner](references/migrations.md)** -- standalone `sqlspec` CLI, timestamp versioning, `ddl_migrations` tracker, extension migrations, and Litestar `litestar db` integration.
-
-### Observability
-
-- **[Observability & Tracing](references/observability.md)** -- Telemetry semantics, correlation extraction.
-
-### Advanced Patterns
-
-- **[Design Patterns](references/patterns.md)** -- Service layer, batch operations, upsert, AST tenant filters.
-- **[Service Patterns](references/service-patterns.md)** -- SQLSpecAsyncService base, named SQL templates via db_manager.get_sql, direct driver API (select_value / select_one / execute), variadic filter composition, create_filter_dependencies() wiring.
-- **[Dishka Integration](references/dishka-integration.md)** -- FromDishka as Inject alias, multi-provider pattern (REQUEST-scoped domain services, REQUEST-scoped driver, APP-scoped singletons), handler injection.
-- **[Vector Search](references/vector-search.md)** — Oracle VECTOR_DISTANCE cosine similarity, Vertex AI embedding generation, SHA256-keyed embedding cache, intent classification via exemplar similarity, pgvector cross-reference.
-
-## Key Resources
-
-- **SQLglot Docs**: <https://sqlglot.com/sqlglot.html>
-- **SQLglot GitHub**: <https://github.com/tobymao/sqlglot>
-- **Mypyc Docs**: <https://mypyc.readthedocs.io/>
-- **PyArrow Docs**: <https://arrow.apache.org/docs/python/>
+- **[Standards & Mypyc](references/standards.md)** — Type annotation rules, PEP 562 lazy barrels, and mypyc class patterns.
+- **[SQLglot Best Practices](references/sqlglot.md)** — v30+ AST manipulation and `copy=False` pattern.
+- **[Architecture & Caching](references/architecture.md)** — Global caches, `StatementCacheHolder`, and zero-copy AST sharing.
+- **[Performance & Cloud Controls](references/performance.md)** — Bounded async bridge, BigQuery job controls, Spanner session controls.
+- **[Data Dictionary](references/data-dictionary.md)** — Dialect flags, schema reflection, Spanner Property Graph, ADBC metadata.
+- **[Query Builder API](references/query_builder.md)** — `sql.*` builders, `order_by` ergonomics, boolean-projection rules, Oracle `Merge`.
+- **[Driver Method Reference](references/driver_api.md)** — Full 17-method matrix, streaming lifetimes, storage bridge, transactions.
+- **[Filter & Pagination System](references/filters.md)** — Offset/cursor pagination, `SearchFilter`, `OrderByFilter`, Litestar/FastAPI DI.
+- **[Arrow & ADBC Integration](references/arrow.md)** — `select_to_arrow()`, single-pass `reader` semantics, cross-DB pipelines.
+- **[Native Bulk Ingest](references/bulk-ingest.md)** — `load_from_arrow()`, `load_from_storage()`, `load_from_records()`, adapter gates.
+- **[SQL File Loading](references/loader.md)** — `SQLFileLoader`, `-- param:`, `-- fragment:`, `/* include: */`, `/* slot: */`.
+- **[Adapter & Driver Registry](references/adapters.md)** — All 24 adapters, dialects, parameter styles, and connector quirks.
+- **[Framework Extensions](references/extensions.md)** — Litestar plugin, FastAPI/Flask/Starlette/Sanic links, commit modes.
+- **[Storage Integration](references/storage.md)** — `StorageRegistry` lifecycle, `ObStoreBackend`/`FSSpecBackend`, extension storage.
+- **[Event Channels (Pub/Sub)](references/events.md)** — `AsyncEventChannel`, `notify_queue`/`aq`/`poll_queue` transports.
+- **[ADK Extension](references/adk.md)** — ADK 2 session/memory/artifact stores, Spanner hybrid RRF, Snowflake/Teradata stores.
+- **[Native Migration Runner](references/migrations.md)** — `sqlspec` CLI, timestamp versioning, `ddl_migrations`, `litestar db`.
+- **[Observability & Tracing](references/observability.md)** — Telemetry, logging, correlation extraction, parameter redaction.
+- **[Design Patterns](references/patterns.md)** — Services, `on_conflict` expressions, JSONL/sharded fixtures, production gotchas.
+- **[Service Patterns](references/service-patterns.md)** — `SQLSpecAsyncService`, named SQL templates, variadic filter wiring.
+- **[Dishka Integration](references/dishka-integration.md)** — `FromDishka` providers, REQUEST-scoped driver/services, handler injection.
+- **[Vector Search](references/vector-search.md)** — Oracle `VECTOR_DISTANCE`, Vertex AI embeddings, pgvector cross-reference.
 
 ## Official References
 
 - <https://sqlspec.dev/>
 - <https://sqlspec.dev/changelog/>
 - <https://github.com/litestar-org/sqlspec>
+- [SQLglot Docs](https://sqlglot.com/sqlglot.html) | [PyArrow Docs](https://arrow.apache.org/docs/python/)
 
 ## Shared Styleguide Baseline
 
-- Use shared styleguides for generic language/framework rules to reduce duplication in this skill.
 - [General Principles](../litestar-styleguide/references/general.md)
 - [Python](../litestar-styleguide/references/python.md)
 - [Litestar](../litestar-styleguide/references/litestar.md)
-- Keep this skill focused on tool-specific workflows, edge cases, and integration details.

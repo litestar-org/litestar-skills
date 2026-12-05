@@ -114,15 +114,67 @@ async def get_connection() -> object:
 | `cpu-throttling: false` | Yes | Keeps CPU allocated even when idle. Needed for background processing. |
 | `startup-cpu-boost` | Yes | Extra CPU during startup for faster cold starts. |
 | `timeout` | 300s | Max request duration. Increase for long-running API calls. |
-| `LITESTAR_TRUSTED_PROXIES` | `"*"` | Allows `litestar-vite` `ProxyHeadersMiddleware` to trust `X-Forwarded-Proto` / `X-Forwarded-Host` from the Cloud Run load balancer. |
+| `LITESTAR_TRUSTED_PROXIES` | `"*"` | Allows `litestar-vite` `ProxyHeadersMiddleware` to trust `X-Forwarded-Proto` / `X-Forwarded-Host` from the Cloud Run load balancer. For API-only Granian deployments without `litestar-vite`, register `partial(wrap_asgi_with_proxy_headers, trusted_hosts=["*"])` from `granian.utils.proxies` in `Litestar(middleware=[...])`. |
+
+## Direct VPC Egress & Ephemeral Disk Volumes
+
+Use Direct VPC Egress to reach private Cloud SQL, Memorystore Redis/Valkey, or internal services without a Serverless VPC Access connector, and mount an ephemeral `emptyDir` volume at `/work/tmp` (`TMPDIR=/work/tmp`) for scratch processing or temporary exports:
+
+```yaml
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: my-app
+  annotations:
+    run.googleapis.com/ingress: all
+spec:
+  template:
+    metadata:
+      annotations:
+        run.googleapis.com/network-interfaces: '[{"network":"default","subnetwork":"default"}]'
+        run.googleapis.com/vpc-access-egress: private-ranges-only
+    spec:
+      containers:
+        - image: us-docker.pkg.dev/my-project/repo/app:v1.0.0
+          env:
+            - name: TMPDIR
+              value: /work/tmp
+          volumeMounts:
+            - name: work-tmp
+              mountPath: /work/tmp
+      volumes:
+        - name: work-tmp
+          emptyDir:
+            sizeLimit: 2Gi
+```
 
 ## Background Tasks on Cloud Run (Match-Your-Stack)
 
 Cloud Run Services scale based on incoming HTTP traffic and scale to zero when idle, so continuous polling daemons (`litestar workers run` or `litestar queues run`) should not run inside a scale-to-zero HTTP Service.
 
-### Option A1: `litestar-queues` with Cloud Tasks (Scale-to-Zero Serverless Push)
+### Option A1: `litestar-queues` Private Cloud Tasks Worker & Maintenance Sweeps
 
-`CloudTasksExecutionConfig` (`pip install "litestar-queues[cloud-tasks]"`) keeps **no worker process anywhere** (`WorkerConfig(placement="external")`). When a route handler enqueues a task, `QueueService.enqueue()` persists the record in the queue backend (`SQLSpecBackendConfig` with `worker_wakeups=None`, `SQLAlchemyBackendConfig`, or Redis/Valkey) and immediately schedules a Google Cloud Task (`schedules_on_enqueue=True`). When the task is due, Cloud Tasks pushes `POST /_litestar-queues/cloud-tasks` to the consumer Cloud Run Service (protected by `trust_platform_auth=True` or `guards`), so every instance can scale to zero when idle.
+`CloudTasksExecutionConfig` (`pip install "litestar-queues[cloud-tasks]"`) keeps **no polling worker process** (`WorkerConfig(placement="external")`). When the public web service enqueues a task, `QueueService.enqueue()` persists the record (`SQLSpecBackendConfig` with `worker_wakeups=None` or `SQLAlchemyBackendConfig`) and schedules a Google Cloud Task (`schedules_on_enqueue=True`).
+
+Deploy a **private** Cloud Run push-worker service (`run.googleapis.com/ingress: internal`, no `--allow-unauthenticated`, granting `roles/run.invoker` only to the Cloud Tasks OIDC service account) to execute `POST /_litestar-queues/cloud-tasks`, and schedule a periodic Cloud Run Job (`--args "queues,run-maintenance"`) via Cloud Scheduler for stale-task recovery, external reconciliation, and retention sweeps:
+
+```bash
+# Private Cloud Tasks push-worker Service (internal ingress + OIDC invoker only)
+gcloud run deploy my-app-worker \
+    --image us-docker.pkg.dev/my-project/repo/app:v1.0.0 \
+    --region us-central1 \
+    --ingress internal \
+    --no-allow-unauthenticated \
+    --service-account worker-sa@my-project.iam.gserviceaccount.com
+
+# Periodic maintenance sweep Job (invoked by Cloud Scheduler)
+gcloud run jobs create my-app-maintenance \
+    --image us-docker.pkg.dev/my-project/repo/app:v1.0.0 \
+    --region us-central1 \
+    --command "litestar" \
+    --args "queues,run-maintenance" \
+    --service-account worker-sa@my-project.iam.gserviceaccount.com
+```
 
 ### Option A2: `litestar-queues` on Cloud Run Jobs (Isolated Per-Task Containers)
 
@@ -214,10 +266,14 @@ gcloud run jobs execute my-app-migrate --region us-central1 --wait
 
 ## IAP (Identity-Aware Proxy)
 
-Cloud Run services behind IAP receive the `X-Goog-IAP-JWT-Assertion` header. See the [litestar app deployment reference](litestar-app.md) for IAP middleware integration.
+Cloud Run services behind IAP receive the `X-Goog-IAP-JWT-Assertion` header. See the [litestar app deployment reference](litestar-app.md) for `GoogleIAPConfig` and IAP middleware integration.
+
+- **External HTTPS Load Balancer + IAP**: audience format is `/projects/<PROJECT_NUMBER>/global/backendServices/<BACKEND_SERVICE_ID>`.
+- **Cloud Run direct IAP**: audience format is `/projects/<PROJECT_NUMBER>/locations/<REGION>/services/<SERVICE_NAME>`.
 
 ```bash
-# Enable IAP on Cloud Run
+# Enable IAP audience verification on Cloud Run (HTTPS Load Balancer backend service)
 gcloud run services update my-app \
-    --set-env-vars "AUTH_IAP_ENABLED=true,IAP_AUDIENCE=/projects/PROJECT_NUMBER/apps/PROJECT_ID"
+    --region us-central1 \
+    --set-env-vars "AUTH_IAP_ENABLED=true,IAP_AUDIENCE=/projects/PROJECT_NUMBER/global/backendServices/BACKEND_SERVICE_ID"
 ```

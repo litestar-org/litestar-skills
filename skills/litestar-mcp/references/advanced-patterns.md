@@ -1,4 +1,4 @@
-# Standalone MCP, Skills, A2A, Binary Resources, and Auth
+# Standalone MCP, Skills, A2A, Queued Agents, and Production Patterns
 
 ## Standalone MCP App & Stdio Transports
 
@@ -42,32 +42,33 @@ if __name__ == "__main__":
     mcp.run(transport="stdio", stdio_context=stdio_context)
 ```
 
-`mcp.app` lazily builds the underlying `Litestar` instance; access it after registering standalone decorators. Call `mcp.run(transport="streamable-http", port=8000)` for HTTP (`"stdio"` for line-delimited stdio; `"sse"` is not a valid transport). `@mcp.tool`, `@mcp.resource`, and `@mcp.prompt` accept normal Litestar route-handler kwargs (`dependencies`, `guards`, `tags`, DTO options, hooks, `sync_to_thread`) plus `title`, `icons`, `meta` (and `output_schema` on `@mcp.tool`). The `name` kwarg names the MCP primitive; use `route_name` when the Litestar route handler itself needs a name.
+`mcp.app` lazily builds the underlying `Litestar` instance; access it after registering standalone decorators. Call `mcp.run(transport="streamable-http", port=8000)` for HTTP (`"stdio"` for line-delimited stdio; `"sse"` is not a valid transport). `@mcp.tool`, `@mcp.resource`, and `@mcp.prompt` accept normal Litestar route-handler kwargs plus `title`, `icons`, `meta` (and `output_schema` on `@mcp.tool`); pass `route_name` when the Litestar handler itself needs a name.
 
 ### Stdio-to-Streamable-HTTP Bridge
 
-Use the bridge when a local MCP client speaks stdio but the real server is an already-running Streamable HTTP endpoint (`httpx2` is included in the core `litestar-mcp` package):
+Use the bridge when a local MCP client speaks stdio against a running Streamable HTTP endpoint (`httpx2` is included in `litestar-mcp`):
 
 ```bash
-litestar mcp bridge \
-  --endpoint https://api.example.com/mcp \
-  --bearer-env MCP_ACCESS_TOKEN
-
-# Serve a Litestar application's MCP endpoint in-process over stdio:
+litestar mcp bridge --endpoint https://api.example.com/mcp --bearer-env MCP_ACCESS_TOKEN
 litestar --app app.main:app mcp stdio
 ```
 
 For programmatic embedding, import `run_stdio_streamable_http_bridge` from `litestar_mcp.mcp.bridge` (or `run_stdio` / `run_stdio_async` from `litestar_mcp.mcp.stdio`).
 
-## Skills Over MCP (`MCPSkillsConfig`)
+## Skills Over MCP (`MCPSkillsConfig` and `Skill.from_content`)
 
-Configure `MCPConfig(skills=MCPSkillsConfig(...))` to serve `<path>/<name>/SKILL.md` directories over the `io.modelcontextprotocol/skills` extension:
+Configure `MCPConfig(skills=MCPSkillsConfig(...))` to serve `<path>/<name>/SKILL.md` directories over `io.modelcontextprotocol/skills`, or construct in-memory skills from raw `SKILL.md` documents with `Skill.from_content(...)`:
 
 ```python
 from pathlib import Path
 
 from litestar import Litestar
-from litestar_mcp import LitestarMCP, MCPConfig, MCPSkillsConfig
+from litestar_mcp import LitestarMCP, MCPConfig, MCPSkillsConfig, Skill
+
+inline_skill = Skill.from_content(
+    "---\nname: triage-playbook\ndescription: Standard triage steps.\n---\n# Playbook\nVerify logs.\n",
+    files={"references/checklist.md": "1. Check error rate.\n"},
+)
 
 app = Litestar(
     plugins=[
@@ -88,118 +89,243 @@ app = Litestar(
 )
 ```
 
-At startup, `SkillCatalog.from_config` (`litestar_mcp.mcp.skills`) scans immediate child directories of each configured path for a regular (non-symlink) `SKILL.md` file with valid YAML frontmatter whose `name` matches the folder name and declares a non-empty `description`. Every non-hidden regular file in the skill folder is indexed with a `skill://<name>/<relative_path>` URI, MIME type, byte size, and `sha256:<hex>` digest. `resources/read` verifies SHA-256 digests against the startup manifest (`SkillIntegrityError` on disk tampering). For controller-based prompts/skills, pass `PromptController` / `SkillController` classes or instances to `MCPConfig(prompt_controllers=..., skill_controllers=...)`.
+At startup, `SkillCatalog.from_config` rejects symlinked skill directories, symlinked `SKILL.md` files, and symlinked auxiliary files. Both filesystem parsing and `Skill.from_content` parse YAML frontmatter with `_NoAliasSafeLoader`, rejecting YAML anchors/aliases and verifying SHA-256 digests on `resources/read` (`SkillIntegrityError`). For controller-based skills/prompts, pass `SkillController` / `PromptController` classes or instances to `MCPConfig(skill_controllers=..., prompt_controllers=...)`.
 
-## A2A 1.0 Integration (`LitestarA2A`)
+## Tool Execution, `resolved_dependencies`, and `ToolArgumentError`
 
-Install `litestar-mcp[a2a]` to mount the official `a2a-sdk` JSON-RPC 1.0 handler on Litestar routes via `LitestarA2A` and `A2AConfig`:
+When invoking a `Tool` outside Litestar's HTTP dispatcher, pass pre-resolved DI services via `resolved_dependencies=...`. Caller `arguments` that collide with injected or DI parameter names raise `ToolArgumentError` (`litestar_mcp.core.tools`):
 
 ```python
-from a2a.server.agent_execution import AgentExecutor, RequestContext
-from a2a.server.events import EventQueue
-from a2a.server.request_handlers import DefaultRequestHandler
-from a2a.server.tasks import InMemoryTaskStore
-from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill
-from litestar import Litestar
-from litestar_mcp import A2AConfig, LitestarA2A
+from typing import Annotated
+
+from litestar_mcp import tool
+from litestar_mcp.core.context import ToolContext
+from litestar_mcp.core.tools import ToolArgumentError
 
 
-class SupportAgentExecutor(AgentExecutor):
-    """Execute A2A requests against application services."""
-
-    async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
-        """Process an incoming A2A message or task."""
-        _ = (context, event_queue)
-
-    async def cancel(self, context: RequestContext, event_queue: EventQueue) -> None:
-        """Cancel an active A2A task."""
-        _ = (context, event_queue)
+class Marker:
+    __inject_marker__ = True
 
 
-card = AgentCard(
-    name="Support Agent",
-    description="Answers customer support inquiries.",
-    version="1.0.0",
-    capabilities=AgentCapabilities(streaming=True),
-    skills=[
-        AgentSkill(
-            id="triage_ticket",
-            name="Triage Ticket",
-            description="Classify and route support tickets.",
-            tags=["support"],
-        )
-    ],
-    supported_interfaces=[
-        AgentInterface(
-            url="https://api.example.com/a2a",
-            protocol_binding="JSONRPC",
-            protocol_version="1.0",
-        )
-    ],
-)
+async def _lookup(item_id: str, db_tag: Annotated[str, Marker()]) -> dict[str, str]:
+    return {"item_id": item_id, "db": db_tag}
 
-request_handler = DefaultRequestHandler(
-    agent_executor=SupportAgentExecutor(),
-    task_store=InMemoryTaskStore(),
-    agent_card=card,
-)
 
-app = Litestar(
-    plugins=[
-        LitestarA2A(
-            agent_card=card,
-            request_handler=request_handler,
-            config=A2AConfig(path="/a2a", agent_card_path="/.well-known/agent-card.json"),
-        )
-    ]
-)
+lookup_tool = tool(name="lookup", description="Look up item.")(_lookup)
+
+
+async def invoke_lookup() -> dict[str, str]:
+    return await lookup_tool.execute(
+        {"item_id": "i-1"},
+        context=ToolContext(),
+        resolved_dependencies={"db_tag": "primary"},
+    )
 ```
+
+## A2A 1.0 Integration (`LitestarA2A` & `agent_to_a2a`)
+
+Install `litestar-mcp[a2a]` to mount `a2a-sdk` JSON-RPC 1.0 and HTTP+JSON REST routes (`/message:send`, `/message:stream`, `/tasks`, `/extendedAgentCard`) alongside `GET /.well-known/agent-card.json`.
 
 | `A2AConfig` Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `path` | `str` | `"/a2a"` | Mount path of the A2A JSON-RPC route |
 | `agent_card_path` | `str` | `"/.well-known/agent-card.json"` | Mount path of the public agent card route |
 | `guards` | `Sequence[Guard]` | `()` | Litestar guards applied to the JSON-RPC route |
-| `route_opt` | `dict[str, Any]` | `{}` | Extra `opt` entries merged into the JSON-RPC route (e.g., `{AUTH_POLICY_OPT_KEY: required("oidc")}`) |
-| `context_builder` | `Callable[[Request, ServerCallContext], ServerCallContext \| Awaitable[ServerCallContext]] \| None` | `None` | Callback to authorize tenants or enrich the SDK `ServerCallContext` |
+| `auth` | `Any \| None` | `None` | Route authentication policy merged into RPC handler `opt["auth"]` |
+| `route_opt` | `dict[str, Any]` | `{}` | Extra `opt` entries merged into A2A transport routes |
+| `agent_card_route_opt` | `dict[str, Any]` | `{}` | Extra `opt` entries for `agent_card_path` (`exclude_from_auth` & `exclude_from_csrf` default `True`) |
+| `context_builder` | `Callable \| None` | `None` | `(request, ServerCallContext)` callback to authorize tenants or enrich context |
+| `tenant_header` | `str \| None` | `"X-A2A-Tenant"` | Header supplying tenant identifier (`None` disables header lookup) |
+| `enable_http_json` | `bool` | `True` | Mount A2A HTTP+JSON REST endpoints alongside `POST /a2a` |
 | `include_in_schema` | `bool` | `False` | Include `/a2a` and `/.well-known/agent-card.json` in OpenAPI |
 | `agent_card_max_age` | `int` | `300` | `Cache-Control` `max-age` in seconds for the agent card |
 | `stream_cleanup_timeout` | `float` | `5.0` | Positive finite seconds allowed for stream producer cleanup |
-| `auth` | `Any \| None` | `None` | Route authentication policy merged into RPC handler `opt["auth"]` |
-| `agent_card_route_opt` | `dict[str, Any]` | `{}` | Extra `opt` mapping merged onto `agent_card_path` (`exclude_from_auth` & `exclude_from_csrf` default `True`) |
-| `tenant_header` | `str \| None` | `"X-A2A-Tenant"` | Header supplying tenant identifier for A2A requests (`None` disables header lookup) |
-| `enable_http_json` | `bool` | `True` | Mount A2A HTTP+JSON REST routes (`/message:send`, `/message:stream`, `/tasks`, `/extendedAgentCard`) alongside JSON-RPC `POST /a2a` |
 
-## Binary Resources, Tool Results, and Multi-Round-Trip Inputs
+### Tenant- and Owner-Scoped A2A with Per-Run Dishka Scope
 
-Return `MCPResourceLink` from a tool when a stable resource URI can be fetched later. Return `MCPBlobResource` only when the binary must be embedded immediately. Return `MCPInputRequiredResult` when a tool or task requires additional information from the client before proceeding.
+Bind `owner_resolver`, `context_builder`, a tenant-aware `TaskStore`, and a per-run Dishka `Scope.REQUEST` container when bridging an `Agent` or `AgentGroup` via `agent_to_a2a(...)`:
 
 ```python
-from litestar import Response, get, post
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+from a2a.server.context import ServerCallContext
+from a2a.server.tasks import InMemoryTaskStore
+from dishka import AsyncContainer, Scope
+from litestar import Litestar, Request
+from litestar_mcp.agent import Agent, AgentRuntime, TurnRequest, agent_to_a2a
+from litestar_mcp.core.context import ToolContext
+from litestar_security import required
+
+
+def resolve_owner(call_context: ServerCallContext) -> str:
+    """Derive composite tenant:user owner key from ServerCallContext."""
+    tenant = str(call_context.state.get("tenant_id", "default"))
+    user_name = getattr(call_context.user, "user_name", "anonymous")
+    return f"{tenant}:{user_name}"
+
+
+async def authorize_a2a_context(request: Request[Any, Any, Any], call_context: ServerCallContext) -> ServerCallContext:
+    """Bind verified tenant state onto the A2A ServerCallContext."""
+    tenant_id = request.headers.get("X-A2A-Tenant") or "default"
+    call_context.state["tenant_id"] = tenant_id
+    return call_context
+
+
+@asynccontextmanager
+async def open_run_container(root_container: AsyncContainer) -> AsyncIterator[AsyncContainer]:
+    """Open an isolated Scope.REQUEST Dishka container for a single agent run."""
+    async with root_container(scope=Scope.REQUEST) as run_container:
+        yield run_container
+
+
+support_agent = Agent(name="support_agent", instructions="Resolve customer inquiries.")
+task_store = InMemoryTaskStore(owner_resolver=resolve_owner)
+
+a2a_plugin = agent_to_a2a(
+    support_agent,
+    path="/a2a",
+    base_url="https://api.example.com",
+    runtime=AgentRuntime(support_agent),
+    task_store=task_store,
+    owner_resolver=resolve_owner,
+    context_builder=authorize_a2a_context,
+    auth=required("oidc"),
+    tenant_header="X-A2A-Tenant",
+    enable_http_json=True,
+)
+app = Litestar(plugins=[a2a_plugin])
+```
+
+## Redacted Tool Audit Hooks (`BeforeToolCallHook` / `AfterToolCallHook`)
+
+Wire `before_tool_call` and `after_tool_call` to a `litestar-security` `SecurityEventSink` (`litestar_security.accounts`) logging only argument keys, elapsed duration, and exception class names—never raw parameter values or secrets:
+
+```python
+from datetime import datetime, timezone
+from typing import Any
+from uuid import uuid4
+
+from litestar import Request
+from litestar_mcp import LitestarMCP, MCPConfig
+from litestar_security.accounts import SecurityEvent, SecurityEventSink
+
+
+class AuditLogEventSink(SecurityEventSink):
+    """Application-owned SecurityEventSink persisting secret-free tool audit events."""
+
+    def __init__(self) -> None:
+        self.events: list[SecurityEvent] = []
+
+    async def emit(self, event: SecurityEvent) -> None:
+        self.events.append(event)
+
+
+audit_sink = AuditLogEventSink()
+
+
+async def before_tool_audit(tool_name: str, arguments: dict[str, Any], request: Request[Any, Any, Any], /) -> None:
+    """Record tool invocation start with redacted argument key names only."""
+    await audit_sink.emit(
+        SecurityEvent(
+            event_id=str(uuid4()),
+            occurred_at=datetime.now(timezone.utc),
+            operation=f"mcp.tool.start:{tool_name}",
+            outcome="started",
+            correlation={"arg_keys": ",".join(sorted(arguments)), "path": request.url.path},
+        )
+    )
+
+
+async def after_tool_audit(
+    tool_name: str,
+    arguments: dict[str, Any],
+    request: Request[Any, Any, Any],
+    /,
+    *,
+    result: Any,
+    exception: Exception | None,
+    duration: float,
+) -> None:
+    """Record completion outcome, duration, and exception type without sensitive payloads."""
+    _ = (result, request)
+    await audit_sink.emit(
+        SecurityEvent(
+            event_id=str(uuid4()),
+            occurred_at=datetime.now(timezone.utc),
+            operation=f"mcp.tool.finish:{tool_name}",
+            outcome="error" if exception is not None else "ok",
+            correlation={
+                "arg_keys": ",".join(sorted(arguments)),
+                "duration_ms": f"{duration * 1000:.2f}",
+                "error_type": type(exception).__name__ if exception is not None else "",
+            },
+        )
+    )
+
+
+mcp_plugin = LitestarMCP(
+    MCPConfig(
+        name="Audited MCP",
+        before_tool_call=before_tool_audit,
+        after_tool_call=after_tool_audit,
+    )
+)
+```
+
+## Multi-Replica Subscriptions, Queued Agents, Workflows, and Providers
+
+- **Stateless Multi-Replica Subscriptions (`MCPConfig.subscription_channels`)**: Pass a `ChannelsPlugin` (or channels backend) to `MCPConfig(subscription_channels=channels, max_subscriptions_per_session=1024)` so `subscriptions/listen` and resource updates fan out across replicas rather than remaining process-local:
+
+```python
+from litestar import Litestar
+from litestar.channels import ChannelsPlugin
+from litestar.channels.backends.memory import MemoryChannelsBackend
+from litestar_mcp import LitestarMCP, MCPConfig
+
+channels = ChannelsPlugin(backend=MemoryChannelsBackend(), arbitrary_channels_allowed=True)
+app = Litestar(
+    plugins=[
+        channels,
+        LitestarMCP(MCPConfig(subscription_channels=channels, max_subscriptions_per_session=1024)),
+    ]
+)
+```
+
+- **Queued Agent Chat & Turn Channels (`litestar_mcp.queues`)**:
+  - `QueuedAgentChatController` sets `allow_client_dynamic_context = False` so callers cannot overwrite server-side dynamic context via JSON request bodies.
+  - `agent_turn_channel(turn_id, owner=owner_id)` isolates turn streams per owner (`litestar_mcp:agent:<owner>:<turn_id>`).
+  - `emit_agent_frame(channels, turn_id, frame, owner=owner_id)` prefers `channels.wait_published(...)` so short-lived queue jobs flush frames before returning.
+  - `QueueTaskExecutor(principal_loader=...)` fails closed when `owner_id` is non-None and `principal_loader` raises or returns `None`.
+  - `DurableWorkflowEngine(workflows, store_ttl_seconds=86_400)` bounds run and node record lifetimes in the Litestar `Store`.
+- **Streaming `httpx2` Model Providers (`litestar_mcp.agent.providers`)**: Lazily exports `AnthropicProvider`, `OpenAIProvider`, `AzureOpenAIProvider`, `OpenRouterProvider`, `BedrockProvider`, `OllamaProvider`, and `OpenAICompatibleProvider` along with `ProviderTransport`, `ProviderDialect`, `ProviderHTTPError`, `ProviderStreamError`, and `WireHistoryMemo`, sharing an optional `client: httpx2.AsyncClient | None`.
+
+## Binary Resources, Multi-Round-Trip Inputs, and Authentication (`litestar-security`)
+
+Return `MCPResourceLink` when a stable resource URI can be fetched later, `MCPBlobResource` only when binary must be embedded immediately, and `MCPInputRequiredResult` for multi-round-trip confirmation (`ctx.input_responses`):
+
+```python
+from litestar import Litestar, Response, get, post
 from litestar_mcp import (
+    LitestarMCP,
+    MCPConfig,
     MCPInputRequiredResult,
     MCPRequestContext,
     MCPResourceLink,
     get_mcp_request_context,
 )
+from litestar_security import SecurityConfig, SecurityPlugin, required
+from litestar_security.providers.oauth import ProtectedResourceConfig
 
 
 @get("/reports/latest-link", mcp_tool="generate_report")
 async def generate_report() -> MCPResourceLink:
     """Provide a linked resource pointing to the generated report."""
-    return MCPResourceLink(
-        name="report.pdf",
-        uri="litestar://latest_report",
-        mime_type="application/pdf",
-        size=4,
-    )
+    return MCPResourceLink(name="report.pdf", uri="litestar://latest_report", mime_type="application/pdf", size=4)
 
 
-@get(
-    "/reports/latest",
-    mcp_resource="latest_report",
-    mcp_resource_mime_type="application/pdf",
-)
+@get("/reports/latest", mcp_resource="latest_report", mcp_resource_mime_type="application/pdf")
 async def latest_report() -> Response[bytes]:
     """Stream binary content for the latest report."""
     return Response(content=b"%PDF", media_type="application/pdf")
@@ -209,30 +335,13 @@ async def latest_report() -> Response[bytes]:
 async def deploy_service(environment: str) -> MCPInputRequiredResult | dict[str, str]:
     """Deploy service with confirmation on production."""
     ctx: MCPRequestContext = get_mcp_request_context()
-    if environment == "production":
-        if not ctx.input_responses or "confirm" not in ctx.input_responses:
-            return MCPInputRequiredResult(
-                input_requests={
-                    "confirm": {
-                        "type": "boolean",
-                        "description": "Confirm production deployment",
-                    }
-                },
-                request_state="awaiting_confirmation",
-            )
+    if environment == "production" and (not ctx.input_responses or "confirm" not in ctx.input_responses):
+        return MCPInputRequiredResult(
+            input_requests={"confirm": {"type": "boolean", "description": "Confirm production deployment"}},
+            request_state="awaiting_confirmation",
+        )
     return {"status": "deployed", "environment": environment}
-```
 
-## Authentication (`litestar-security`)
-
-Delegate route authentication and RFC 9728 OAuth 2.1 protected-resource discovery to `litestar-security` (pass `MCPConfig(auth=required(...))` / `A2AConfig(auth=required(...))` directly, or via `route_opt`):
-
-```python
-from litestar import Litestar
-from litestar_mcp import LitestarMCP, MCPConfig
-from litestar_security import SecurityConfig, SecurityPlugin, required
-from litestar_security.authentication import AUTH_POLICY_OPT_KEY
-from litestar_security.providers.oauth import ProtectedResourceConfig
 
 security_config = SecurityConfig(
     protected_resource=ProtectedResourceConfig(
@@ -242,20 +351,15 @@ security_config = SecurityConfig(
     ),
 )
 
-mcp_config = MCPConfig(
-    name="Protected MCP API",
-    route_opt={AUTH_POLICY_OPT_KEY: required("oidc")},
-)
-
 app = Litestar(
-    route_handlers=[],
+    route_handlers=[generate_report, latest_report, deploy_service],
     plugins=[
         SecurityPlugin(security_config),
-        LitestarMCP(mcp_config),
+        LitestarMCP(MCPConfig(name="Protected MCP API", auth=required("oidc"))),
     ],
 )
 ```
 
-## Tool Spec Description Bounds (`0.20.1+`)
+## Description Bounds & Extra `MCPConfig` Options
 
-`validate_tool_descriptions(...)` (`litestar_mcp.utils`) and `litestar mcp export-tool-spec --strict-bounds` enforce character length caps (`max_tool_description_length=1000`, `max_param_description_length=750`, `max_output_field_description_length=300`) recursively across nested `$defs`, `definitions`, `properties`, `items`, `prefixItems`, `additionalProperties`, `anyOf`, `oneOf`, and `allOf` branches (keeping root `inputSchema` / `outputSchema` summary descriptions exempt).
+`validate_tool_descriptions(...)` (`litestar_mcp.utils`) and `litestar mcp export-tool-spec --strict-bounds` enforce `max_tool_description_length`, `max_param_description_length`, and `max_output_field_description_length` recursively across `$defs`, `definitions`, `properties`, `items`, `prefixItems`, `additionalProperties`, `anyOf`, `oneOf`, and `allOf` branches (keeping root schema summaries exempt). `MCPConfig` also accepts `opt_keys` (`MCPOptKeys()`), `infer_http_method_annotations=True`, `ui_mime_types=None`, and `filter_app_only_tools=False`.

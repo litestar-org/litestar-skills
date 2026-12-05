@@ -5,98 +5,68 @@ description: "Use when working with Dockerfile, compose, Railway, Cloud Run, GKE
 
 # Litestar Deployment
 
-Production deployment patterns for Litestar ASGI applications across Docker, Railway, Kubernetes/GKE, Cloud Run, and systemd. Covers multi-stage Dockerfiles, distroless images, asset pipelines, worker containers, and health-check integration.
+Production deployment patterns for Litestar ASGI applications across Docker, Railway, Kubernetes/GKE, Cloud Run, and systemd. Covers multi-stage Dockerfiles, distroless images, worker containers, proxy headers, and health checks.
 
-All deployment paths use **Granian** (via `litestar-granian`) as the ASGI server, **uv** for Python package management, and **Bun** for frontend asset builds.
-
-**Build vs. deploy split:** this skill is about **running** Litestar artifacts in production. For **producing** those artifacts — wheel bundling with embedded Vite assets, PyApp onefile binaries, GitHub Actions CI/release pipelines — see [litestar-build](../litestar-build/SKILL.md).
+All deployment paths run **Granian** (`litestar-granian`) as the ASGI server, **uv** for Python dependencies, and **Bun** for frontend asset builds. For **producing** wheels, PyApp binaries, and release pipelines, see [litestar-build](../litestar-build/SKILL.md).
 
 ## Code Style Rules
 
-- `from __future__ import annotations` is allowed in consumer-app modules (Dockerfiles, deploy scripts, settings).
-- All Python samples use PEP 604 unions (`T | None`).
-- Granian over uvicorn in every CMD/entrypoint. Use `litestar run` (which delegates to Granian when `litestar-granian` is installed).
-- Environment-driven configuration via `@dataclass` settings — never hardcode secrets or connection strings.
-- Shell scripts follow Google Shell Style Guide (set -euo pipefail, quoted variables).
+- Run Granian via `litestar run` in every web `CMD`/entrypoint (never uvicorn unless Granian HTTP/2 is incompatible with the target).
+- Configure runtime behavior via env-driven `@dataclass` settings — never hardcode secrets or DSNs.
+- Follow Google Shell Style Guide (`set -euo pipefail`, quoted variables) in deploy scripts.
 
 ## Quick Reference
 
 | Target | Reference | Key File |
 | --- | --- | --- |
-| Litestar App & Cloud IAP | [references/litestar-app.md](references/litestar-app.md) | `asgi.py`, IAP middleware |
+| Litestar App & Cloud IAP | [references/litestar-app.md](references/litestar-app.md) | `asgi.py`, `GoogleIAPConfig` |
 | Docker (standard multi-stage) | [references/docker-standard.md](references/docker-standard.md) | `Dockerfile` |
-| Docker (distroless production) | [references/docker-distroless.md](references/docker-distroless.md) | `Dockerfile.distroless` |
-| Background worker container (`litestar-saq` / `litestar-queues`) | [references/docker-workers.md](references/docker-workers.md) | `Dockerfile.worker` |
+| Docker (distroless & PyApp-in-distroless) | [references/docker-distroless.md](references/docker-distroless.md) | `Dockerfile.distroless` |
+| Background worker container | [references/docker-workers.md](references/docker-workers.md) | `Dockerfile.worker` |
 | Docker Compose (app + infra) | [references/docker-compose.md](references/docker-compose.md) | `docker-compose.yml` |
 | Railway | [references/railway.md](references/railway.md) | `railway.app.json` |
-| Kubernetes / GKE | [references/kubernetes.md](references/kubernetes.md) | `deploy.py`, templates/ |
-| Cloud Run (Services & Jobs) | [references/cloud-run.md](references/cloud-run.md) | `service.yaml` |
+| Kubernetes / GKE (Autopilot `Scale-Out`, ephemeral PVCs) | [references/kubernetes.md](references/kubernetes.md) | `deploy.py`, templates/ |
+| Cloud Run (Services, Jobs, Direct VPC, Cloud Tasks) | [references/cloud-run.md](references/cloud-run.md) | `service.yaml` |
 | systemd native | [references/systemd.md](references/systemd.md) | `litestar.service` |
 
-### Dockerfile CMD (all variants)
+### Container Entrypoints (Web, Workers, Migrators)
 
 ```dockerfile
 # Web server (Granian via litestar-granian)
 ENTRYPOINT ["tini", "--"]
-CMD ["litestar", "run", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["litestar", "run", "--host", "0.0.0.0", "--port", "8000", "--workers-kill-timeout", "20"]
 
-# Background worker - Option A: litestar-saq (separate container)
-ENTRYPOINT ["tini", "--"]
-CMD ["litestar", "workers", "run"]
-
-# Background worker - Option B: litestar-queues (separate container)
-ENTRYPOINT ["tini", "--"]
-CMD ["litestar", "queues", "run", "--max-concurrency", "10", "--drain-timeout", "30.0"]
-
-# Database migrator - Option A: advanced-alchemy (one-off job / init container)
-ENTRYPOINT ["tini", "--"]
-CMD ["litestar", "database", "upgrade", "--no-prompt"]
-
-# Database migrator - Option B: sqlspec (one-off job / init container)
-ENTRYPOINT ["tini", "--"]
-CMD ["litestar", "db", "upgrade", "--no-prompt"]
+# Worker - Option A (litestar-saq):    CMD ["litestar", "workers", "run"]
+# Worker - Option B (litestar-queues): CMD ["litestar", "queues", "run", "--max-concurrency", "10", "--drain-timeout", "30.0"]
+# Stream - (litestar-queues):          CMD ["litestar", "queues", "run-consumer", "--backend", "pubsub", "--drain-timeout", "30.0"]
+# Migrator - advanced-alchemy:         CMD ["litestar", "database", "upgrade", "--no-prompt"]
+# Migrator - sqlspec:                  CMD ["litestar", "db", "upgrade", "--no-prompt"]
 ```
 
-### Environment variables (required in every target)
+### Cloud Platform & GKE Production Defaults
+
+- **Cloud Run**: Use Direct VPC Egress (`vpc-access-egress: private-ranges-only`) for private DB/Redis access, mount an ephemeral `emptyDir` volume at `/work/tmp` (`TMPDIR=/work/tmp`), deploy Cloud Tasks push workers as internal-ingress services with OIDC invoker permissions plus Cloud Scheduler maintenance jobs (`queues run-maintenance`), and match IAP audience (`/projects/<NUM>/global/backendServices/<ID>` or `/projects/<NUM>/locations/<REG>/services/<SVC>`).
+- **GKE Autopilot**: Select `cloud.google.com/compute-class: Scale-Out` for batch/DB-heavy pods, attach `ephemeral.volumeClaimTemplate` PVCs for isolated `/work/tmp` scratch storage, and expose a private worker health port (`8081/healthz`) when probes are needed.
+
+### Core Runtime Environment Variables
 
 ```bash
-LITESTAR_APP="app.server.asgi:create_app"   # app discovery
-DATABASE_URL="postgresql+asyncpg://..."       # async driver
-SAQ_REDIS_URL="redis://cache:6379/0"         # worker queue (when using litestar-saq)
-LITESTAR_TRUSTED_PROXIES="*"                 # proxy header trust behind Cloud Run / Railway / ingress
-SECRET_KEY="..."                              # session signing
+LITESTAR_APP="app.server.asgi:create_app"
+DATABASE_URL="postgresql+asyncpg://..."
+SAQ_REDIS_URL="redis://cache:6379/0"         # when using litestar-saq
+LITESTAR_TRUSTED_PROXIES="*"                 # proxy trust for litestar-vite behind Cloud Run / ingress
+SECRET_KEY="..."
 ```
 
 <workflow>
 
 ## Workflow
 
-### Step 1: Choose deployment target
-
-Docker Compose for local/staging. Railway for rapid PaaS. GKE/K8s for production at scale. Cloud Run for serverless containers (and Cloud Run Jobs for `litestar-queues` one-shot tasks). systemd for bare-metal.
-
-### Step 2: Write the Dockerfile
-
-Start from `Dockerfile.distroless` for production (preferred). Use standard multi-stage for environments that need a shell. Use `Dockerfile.dev` for local Docker development. Always pin `ARG PYTHON_VERSION=3.13`.
-
-### Step 3: Build frontend assets inside Docker
-
-Copy Bun lockfiles first (layer caching), install JS deps, then `bun run build` and `uv run litestar assets build` (or `uv run app assets build` when a custom `[project.scripts]` CLI entry point is defined). Assets must be in the wheel before `uv build --wheel --clear`.
-
-### Step 4: Create separate worker image (Match-Your-Stack)
-
-Background workers use the same build stages as the web image but a different `CMD`, no exposed HTTP port, and a longer termination grace period (`120s`):
-
-- **`litestar-saq`**: run `litestar workers run` (or `app workers run`) with `SAQ_USE_SERVER_LIFESPAN=false`.
-- **`litestar-queues`**: run `litestar queues run --max-concurrency 10 --drain-timeout 30.0` for persistent task queues (SQLSpec, Advanced Alchemy, Redis/Valkey), `litestar queues run-consumer --backend <kafka|pubsub|rabbitmq|sqs>` for stream consumers, `CloudTasksExecutionConfig` (`WorkerConfig(placement="external")`) for zero-worker serverless push delivery on Cloud Run Services, or `litestar queues run-task` inside isolated Cloud Run Jobs (`CloudRunExecutionConfig`).
-
-### Step 5: Set up CI/CD
-
-Build images in CI, push to registry, deploy via `railway up`, `gcloud run deploy`, or `kubectl apply`. Tag images with git SHA for production — never deploy `latest` to prod.
-
-### Step 6: Configure health checks and monitoring
-
-Expose `/health` on the API container. K8s uses startupProbe + livenessProbe + readinessProbe on `/health:8000`. Cloud Run and Railway use the same endpoint for readiness.
+1. **Choose the deployment target**: Compose for local/staging; Railway for PaaS; GKE (`Scale-Out` + generic ephemeral PVCs) for sustained cluster workloads; Cloud Run Services + Jobs (Direct VPC Egress + `/work/tmp` ephemeral volumes) for serverless HTTP and isolated task execution; systemd for bare metal.
+2. **Build the container image**: Start from `Dockerfile.distroless` (`gcr.io/distroless/cc-debian13:nonroot`, writable `/tmp` owned `65532:65532` + `TMPDIR=/tmp`), pinning `ARG PYTHON_VERSION=3.13` and building JS assets before `uv build --wheel --clear` (or pre-extracting PyApp under `HOME=/app`).
+3. **Wire workers & migrations**: Run `litestar workers run` (`litestar-saq` with `SAQ_USE_SERVER_LIFESPAN=false`) or `litestar queues run` / `run-consumer` (`litestar-queues`) in dedicated worker containers (`terminationGracePeriodSeconds: 120`), or deploy private Cloud Tasks push workers + Cloud Run Jobs (`run-task` / `run-maintenance`). Run `litestar database upgrade --no-prompt` (`advanced-alchemy`) or `litestar db upgrade --no-prompt` (`sqlspec`) as a pre-rollout job.
+4. **Configure probes, proxy headers & IAP**: Expose unauthenticated `/health`, trust proxy headers (`LITESTAR_TRUSTED_PROXIES` with `litestar-vite` or `granian.utils.proxies.wrap_asgi_with_proxy_headers` for API-only Granian apps), and match Cloud Run IAP audience format (`/projects/<NUM>/global/backendServices/<ID>` for HTTPS LB or `/projects/<NUM>/locations/<REG>/services/<SVC>` for direct IAP).
+5. **Deploy with immutable tags**: Tag images by git SHA (never `latest` in prod) and roll out via `gcloud run deploy`, `kubectl apply`, or `railway up`.
 
 </workflow>
 
@@ -104,47 +74,24 @@ Expose `/health` on the API container. K8s uses startupProbe + livenessProbe + r
 
 ## Guardrails
 
-- **Distroless for production, slim for dev.** Distroless (`gcr.io/distroless/cc-debian13:nonroot`, or `cc-debian12:nonroot` for Bookworm builders) has no shell, no apt, minimal CVE surface. Use slim only when you need a shell for debugging.
-- **Non-root user (UID 65532).** Match the distroless `nonroot` user. Create with `useradd --system --uid 65532` in standard images.
-- **uv for all package installs.** No pip, no pip-tools. `uv sync --frozen --no-dev` in builder, `uv pip install` wheel in runner.
-- **UV_COMPILE_BYTECODE=1.** Pre-compile .pyc in the builder — saves 200-500ms cold-start in containers.
-- **UV_LINK_MODE=copy.** Hardlinks break on overlay filesystems. Always copy.
-- **Tini as PID 1.** Containers need an init process for signal forwarding and zombie reaping. `ENTRYPOINT ["tini", "--"]`.
-- **Granian signal supervision (`STOPSIGNAL SIGINT`).** `litestar-granian` v0.16+ runs Granian in a supervised process group that forwards `SIGINT`, `SIGTERM`, and `SIGHUP` and enforces `--workers-kill-timeout` (default 5s, plus a 5s parent deadline; pass `--workers-kill-timeout 30` in production). Keeping `STOPSIGNAL SIGINT` ensures clean shutdown across both standalone Granian and `litestar run`.
-- **Multi-architecture support.** Use `docker buildx` with `--platform linux/amd64,linux/arm64`. Distroless Dockerfile handles arch-specific lib paths via `TARGETARCH`.
-- **Asset build inside Docker.** Vite/Bun builds run in the builder stage. Never mount host `node_modules` into production images.
-- **Health check endpoints.** Every API container must expose `/health`. K8s probes hit this path. Cloud Run and Railway use it for readiness.
-- **LITESTAR_APP env var.** Both Litestar CLI and Granian read this for app discovery. Set it in Dockerfile and override per-environment.
-- **Never run as root.** `USER nonroot` in Dockerfile. `runAsNonRoot: true` in K8s pod security context.
-- **Pin Python version.** `ARG PYTHON_VERSION=3.13` at the top. Never use `python:latest`.
-- **Separate worker containers from web containers.** `litestar-saq` (`litestar workers run`) and `litestar-queues` (`litestar queues run` / `run-consumer`) poll queues or brokers, not HTTP. They need a dedicated CMD, separate scaling, and no exposed port.
-- **Match-your-stack migration CLI commands.** `advanced-alchemy` registers `litestar database` (`litestar database upgrade --no-prompt` or `alchemy --config <path> upgrade --no-prompt`), whereas `sqlspec` (`SQLSpecPlugin`) registers `litestar db` (`litestar db upgrade --no-prompt` or `sqlspec upgrade --no-prompt`). Never pass `litestar database` to a `sqlspec`-backed app.
-- **Proxy header trust behind load balancers.** `LITESTAR_TRUSTED_PROXIES` configures `litestar-vite`'s `ProxyHeadersMiddleware`. For API-only Granian deployments without `litestar-vite`, register `partial(wrap_asgi_with_proxy_headers, trusted_hosts=["*"])` from `granian.utils.proxies` in `Litestar(middleware=[...])`.
-- **Build-time env vars to prevent connection attempts.** Set `DATABASE_POOL_DISABLED=true`, `SAQ_USE_SERVER_LIFESPAN=false`, `SAQ_WEB_ENABLED=false` during build to prevent the app from trying to connect to databases during asset compilation.
+- **Prefer distroless (`nonroot` UID `65532`) with writable `/tmp` (`TMPDIR=/tmp`)** — copy `/tmp` owned `65532:65532` (`chmod 1777`) into distroless so Granian temporary `--log-config` files and runtime temp writes succeed; use `slim` only when a shell is required.
+- **Use `uv` with `UV_COMPILE_BYTECODE=1` and `UV_LINK_MODE=copy`** — build assets and wheels inside Docker (never mount host `node_modules`), and pass `DATABASE_POOL_DISABLED=true`, `SAQ_USE_SERVER_LIFESPAN=false`, `SAQ_WEB_ENABLED=false` during build steps.
+- **Run `tini` as PID 1 and pair shutdown timeouts** — set `ENTRYPOINT ["tini", "--"]`, use `STOPSIGNAL SIGINT` (or `SIGTERM` with `litestar-granian` `0.16+` supervision), and ensure Kubernetes `terminationGracePeriodSeconds` exceeds Granian's `--workers-kill-timeout + 5`s (and worker `--drain-timeout`).
+- **Keep workers and migrators separate from web containers** — dedicate worker CMDs with no public HTTP `EXPOSE` (except optional private health ports on K8s), match `litestar database` (`advanced-alchemy`) vs `litestar db` (`sqlspec`), and keep Railway workers off serverless sleep.
+- **Wire proxy headers explicitly** — use `LITESTAR_TRUSTED_PROXIES` with `litestar-vite`, or `partial(wrap_asgi_with_proxy_headers, trusted_hosts=[...])` from `granian.utils.proxies` on API-only Granian apps.
+- **Pin Python (`ARG PYTHON_VERSION=3.13`), multi-arch (`TARGETARCH`), and never run as root** — enforce `runAsNonRoot: true` and `readOnlyRootFilesystem: true` with mounted `/tmp` / `/work/tmp`.
 
 </guardrails>
 
 <validation>
 
-### Validation Checkpoint
+## Validation Checkpoint
 
-Before shipping a Litestar deployment, verify:
-
-- [ ] Dockerfile uses multi-stage build (python-base -> builder -> runner)
-- [ ] `ARG PYTHON_VERSION` is pinned (not `latest`)
-- [ ] `COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/` present
-- [ ] `UV_COMPILE_BYTECODE=1` and `UV_LINK_MODE=copy` set in builder
-- [ ] Frontend assets built inside Docker (not copied from host)
-- [ ] `uv build` creates wheel; runner installs wheel (not editable)
-- [ ] Runner uses non-root user (UID 65532)
-- [ ] `ENTRYPOINT ["tini", "--"]` set
-- [ ] `STOPSIGNAL SIGINT` set (for Granian graceful shutdown)
-- [ ] `LITESTAR_APP` env var set
-- [ ] `/health` endpoint exists and is used by probes/readiness checks
-- [ ] Background worker (`litestar-saq` or `litestar-queues`) is a separate container/job with dedicated CMD and no EXPOSE
-- [ ] No secrets in Dockerfile (use env vars or mounted secrets)
-- [ ] Production image is distroless or has documented justification for slim
-- [ ] Docker Compose `depends_on` uses `condition: service_healthy`
+- [ ] Multi-stage Dockerfile pins `PYTHON_VERSION`, builds assets inside Docker, sets `UV_COMPILE_BYTECODE=1` + `UV_LINK_MODE=copy`, and installs the built wheel
+- [ ] Distroless runner uses UID `65532`, writable `/tmp` (`65532:65532`) + `TMPDIR=/tmp`, `ENTRYPOINT ["tini", "--"]`, and `LITESTAR_APP`
+- [ ] Granian shutdown grace (`terminationGracePeriodSeconds`) exceeds `--workers-kill-timeout + 5`s; workers have separate CMDs and `120s` grace
+- [ ] Migration jobs match the data stack (`litestar database` vs `litestar db`)
+- [ ] `/health` returns `200` unauthenticated; reverse-proxy headers (`LITESTAR_TRUSTED_PROXIES` or `wrap_asgi_with_proxy_headers`) and IAP audience match the target
 
 </validation>
 
@@ -152,11 +99,7 @@ Before shipping a Litestar deployment, verify:
 
 ## Example
 
-See [references/docker-distroless.md](references/docker-distroless.md) for a complete 4-stage distroless Dockerfile with multi-arch support, Vite asset build, and non-root execution.
-
-For a full local stack (app + worker + migrator + PostgreSQL + Valkey), see [references/docker-compose.md](references/docker-compose.md).
-
-For Kubernetes production deployment with HPA, Ingress, and GKE Workload Identity, see [references/kubernetes.md](references/kubernetes.md).
+See [references/docker-distroless.md](references/docker-distroless.md) for the 4-stage distroless Dockerfile (with `65532:65532` `/tmp`, `TMPDIR=/tmp`, and the pre-extracted PyApp pattern), [references/cloud-run.md](references/cloud-run.md) for Direct VPC Egress + `/work/tmp` + private Cloud Tasks workers, and [references/kubernetes.md](references/kubernetes.md) for GKE Autopilot `Scale-Out` + generic ephemeral PVCs + worker health ports.
 
 </example>
 
@@ -164,34 +107,32 @@ For Kubernetes production deployment with HPA, Ingress, and GKE Workload Identit
 
 ## References Index
 
-- [Litestar App Deployment & Cloud IAP](references/litestar-app.md) — Granian CLI flags, proxy headers, and Cloud IAP JWT authentication
-- [Docker Standard Multi-Stage](references/docker-standard.md) — slim-based Dockerfile with cache mounts
-- [Docker Distroless (Production)](references/docker-distroless.md) — preferred production image
-- [Docker Workers (`litestar-saq` & `litestar-queues`)](references/docker-workers.md) — background task and consumer containers
-- [Docker Compose](references/docker-compose.md) — full local/staging stack
-- [Railway](references/railway.md) — PaaS deployment with PostgreSQL/Redis provisioning
-- [Kubernetes / GKE](references/kubernetes.md) — Deployment, Service, HPA, Ingress
-- [Cloud Run](references/cloud-run.md) — serverless container and Cloud Run Job deployment
-- [systemd Native](references/systemd.md) — bare-metal service unit
+- [Litestar App Deployment & Cloud IAP](references/litestar-app.md) — Granian flags, `wrap_asgi_with_proxy_headers`, `GoogleIAPConfig`.
+- [Docker Standard Multi-Stage](references/docker-standard.md) — `slim` Dockerfile with BuildKit cache mounts.
+- [Docker Distroless (Production)](references/docker-distroless.md) — 4-stage distroless image, `/tmp` (`65532:65532`), pre-extracted PyApp.
+- [Docker Workers (`litestar-saq` & `litestar-queues`)](references/docker-workers.md) — Worker and stream-consumer containers.
+- [Docker Compose](references/docker-compose.md) — Local/staging app + worker + migrator + Postgres/Valkey stack.
+- [Railway](references/railway.md) — PaaS deployment with managed Postgres/Redis.
+- [Kubernetes / GKE](references/kubernetes.md) — Deployment, HPA, Ingress, GKE Workload Identity, `Scale-Out`, ephemeral PVCs.
+- [Cloud Run](references/cloud-run.md) — Services, Jobs, Direct VPC Egress, `/work/tmp`, Cloud Tasks, IAP audiences.
+- [systemd Native](references/systemd.md) — Bare-metal service unit.
 
 ## Official References
 
 - <https://docs.litestar.dev/latest/usage/cli.html> — Litestar CLI and `litestar run`
 - <https://docs.litestar.dev/latest/topics/deployment/index.html> — Official deployment guide
-- <https://docs.railway.com/> — Railway platform docs
 - <https://cloud.google.com/run/docs> — Cloud Run documentation
 - <https://cloud.google.com/kubernetes-engine/docs> — GKE documentation
-- <https://www.freedesktop.org/software/systemd/man/systemd.service.html> — systemd service units
 - <https://github.com/GoogleContainerTools/distroless> — Distroless container images
 
 ## Cross-References
 
-- [litestar-build](../litestar-build/SKILL.md) — how the wheel and PyApp onefile artifacts this skill deploys are produced (Hatchling config, Vite-in-package bundling, GitHub release pipelines)
-- [litestar-granian](../litestar-granian/SKILL.md) — ASGI server tuning (workers, threads, HTTP/2, backpressure)
-- [litestar-queues](../litestar-queues/SKILL.md) — database/broker task queues, stream consumers, and Cloud Run Jobs
-- [litestar-saq](../litestar-saq/SKILL.md) — SAQ Redis worker configuration and task definitions
-- [litestar-vite](../litestar-vite/SKILL.md) — Vite asset build pipeline and TypeGen
-- [litestar settings](../litestar/references/settings.md) — env-driven `@dataclass` settings pattern
+- [litestar-build](../litestar-build/SKILL.md) — wheel bundling, Vite-in-package, PyApp onefiles, CI/release
+- [litestar-granian](../litestar-granian/SKILL.md) — Granian ASGI tuning, `_runner`, `wrap_asgi_with_proxy_headers`
+- [litestar-queues](../litestar-queues/SKILL.md) — task queues, stream consumers, Cloud Tasks, Cloud Run Jobs
+- [litestar-saq](../litestar-saq/SKILL.md) — SAQ Redis worker configuration
+- [litestar-vite](../litestar-vite/SKILL.md) — Vite asset pipeline and TypeGen
+- [litestar settings](../litestar/references/settings.md) — env-driven `@dataclass` settings
 
 ## Shared Styleguide Baseline
 

@@ -15,10 +15,12 @@ from granian.log import LogLevels
 from granian.server.embed import Server as EmbeddedServer
 from granian.utils import proxies
 from litestar import Litestar, Request, get
+from litestar.cli._utils import LitestarEnv
 from litestar.logging import LoggingConfig
 from litestar.plugins import CLIPluginProtocol, InitPlugin
 from litestar.testing import TestClient
 from litestar_granian import GranianPlugin, __project__, __version__
+from litestar_granian import command as granian_command
 from litestar_granian import static as granian_static
 from litestar_granian._runner import main as runner_main
 from litestar_granian.cli import run_command
@@ -61,7 +63,7 @@ def test_litestar_granian_and_granian_versions() -> None:
     assert version("litestar-granian") == "0.17.0"
     assert __version__ == "0.17.0"
     assert __project__ == "litestar-granian"
-    assert version("granian") == "2.8.9"
+    assert version("granian") == "2.8.10"
 
 
 def test_granian_plugin_contract() -> None:
@@ -80,7 +82,7 @@ def test_granian_plugin_contract() -> None:
         GranianPlugin(static=cast("Any", "invalid"))
 
 
-def test_litestar_granian_016_cli_contract() -> None:
+def test_litestar_granian_017_cli_contract() -> None:
     """Verify presence of supported options, secondary flags, envvars, and absence of retired flags."""
     options = {option for parameter in run_command.params for option in (*parameter.opts, *parameter.secondary_opts)}
     params_by_name = {parameter.name: parameter for parameter in run_command.params}
@@ -149,8 +151,11 @@ def test_litestar_granian_016_cli_contract() -> None:
         "--granian-no-log",
         "--granian-log-level",
         "--granian-access-log",
+        "--access-log",
         "--granian-no-access-log",
+        "--no-access-log",
         "--granian-access-log-fmt",
+        "--access-log-fmt",
         "--log-config",
         "--respawn-failed-workers",
         "--no-respawn-failed-workers",
@@ -209,6 +214,8 @@ def test_litestar_granian_016_cli_contract() -> None:
     assert params_by_name["ssl_keyfile"].envvar == ["LITESTAR_SSL_KEY_PATH", "GRANIAN_SSL_KEYFILE"]
     assert params_by_name["ssl_client_verify"].envvar == ["LITESTAR_SSL_CLIENT_VERIFY", "GRANIAN_SSL_CLIENT_VERIFY"]
     assert params_by_name["create_self_signed_cert"].envvar == "LITESTAR_CREATE_SELF_SIGNED_CERT"
+    assert params_by_name["log_access_enabled"].envvar == "GRANIAN_LOG_ACCESS_ENABLED"
+    assert params_by_name["log_access_fmt"].envvar == "GRANIAN_LOG_ACCESS_FMT"
 
     retired_flags = {
         "--threads",
@@ -220,6 +227,44 @@ def test_litestar_granian_016_cli_contract() -> None:
         "--forwarded-allow-ips",
     }
     assert retired_flags.isdisjoint(options)
+
+
+def test_build_granian_command_runner_dispatch(tmp_path: Path) -> None:
+    """Verify _build_granian_command uses granian by default and _runner for compatibility options."""
+    command_mod: Any = granian_command
+    build_cmd = cast("Callable[..., Any]", command_mod._build_granian_command)
+    app = Litestar(route_handlers=[])
+    env = LitestarEnv(app_path="app:app", app=app, cwd=tmp_path)
+
+    default_cmd = build_cmd(env, {})
+    try:
+        assert default_cmd.argv[1:3] == ["-m", "granian"]
+        assert default_cmd.environment == {}
+        assert default_cmd.pass_fds == ()
+    finally:
+        default_cmd.cleanup()
+
+    fd_cmd = build_cmd(env, {"fd": 7})
+    try:
+        assert fd_cmd.argv[1:3] == ["-m", "litestar_granian._runner"]
+        assert fd_cmd.environment == {"LITESTAR_GRANIAN_FILE_DESCRIPTOR": "7"}
+        assert fd_cmd.pass_fds == (7,)
+    finally:
+        fd_cmd.cleanup()
+
+    include_cmd = build_cmd(env, {"reload_include": ("*.py",)})
+    try:
+        assert include_cmd.argv[1:3] == ["-m", "litestar_granian._runner"]
+        assert include_cmd.environment == {"LITESTAR_GRANIAN_RELOAD_INCLUDES": '["*.py"]'}
+    finally:
+        include_cmd.cleanup()
+
+    exclude_cmd = build_cmd(env, {"reload_exclude": ("tests/*",)})
+    try:
+        assert exclude_cmd.argv[1:3] == ["-m", "litestar_granian._runner"]
+        assert exclude_cmd.environment == {"LITESTAR_GRANIAN_RELOAD_EXCLUDES": '["tests/*"]'}
+    finally:
+        exclude_cmd.cleanup()
 
 
 def test_granian_embedded_server_contract() -> None:

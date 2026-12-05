@@ -12,6 +12,9 @@ from typing import Any, TypeGuard
 
 __all__ = [
     "ALLOWED_ANTIGRAVITY_PLUGIN_KEYS",
+    "ALLOWED_PACK_KEYS",
+    "ALLOWED_PACK_META_KEYS",
+    "ALLOWED_PACK_RULE_LEVELS",
     "BUMPVERSION_EXPECTED_FILES",
     "FENCED_BLOCK_RE",
     "FORBIDDEN_DESCRIPTION_TERMS",
@@ -31,6 +34,7 @@ __all__ = [
     "validate_hooks",
     "validate_manifests",
     "validate_markdown_links",
+    "validate_packs",
     "validate_repository",
     "validate_skills",
     "validate_subagents",
@@ -44,19 +48,39 @@ MAX_DESCRIPTION_CHARS = 500
 ALLOWED_ANTIGRAVITY_PLUGIN_KEYS: frozenset[str] = frozenset(
     {
         "$schema",
-        "name",
-        "displayName",
-        "version",
+        "author",
         "description",
-        "contextFileName",
-        "excludeTools",
+        "disabled",
+        "displayName",
+        "homepage",
+        "keywords",
+        "license",
+        "logo",
+        "name",
+        "repository",
         "skills",
-        "agents",
-        "rules",
-        "mcpServers",
-        "apps",
+        "suggestedPrompts",
+        "version",
     }
 )
+ALLOWED_PACK_KEYS: frozenset[str] = frozenset(
+    {
+        "pack",
+        "rules",
+        "retired_symbols",
+        "forbidden_imports",
+        "fakes",
+        "settings",
+    }
+)
+ALLOWED_PACK_META_KEYS: frozenset[str] = frozenset(
+    {
+        "name",
+        "detect_dependencies",
+        "languages",
+    }
+)
+ALLOWED_PACK_RULE_LEVELS: frozenset[str] = frozenset({"required", "scored", "advisory", "off"})
 FORBIDDEN_DESCRIPTION_TERMS = (
     "Auto-activate",
     "Produces",
@@ -204,6 +228,14 @@ def validate_manifests(repo_root: Path, errors: list[str]) -> None:
             errors.append(f"package.json version {pkg_data.get('version')!r} != {expected_version!r}")
         if pkg_data.get("main") != f".opencode/plugins/{PLUGIN_ID}.js":
             errors.append(f"package.json main must be '.opencode/plugins/{PLUGIN_ID}.js'")
+        exports_raw = pkg_data.get("exports")
+        expected_export = f"./.opencode/plugins/{PLUGIN_ID}.js"
+        if not _is_str_dict(exports_raw):
+            errors.append("package.json missing 'exports' object for OpenCode V2")
+        else:
+            for exp_key in (".", "./server"):
+                if exports_raw.get(exp_key) != expected_export:
+                    errors.append(f"package.json exports[{exp_key!r}] must be {expected_export!r}")
 
     agy_plugin = _load_json(repo_root / "plugin.json", errors)
     if agy_plugin is not None:
@@ -322,10 +354,22 @@ def validate_hooks(repo_root: Path, errors: list[str]) -> None:
                 hook_def = inner[0]
                 cmd_posix = hook_def.get("command")
                 cmd_win = hook_def.get("commandWindows")
+                cmd_ps = hook_def.get("powershell")
                 if not isinstance(cmd_posix, str) or "session-start.sh" not in cmd_posix:
                     errors.append("hooks/hooks-claude.json missing POSIX session-start.sh command")
                 if not isinstance(cmd_win, str) or "session-start.ps1" not in cmd_win:
                     errors.append("hooks/hooks-claude.json missing commandWindows PowerShell entry")
+                else:
+                    if "${CLAUDE_PLUGIN_ROOT:-" in cmd_win or "${PLUGIN_ROOT:-" in cmd_win:
+                        errors.append(
+                            "hooks/hooks-claude.json commandWindows must use exact '${CLAUDE_PLUGIN_ROOT}' "
+                            "token without shell fallback syntax"
+                        )
+                    if not isinstance(cmd_ps, str) or "session-start.ps1" not in cmd_ps:
+                        errors.append(
+                            "hooks/hooks-claude.json handler with commandWindows must declare sibling "
+                            "'powershell' key for VS Code compatibility"
+                        )
 
     cursor_hooks = _load_json(repo_root / "hooks" / "hooks-cursor.json", errors)
     if cursor_hooks is not None:
@@ -361,6 +405,9 @@ def validate_hooks(repo_root: Path, errors: list[str]) -> None:
             errors.append(
                 f".opencode/plugins/{PLUGIN_ID}.js must export OpenCode V2 {{ id: '{PLUGIN_ID}', async setup(ctx) }}"
             )
+        for required_v2 in ("editor.update", "skill", "ctx?.location?.directory"):
+            if required_v2 not in js_text:
+                errors.append(f".opencode/plugins/{PLUGIN_ID}.js missing OpenCode V2 integration token {required_v2!r}")
 
     agy_rule = repo_root / "rules" / f"{PLUGIN_ID}-antigravity.md"
     if not agy_rule.is_file():
@@ -400,13 +447,19 @@ def validate_subagents(repo_root: Path, errors: list[str]) -> None:
             errors.append(f"{md_path}: subagent must be true")
         if fm.get("readonly") != "true":
             errors.append(f"{md_path}: readonly must be true")
-        if fm.get("commandExecutionPolicy") != "off":
-            errors.append(f"{md_path}: commandExecutionPolicy must be 'off'")
+        if fm.get("inheritMcp") != "false":
+            errors.append(f"{md_path}: inheritMcp must be false")
+        if fm.get("commandExecutionPolicy") not in {"sandbox", "off"}:
+            errors.append(f"{md_path}: commandExecutionPolicy must be 'sandbox' or 'off'")
 
         for list_key in ("disallowedTools", "skills"):
             val = fm.get(list_key)
             if not isinstance(val, list) or not val:
                 errors.append(f"{md_path}: {list_key!r} must be a non-empty YAML list")
+
+        disallowed_list = fm.get("disallowedTools")
+        if isinstance(disallowed_list, list) and "Agent" not in disallowed_list:
+            errors.append(f"{md_path}: disallowedTools must include 'Agent' to prevent child subagent spawning")
 
         skills_list = fm.get("skills")
         if isinstance(skills_list, list):
@@ -439,8 +492,8 @@ def validate_subagents(repo_root: Path, errors: list[str]) -> None:
             errors.append(f"{toml_path}: missing developer_instructions")
         if "tools" in toml_data:
             errors.append(f"{toml_path}: must not declare top-level 'tools'")
-        if toml_data.get("sandbox_mode") != "read-only":
-            errors.append(f"{toml_path}: read-only subagent must set sandbox_mode = 'read-only'")
+        if "sandbox_mode" in toml_data:
+            errors.append(f"{toml_path}: remove no-op sandbox_mode key; Codex CLI inherits parent session sandbox")
 
 
 def validate_skills(repo_root: Path, errors: list[str]) -> None:
@@ -541,6 +594,92 @@ def validate_anti_sprawl(repo_root: Path, errors: list[str]) -> None:
                 errors.append(f"uv.lock contains non-PyPI URL: {url}")
 
 
+def validate_packs(repo_root: Path, errors: list[str]) -> None:
+    """Validate declarative pure-TOML rule packs under ``packs/*.toml``."""
+    packs_dir = repo_root / "packs"
+    if not packs_dir.is_dir():
+        return
+    pack_files = sorted(packs_dir.glob("*.toml"))
+    if not pack_files:
+        errors.append("packs/ directory exists but contains no .toml manifests")
+        return
+    seen_names: set[str] = set()
+    for pack_path in pack_files:
+        try:
+            data: dict[str, Any] = _tomllib.loads(pack_path.read_text(encoding="utf-8"))
+        except (_tomllib.TOMLDecodeError, OSError) as exc:
+            errors.append(f"Invalid TOML in {pack_path}: {exc}")
+            continue
+        unknown_top = sorted(set(data.keys()) - ALLOWED_PACK_KEYS)
+        if unknown_top:
+            errors.append(f"{pack_path}: unknown top-level pack keys {unknown_top}")
+        meta = data.get("pack")
+        if not _is_str_dict(meta):
+            errors.append(f"{pack_path}: missing [pack] metadata table")
+        else:
+            unknown_meta = sorted(set(meta.keys()) - ALLOWED_PACK_META_KEYS)
+            if unknown_meta:
+                errors.append(f"{pack_path}: unknown [pack] keys {unknown_meta}")
+            pack_name = meta.get("name")
+            if not isinstance(pack_name, str) or not pack_name.strip():
+                errors.append(f"{pack_path}: [pack].name must be a non-empty string")
+            elif pack_name in seen_names:
+                errors.append(f"{pack_path}: duplicate pack name {pack_name!r}")
+            else:
+                seen_names.add(pack_name)
+            detect = meta.get("detect_dependencies")
+            if not _is_any_list(detect) or not detect or not all(isinstance(d, str) and d.strip() for d in detect):
+                errors.append(f"{pack_path}: [pack].detect_dependencies must be a non-empty list of strings")
+            langs = meta.get("languages")
+            if langs is not None and (
+                not _is_any_list(langs) or not all(isinstance(x, str) and x.strip() for x in langs)
+            ):
+                errors.append(f"{pack_path}: [pack].languages must be a list of strings")
+
+        rules = data.get("rules")
+        if rules is not None:
+            if not _is_str_dict(rules):
+                errors.append(f"{pack_path}: [rules] must be a table")
+            else:
+                for code, level in rules.items():
+                    if not isinstance(level, str) or level.lower() not in ALLOWED_PACK_RULE_LEVELS:
+                        errors.append(f"{pack_path}: invalid rule level {level!r} for {code!r}")
+
+        retired = data.get("retired_symbols")
+        if retired is not None and (
+            not _is_any_list(retired) or not all(isinstance(item, str) and item.strip() for item in retired)
+        ):
+            errors.append(f"{pack_path}: retired_symbols must be a list of non-empty strings")
+
+        forbidden = data.get("forbidden_imports")
+        if forbidden is not None:
+            if not _is_str_dict(forbidden):
+                errors.append(f"{pack_path}: [forbidden_imports] must be a table")
+            else:
+                for glob_key, targets in forbidden.items():
+                    if not _is_any_list(targets) or not all(isinstance(t, str) and t.strip() for t in targets):
+                        errors.append(f"{pack_path}: forbidden_imports[{glob_key!r}] must be a list of strings")
+
+        fakes = data.get("fakes")
+        if fakes is not None:
+            if not _is_str_dict(fakes):
+                errors.append(f"{pack_path}: [fakes] must be a table")
+            else:
+                for target, entry in fakes.items():
+                    if isinstance(entry, str):
+                        if not entry.strip():
+                            errors.append(f"{pack_path}: fakes[{target!r}] must be non-empty")
+                    elif _is_str_dict(entry):
+                        fake_val = entry.get("fake")
+                        if not isinstance(fake_val, str) or not fake_val.strip():
+                            errors.append(f"{pack_path}: fakes[{target!r}].fake must be a non-empty string")
+                        unknown_fake_keys = sorted(set(entry.keys()) - {"fake", "note", "language"})
+                        if unknown_fake_keys:
+                            errors.append(f"{pack_path}: fakes[{target!r}] unknown keys {unknown_fake_keys}")
+                    else:
+                        errors.append(f"{pack_path}: fakes[{target!r}] must be a string or table")
+
+
 def validate_repository(repo_root: Path = REPO_ROOT) -> list[str]:
     """Run all repository validation checks and return collected error messages."""
     errors: list[str] = []
@@ -548,6 +687,7 @@ def validate_repository(repo_root: Path = REPO_ROOT) -> list[str]:
     validate_hooks(repo_root, errors)
     validate_subagents(repo_root, errors)
     validate_skills(repo_root, errors)
+    validate_packs(repo_root, errors)
     validate_markdown_links(repo_root, errors)
     validate_anti_sprawl(repo_root, errors)
     return errors

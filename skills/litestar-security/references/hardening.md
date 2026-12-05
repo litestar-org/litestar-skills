@@ -77,7 +77,7 @@ Local authentication protects sensitive routes with `StoreRateLimiter` and
 `RateLimitPolicy`. Default policies cover login, registration, recovery,
 verification, refresh rotation, MFA, and passkey flows.
 
-Custom rate limiters implement `RateLimiter` or wrap a distributed `Store`. Use `UnlimitedRateLimiter` when limiting is handled entirely by edge proxies.
+Custom rate limiters implement `RateLimiter` or wrap a distributed `Store`. Use `UnlimitedRateLimiter` when limiting is handled entirely by edge proxies. For client IP bucketing, `trusted_client_key` reads the direct peer host (never trusting forwarding headers), whereas `forwarded_client_key(trusted_proxies=...)` reads `X-Forwarded-For` only from configured proxy CIDRs.
 
 ## Pinning
 

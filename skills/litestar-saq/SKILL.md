@@ -5,29 +5,26 @@ description: "Use when working with litestar_saq, SAQPlugin, SAQConfig, QueueCon
 
 # litestar-saq
 
-`litestar-saq` is the first-party plugin that integrates [SAQ (Simple Async Queue)](https://github.com/tobymao/saq) with Litestar. It provides:
-
-- `SAQPlugin` — registers queues, workers, lifespan management, and DI for `TaskQueues`
-- `SAQConfig` / `QueueConfig` — declarative plugin, queue, worker, broker, shutdown, polling, and OpenTelemetry configuration
-- `litestar workers run` — CLI to start worker processes, optionally filtered by queue
-- Optional web UI mounted under the Litestar app
-- DI injection of `TaskQueues` into route handlers for ergonomic enqueueing
+`litestar-saq` 0.8.0 integrates [SAQ (Simple Async Queue)](https://github.com/tobymao/saq) with Litestar via `SAQPlugin`, `SAQConfig` / `QueueConfig`, `TaskQueues` DI, `CronJob` scheduling, `litestar workers run`, and an optional admin UI (`web_enabled=True`).
 
 ## Code Style Rules
 
-- Use PEP 604 unions: `T | None`, never `Optional[T]`
-- Async all I/O — task bodies and enqueue calls are `async def`.
-- First positional arg of every task is `ctx: Context` (from `saq.types`, not `litestar_saq.typing.Context` which is the OpenTelemetry context) or `ctx: dict[str, Any]`.
-- Pass job payload as keyword arguments so task signatures and enqueue calls stay explicit.
-- Use `NamedDependency[TaskQueues]` for handler injection. `TaskQueues` is registered under the `task_queues` dependency key, and Litestar ≥ 2.24 deprecates implicit DI.
+- First positional arg of every task is `ctx: Context` (from `saq.types`, not `litestar_saq.typing.Context` which is OpenTelemetry context) or `ctx: dict[str, Any]`.
+- Pass job payload as keyword arguments so task signatures and `queue.enqueue(...)` calls stay explicit.
+- Inject `TaskQueues` via `NamedDependency[TaskQueues]` (registered under `SAQConfig.queues_dependency_key`, default `"task_queues"`).
+- Bind validated request bodies with `JSONBody[Struct]` in controllers.
 
 ## Quick Reference
 
-### Plugin Setup (canonical pattern)
+```bash
+pip install litestar-saq
+pip install "litestar-saq[psycopg]"   # PostgreSQL broker
+pip install "litestar-saq[otel]"      # OpenTelemetry spans
+```
 
-The canonical pattern from [litestar-fullstack](https://github.com/litestar-org/litestar-fullstack) (`src/py/app/server/plugins.py`) uses lazy initialization and `use_server_lifespan=True` so worker child processes start and stop with the Litestar server lifespan.
+### Plugin & Broker Setup
 
-**Redis broker:** Use this when Redis is already in the stack or is the chosen SAQ backend:
+Each `QueueConfig` accepts exactly one connection source: a `redis://` (`rediss://`, `redis+unix://`), `postgresql://`, or `http://` `dsn`, or a `broker_instance` (supplying both or neither raises `ImproperlyConfiguredException`). PostgreSQL DSNs must start with `postgresql://` (strip `+psycopg` / `+asyncpg` and never use `postgres://`).
 
 ```python
 from litestar_saq import CronJob, QueueConfig, SAQConfig, SAQPlugin
@@ -41,6 +38,7 @@ def create_saq_plugin() -> SAQPlugin:
         config=SAQConfig(
             use_server_lifespan=True,
             web_enabled=settings.saq.web_enabled,
+            web_guards=settings.saq.web_guards,
             enable_otel=settings.saq.otel_enabled,
             queue_configs=[
                 QueueConfig(
@@ -58,62 +56,14 @@ def create_saq_plugin() -> SAQPlugin:
             ],
         ),
     )
-
-
-saq_plugin = create_saq_plugin()
 ```
 
-**PostgreSQL broker:** Install `litestar-saq[psycopg]`, strip any SQLAlchemy driver suffix so `dsn` uses `postgresql://` (never `postgres://`), pass `PostgresQueueOptions(jobs_table=..., stats_table=..., versions_table=...)`, and note PostgreSQL job writes use SAQ's own pool (not atomic with app ORM sessions). See [Advanced Patterns](references/patterns.md#postgresql-broker-setup-and-options) for a complete `create_saq_plugin_pg()` configuration.
+- **Task registration names**: `tasks=["app.domain.system.tasks.send_email"]` imports the callable and registers it in `Worker.functions` under `fn.__qualname__` (`"send_email"` for module-level functions) — enqueue with `"send_email"`, not the dotted path. Passing `("custom", fn)` registers `"custom"` on `saq.Worker`, whereas `QueueConfig` 0.8.0 unwraps tuples to `fn` (so `SAQPlugin` still keys by `fn.__qualname__`).
+- **PostgreSQL (`litestar-saq[psycopg]`)**: Pass `PostgresQueueOptions(jobs_table=..., stats_table=..., versions_table=...)` (SAQ `>=0.24` names) and `broker_instance_options` for `psycopg_pool`. PostgreSQL job writes use SAQ's own pool (not atomic with app ORM sessions). See [Advanced Patterns](references/patterns.md#postgres-and-redis-backend-options).
+- **OpenTelemetry**: Set `SAQConfig(enable_otel=True)` explicitly when `litestar-saq[otel]` is installed (`enable_otel=None` resolves to `False` inside `SAQPlugin.get_workers()`).
+- **Lifecycle hooks**: Pass dotted-path hooks in a list (`startup=["app.tasks.on_startup"]`, never a bare `str` because `str` is a `Collection`).
 
-Each `QueueConfig` accepts exactly one connection source: a supported `redis://`
-(`rediss://`, `redis+unix://`), `postgresql://`, or `http://` `dsn`, or a
-supported `broker_instance`. Supplying both or neither raises
-`ImproperlyConfiguredException`. PostgreSQL DSNs must start with
-`postgresql://` (`postgres://` raises `ImproperlyConfiguredException`).
-PostgreSQL requires `litestar-saq[psycopg]`; configure queue behavior with
-`broker_options` (`RedisQueueOptions` or `PostgresQueueOptions`; note that on
-`saq>=0.24`, `PostgresQueue.__init__` takes `jobs_table`, `stats_table`, and
-`versions_table`) and connection/client construction with
-`broker_instance_options`.
-In `litestar-saq` 0.8.0, set `enable_otel=True` explicitly when
-`litestar-saq[otel]` is installed (`SAQPlugin.get_workers()` evaluates
-`should_enable_otel()` without the `Litestar` app instance, so `enable_otel=None`
-resolves to `False`).
-
-### Wire into Litestar
-
-```python
-from litestar import Litestar
-from app.server.plugins import saq_plugin
-
-app = Litestar(
-    route_handlers=[...],
-    plugins=[saq_plugin],
-)
-```
-
-### Define a Task
-
-Task functions live in `app/domain/<domain>/tasks.py`:
-
-```python
-from saq.types import Context
-
-
-async def send_email(ctx: Context, *, recipient: str, subject: str, body: str) -> None:
-    """Send an email as a background job.
-
-    Args:
-        ctx: SAQ context dict populated by worker hooks.
-        recipient: To address.
-        subject: Email subject.
-        body: Email body.
-    """
-    email_service = ctx["email_service"]
-    await email_service.send(recipient, subject, body)
-```
-
-For long-running work, set the job's `heartbeat` stale threshold (at least `60`s so it exceeds `HeartbeatManager`'s default `30.0`s batch flush interval) and decorate the task with `monitored_job()` so the plugin signals its batched `HeartbeatManager` while the task runs. `heartbeat` is not an update interval: SAQ marks an active job stuck when its last touch is older than that threshold.
+### Tasks, Heartbeats, and Enqueueing
 
 ```python
 from litestar_saq import monitored_job
@@ -122,133 +72,47 @@ from saq.types import Context
 
 @monitored_job()
 async def rebuild_index(ctx: Context, *, index_name: str) -> dict[str, str]:
-    await run_rebuild(index_name)
+    """Rebuild an index while HeartbeatManager flushes touches."""
+    await ctx["search"].rebuild(index_name)
     return {"status": "complete"}
 ```
 
-### Enqueue from a Handler (DI of TaskQueues)
+- For long-running tasks, set `heartbeat >= 60` (greater than `HeartbeatManager`'s `30.0`s flush interval) alongside `@monitored_job()`. `heartbeat` is a stale-detection threshold, not an update interval.
+- Enqueue via `queue = task_queues.get("default")` and `job = await queue.enqueue("send_email", ..., timeout=30, key=...)`. Handle `job is None` (duplicate `key` already exists) and explicitly `commit()` or `rollback()` any surrounding app DB session so workers never dequeue before `before_send` autocommit runs.
 
-```python
-from litestar import Controller, post
-from litestar.di import NamedDependency
-from litestar_saq import TaskQueues
-
-
-class NotificationController(Controller):
-    path = "/api/notifications"
-
-    @post("/")
-    async def queue_notification(
-        self,
-        data: NotificationCreate,
-        task_queues: NamedDependency[TaskQueues],
-    ) -> dict[str, str]:
-        queue = task_queues.get("default")
-        job = await queue.enqueue(
-            "send_email",
-            recipient=data.email,
-            subject=data.subject,
-            body=data.body,
-            timeout=30,
-            retries=2,
-            key=f"notify-{data.email}",
-        )
-        return {"status": "queued" if job is not None else "duplicate"}
-```
-
-When a handler creates or updates database rows that the background job will read, explicitly commit the database session when `queue.enqueue()` succeeds (or roll back when a duplicate `key` returns `None`) so the worker never races ahead of Litestar's `before_send` autocommit hook:
-
-```python
-if job is not None:
-    await reports_service.repository.session.commit()
-else:
-    await reports_service.repository.session.rollback()
-```
-
-### CLI
+### CLI & Web UI
 
 ```bash
-# Run workers (uses the same Litestar app)
 litestar --app app:app workers run
-
-# Run multiple worker processes
 litestar --app app:app workers run --workers 4
-
-# Run only selected queues in this worker service
 litestar --app app:app workers run --queues emails --queues reports
-
-# Inspect queues
 litestar --app app:app workers status
 ```
 
-### Web UI
+There is no `--process` flag in `litestar-saq` 0.8.0. Setting `web_enabled=True` mounts the SAQ dashboard and JSON API at `web_path` (`"/saq"`); guard it in production with `web_guards=[...]`.
 
-When `web_enabled=True`, the SAQ web UI and JSON API are mounted at `web_path` (default `"/saq"`), including `{web_path}/api/queues`, job detail/retry/abort endpoints, and `{web_path}/health`. Protect the UI in production with `web_guards=[...]` and opt into OpenAPI schema inclusion with `web_include_in_schema=True`.
-
-### Job Options
+### Job & Worker Options
 
 | Option | Default | Use |
 | --- | --- | --- |
-| `timeout` | `10` | **Always set explicitly** — SAQ's default is usually too low or too high for real jobs (`0` disables) |
-| `retries` | `1` | Retry count on exception |
-| `retry_delay` | `0.0` | Seconds to wait before retrying |
-| `retry_backoff` | `False` | `True` for exponential backoff with jitter, or a numeric maximum delay in seconds |
-| `ttl` | `600` | Seconds to retain result after completion (`0` retains indefinitely, `-1` disables) |
-| `key` | generated | Stable uniqueness key; enqueue returns `None` while that key already exists |
-| `heartbeat` | `0` | Maximum seconds an active job may go without a touch; `0` disables stale detection |
-| `scheduled` | `0` | Unix timestamp (epoch seconds) to delay start |
-| `priority` | `0` | Dequeue priority on PostgreSQL queues (`PostgresQueueOptions.priorities` defaults to `(0, 32767)`) |
-| `group_key` | `None` | Concurrency serialization key on PostgreSQL queues (at most one active job per `group_key`) |
-| `meta` | `{}` | Arbitrary metadata dictionary attached to the job (`CronJob` also accepts `meta`) |
+| `timeout` | `10` | **Always set explicitly** (`0` disables) |
+| `retries` / `retry_delay` / `retry_backoff` | `1` / `0.0` / `False` | Retry budget and backoff (`True` or max seconds) |
+| `ttl` | `600` | Seconds to retain terminal job result (`0` forever, `-1` disabled) |
+| `key` | generated | Stable uniqueness key (`enqueue()` returns `None` while occupied) |
+| `heartbeat` | `0` | Seconds of silence before active job is considered stuck (`0` disables) |
+| `scheduled` | `0` | Unix epoch seconds to delay execution |
+| `priority` / `group_key` | `0` / `None` | PostgreSQL dequeue priority and per-group concurrency serialization |
+| `timers` / `burst` | `None` / `False` | `PartialTimersDict` overrides and drain-then-exit burst mode (`dequeue_timeout > 0`) |
 
 <workflow>
 
 ## Workflow
 
-### Step 1: Install
-
-```bash
-pip install litestar-saq
-pip install "litestar-saq[psycopg]"  # PostgreSQL broker
-pip install "litestar-saq[otel]"     # OpenTelemetry spans
-```
-
-### Step 2: Define Queues
-
-Build `QueueConfig` instances for each logical queue (`"default"`, `"emails"`, `"reports"`). Put exactly one of `dsn` or `broker_instance` on each `QueueConfig`. Reference task functions by dotted path or callable; the plugin imports dotted paths at startup. When passing lifecycle hooks (`startup`, `shutdown`, `before_process`, `after_process`) as dotted strings, always wrap them in a list (`startup=["app.domain.system.tasks.worker_startup"]`) because `str` is a `Collection`.
-
-### Step 3: Configure Plugin
-
-Wrap `QueueConfig`s in `SAQConfig`. Pick a supported broker DSN
-(`redis://...`, `postgresql://...`, or `http://...`) that matches the
-deployment. Set `use_server_lifespan=True` when the web process should own
-worker child processes. Toggle `web_enabled` / `web_guards` for the
-introspection UI and `enable_otel=True` when `litestar-saq[otel]` is installed.
-
-### Step 4: Define Tasks
-
-Place task functions in `app/domain/<domain>/tasks.py`. Use `ctx: Context` as the
-first argument and pass job data as keywords. Add shared resources (DB, HTTP
-client, email service) in `QueueConfig.startup` / `before_process` hooks and
-read them from `ctx`.
-
-### Step 5: Schedule Cron Work
-
-Add `CronJob` entries to `QueueConfig.scheduled_tasks` for recurring work. Always set `timeout`. Do not use external cron tools for work that belongs in the queue.
-
-### Step 6: Enqueue from Handlers
-
-Inject `TaskQueues` into route handlers. Use `task_queues.get("name")` then `await queue.enqueue("task_name", ...)`. The result is the new `Job`, or `None` when its unique `key` already exists; handle both outcomes. Use `key=` for deduplication.
-
-### Step 7: Publish to Channels (optional)
-
-For real-time updates after a job completes, publish to Litestar Channels from inside the task. See `../litestar/references/websockets.md`.
-
-### Step 8: Run
-
-For dev: `litestar run` can start worker child processes when `use_server_lifespan=True`.
-For production: run `litestar workers run --workers N` as a separate service/process from `litestar run`. There is no `--process` flag in litestar-saq 0.8.0.
-For portable multi-process workers, configure each queue with `dsn`. Under `spawn` and `forkserver`, litestar-saq removes cached live broker objects from the child configuration and rebuilds them from that DSN.
+1. **Install**: Run `pip install litestar-saq` (plus `[psycopg]` for PostgreSQL or `[otel]` for OpenTelemetry).
+2. **Configure Queues**: Define `QueueConfig` entries with `dsn` (for portable multi-process `spawn`/`forkserver` workers) or `broker_instance`, plus `tasks` and `CronJob` entries with explicit `timeout`.
+3. **Wire Plugin**: Pass `SAQConfig(queue_configs=[...], use_server_lifespan=..., web_enabled=..., web_guards=[...], enable_otel=...)` to `SAQPlugin`.
+4. **Author & Enqueue Tasks**: Accept `ctx: Context` first and keyword payload arguments; pull shared clients from `ctx` populated by `startup` hooks. Inject `NamedDependency[TaskQueues]` in handlers, handle `None` on deduplicated `key=` enqueues, and commit app DB transactions immediately after enqueueing.
+5. **Run Workers**: Use `use_server_lifespan=True` for local dev or run `litestar --app app:app workers run --workers N` as a separate service in production.
 
 </workflow>
 
@@ -256,51 +120,27 @@ For portable multi-process workers, configure each queue with `dsn`. Under `spaw
 
 ## Guardrails
 
-- **Use `litestar-saq`, not raw SAQ, in Litestar apps** — the plugin handles DI, lifespan, CLI, and the web UI. Raw SAQ misses all of that.
-- **Always set `timeout`** on tasks and CronJobs — SAQ defaults to 10s, which is rarely the correct production value.
-- **Pair `heartbeat` with `monitored_job()` for long-running jobs** — `heartbeat` defines when a job is stale; it does not emit updates. Keep the stale threshold longer than the decorator signal interval and `HeartbeatManager`'s 30s default flush cadence (e.g., `heartbeat >= 60`).
-- **Inject `TaskQueues` via DI** — don't import a global queue inside handlers. The plugin owns the queue lifecycle.
-- **Use `CronJob` for scheduled work** — not external cron. CronJobs participate in retries, timeouts, and observability.
-- **Handle `queue.enqueue()` returning `None`** — an existing unique key prevents insertion, so do not report every enqueue attempt as newly queued.
-- **Use `key=` for deduplication** — same logical job (per-user sync, per-resource refresh) should not stack. The key remains occupied until the stored job expires or is removed, including after terminal completion.
-- **`use_server_lifespan=True`** for dev and small-to-mid apps that should start worker child processes with the web server. For high-throughput production, run `litestar workers run --workers N` as a separate service.
-- **Use `dsn` for portable multi-process workers** — forkserver/spawn workers rebuild brokers from `QueueConfig.dsn`. A `broker_instance`-only queue works in the parent and under `fork`, but spawn preparation rejects it.
-- **Use `postgresql://` (not `postgres://`) for PostgreSQL DSNs** — `QueueConfig.get_broker()` checks `dsn.startswith("postgresql")` and raises `ImproperlyConfiguredException` for `postgres://`. When sharing an SQLAlchemy URL (`postgresql+psycopg://` or `postgresql+asyncpg://`), strip the driver dialect suffix first.
-- **Use `jobs_table`, `stats_table`, and `versions_table` in PostgreSQL `broker_options`** — on `saq>=0.24` and `litestar-saq>=0.8.0`, `PostgresQueueOptions` and `saq.queue.postgres.PostgresQueue.__init__` expect `jobs_table`, `stats_table`, and `versions_table` (never the legacy `table`/`stats`/`versions` keys from `saq<0.24`).
-- **Set `SAQConfig(enable_otel=True)` explicitly when using OpenTelemetry** — `SAQPlugin.get_workers()` calls `SAQConfig.should_enable_otel()` without passing the `Litestar` app instance, so the default `enable_otel=None` always resolves to `False`.
-- **Commit DB transactions before or immediately upon enqueueing** — SAQ workers use a separate connection pool and can dequeue a job before Litestar's `before_send` autocommit hook runs. Explicitly commit the database session when `queue.enqueue()` returns a `Job` (or roll back when a duplicate `key` returns `None`).
-- **Pass dotted-path lifecycle hooks as a list** — `QueueConfig.__post_init__` checks `isinstance(hook, Collection)`, which matches `str` and iterates character-by-character if a bare string is passed to `startup`, `shutdown`, `before_process`, or `after_process`. Always use `startup=["app.domain.system.tasks.worker_startup"]` (or pass the callable directly).
-- **Set graceful shutdown controls for long jobs** — use `shutdown_grace_period_s` and, when needed, `cancellation_hard_deadline_s` on `QueueConfig`.
-- **Publish to Litestar Channels from tasks** when the job result must update connected websocket clients. See `../litestar/references/websockets.md`.
-- **Pull shared resources from `ctx` populated by `QueueConfig` hooks**, not module-level globals — keeps tests deterministic and supports per-worker init.
+- **Always set `timeout`** on tasks and `CronJob`s (`10`s default is too short for most jobs).
+- **Use `fn.__qualname__` when enqueueing**: `tasks=["mod.fn"]` registers `"fn"` on `Worker.functions`; `QueueConfig` 0.8.0 unwraps `("custom", fn)` tuples to `fn.__qualname__`.
+- **Pair `heartbeat >= 60` with `@monitored_job()`** for long jobs (`HeartbeatManager` flushes every `30.0`s).
+- **Pass dotted-path hooks as lists**: `startup=["mod.hook"]`, never a bare string.
+- **Use `postgresql://` DSNs and `saq>=0.24` table options**: strip `+psycopg`/`+asyncpg` (never `postgres://`) and use `jobs_table`, `stats_table`, `versions_table` in `PostgresQueueOptions`.
+- **Commit DB rows before/on `enqueue()`**: SAQ uses a separate pool and can dequeue before `before_send` commits; roll back if duplicate `key=` returns `None`.
+- **Use `dsn` for multi-process workers**: `prepare_config_for_spawn()` rejects `broker_instance`-only queues.
+- **Protect the SAQ UI and set `enable_otel=True`**: configure `web_guards=[...]` when `web_enabled=True`, and pass `enable_otel=True` explicitly when using `[otel]`.
+- **Use graceful shutdown controls**: configure `shutdown_grace_period_s` and `cancellation_hard_deadline_s` on long-running queues.
 
 </guardrails>
 
 <validation>
 
-### Validation Checkpoint
+## Validation Checkpoint
 
-Before delivering Litestar + SAQ code, verify:
-
-- [ ] `SAQPlugin` is in `app.plugins`
-- [ ] `SAQConfig.use_server_lifespan` is set explicitly
-- [ ] `SAQConfig.worker_processes` or CLI `--workers` is set intentionally
-- [ ] `SAQConfig(enable_otel=True)` is set explicitly when `litestar-saq[otel]` is installed (`enable_otel=None` resolves to `False`)
-- [ ] Each `QueueConfig` has exactly one of `dsn` or `broker_instance`
-- [ ] PostgreSQL DSNs use the `postgresql://` scheme (never `postgres://` or `postgresql+psycopg://`)
-- [ ] Custom PostgreSQL table names in `broker_options` use `jobs_table`, `stats_table`, and `versions_table`
-- [ ] Multi-process worker configs use `dsn`, not `broker_instance` only
-- [ ] Each `QueueConfig` lists tasks by dotted path; the imports resolve
-- [ ] Dotted-path lifecycle hooks (`startup`, `shutdown`, `before_process`, `after_process`) are passed as a list of strings, never a bare `str`
-- [ ] All tasks have `ctx: Context` (or `ctx: dict[str, Any]`) as the first positional arg and receive job data as keywords
-- [ ] Every task has `timeout` set
-- [ ] Long-running jobs have a `heartbeat` stale threshold longer than `HeartbeatManager`'s 30s flush cadence (`>= 60`s)
-- [ ] Long-running task functions use `monitored_job()` when they need automatic heartbeats
-- [ ] CronJobs have `timeout` and a sensible `cron` expression
-- [ ] Handlers enqueue via injected `TaskQueues`, not module globals
-- [ ] Handlers account for `queue.enqueue()` returning `None` for an existing unique key and commit/roll back DB sessions accordingly
-- [ ] Job dedup uses `key=` where applicable
-- [ ] Production deploys run workers as a separate service (`litestar workers run --workers N`)
+- [ ] `SAQPlugin` registered in `app.plugins` with explicit `use_server_lifespan`, `web_guards` (when `web_enabled=True`), and `enable_otel`
+- [ ] Each `QueueConfig` sets one of `dsn` (`postgresql://`, `redis://`, `http://`) or `broker_instance` (using `dsn` for multi-process workers)
+- [ ] Dotted-path lifecycle hooks wrapped in lists; `PostgresQueueOptions` uses `jobs_table`, `stats_table`, `versions_table`
+- [ ] Tasks accept `ctx: Context` first + keyword payloads, set explicit `timeout` (and `heartbeat >= 60` + `@monitored_job()` for long work)
+- [ ] Handlers use `JSONBody[Struct]` + `NamedDependency[TaskQueues]`, enqueue by `fn.__name__`, handle `None` on `key=` dedup, and commit DB sessions
 
 </validation>
 
@@ -308,28 +148,38 @@ Before delivering Litestar + SAQ code, verify:
 
 ## Example
 
-**Task:** A Litestar app wiring `SAQPlugin` with a `CronJob`, worker hooks, a task function, and controller enqueueing via `TaskQueues`. Swap `dsn=settings.redis.url` for a stripped `postgresql://` DSN if PostgreSQL-only.
+**Task:** Wire `SAQPlugin` with startup hooks, `CronJob`, `JSONBody` DTO, and `TaskQueues` controller enqueueing.
 
 ```python
+import msgspec
 from litestar import Controller, Litestar, post
 from litestar.di import NamedDependency
+from litestar.params import JSONBody
 from litestar_saq import CronJob, QueueConfig, SAQConfig, SAQPlugin, TaskQueues
 from saq.types import Context
 
 
+class NotificationCreate(msgspec.Struct):
+    """Payload for scheduling an outbound email job."""
+
+    email: str
+    subject: str
+    body: str
+
+
 async def worker_startup(ctx: Context) -> None:
     """Initialize shared resources for this worker."""
-    ctx["email_service"] = create_email_service()
+    ctx["mailer"] = object()
 
 
 async def send_email(ctx: Context, *, recipient: str, subject: str, body: str) -> None:
     """Send an email as a background job."""
-    await ctx["email_service"].send(recipient, subject, body)
+    _ = (ctx["mailer"], recipient, subject, body)
 
 
 async def cleanup_sessions(ctx: Context) -> None:
     """Purge expired sessions every 15 minutes."""
-    await ctx["email_service"].purge_expired()
+    _ = ctx
 
 
 class NotificationController(Controller):
@@ -338,9 +188,10 @@ class NotificationController(Controller):
     @post("/")
     async def queue_notification(
         self,
-        data: NotificationCreate,
+        data: JSONBody[NotificationCreate],
         task_queues: NamedDependency[TaskQueues],
     ) -> dict[str, str]:
+        """Enqueue an email notification deduplicated by recipient address."""
         queue = task_queues.get("default")
         job = await queue.enqueue(
             "send_email",
@@ -374,24 +225,13 @@ saq_plugin = SAQPlugin(
 app = Litestar(route_handlers=[NotificationController], plugins=[saq_plugin])
 ```
 
-```bash
-litestar --app app:app run
-litestar --app app:app workers run --workers 4
-```
-
 </example>
-
----
 
 ## References Index
 
-- **[Advanced Patterns](references/patterns.md)** — Heartbeat tuning, dead-letter handling, job chaining, queue priorities, worker lifecycle hooks, Postgres backend.
-- **[Sidecar Worker Pattern](references/postgres-native-sidecar-worker.md)** — optional application-owned worker architecture; it is not part of `litestar-saq` or SAQ.
-
-## Cross-References
-
-- **[litestar](../litestar/SKILL.md)** — Litestar app initialization, plugins, and lifespan.
-- **[litestar websockets reference](../litestar/references/websockets.md)** — Publish from a SAQ task to Litestar Channels for real-time UI updates.
+- **[Advanced Patterns](references/patterns.md)** — Heartbeat tuning, dead-letter handling, job chaining, queue priorities, worker lifecycle hooks, timers, burst mode, and Postgres/Redis options.
+- **[Sidecar Worker Pattern](references/postgres-native-sidecar-worker.md)** — Optional application-owned sidecar architecture (`litestar-queues` is the first-party default for SQLSpec queues).
+- **[Litestar WebSockets & Channels](../litestar/references/websockets.md)** — Publish from a SAQ task to Litestar Channels for real-time UI updates.
 
 ## Official References
 
@@ -401,8 +241,6 @@ litestar --app app:app workers run --workers 4
 
 ## Shared Styleguide Baseline
 
-- Use shared styleguides for generic language/framework rules to reduce duplication in this skill.
 - [General Principles](../litestar-styleguide/references/general.md)
 - [Python](../litestar-styleguide/references/python.md)
 - [Litestar](../litestar-styleguide/references/litestar.md)
-- Keep this skill focused on tool-specific workflows, edge cases, and integration details.

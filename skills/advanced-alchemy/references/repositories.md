@@ -90,7 +90,7 @@ from advanced_alchemy.repository.memory import (
 )
 ```
 
-Each class wraps a process-wide `SQLAlchemyMultiStore` keyed by model type, with `SQLAlchemyInMemoryStore` instances holding individual rows. Primary keys (including composite) are honored; foreign-key relationships are set via mapper introspection so that assigning a child populates `child.parent_id`.
+Each class wraps a process-wide `SQLAlchemyMultiStore` keyed by model type, with `SQLAlchemyInMemoryStore` instances holding individual rows. Primary keys (including composite) are honored; foreign-key relationships are set via mapper introspection so that assigning a child populates `child.parent_id`. `get_one_or_none()` raises `MultipleResultsFoundError` when more than one row matches, matching real SQLAlchemy repositories.
 
 ### Substitution pattern
 

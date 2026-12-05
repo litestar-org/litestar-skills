@@ -5,7 +5,7 @@ Every skill in this collection cites one or more of the four apps below as the c
 | App | URL | What it demonstrates |
 | --- | --- | --- |
 | **litestar-fullstack-inertia** | <https://github.com/litestar-org/litestar-fullstack-inertia> | Monolithic `app/` layout, Inertia.js + React 19, `force-include` bundling, `hatch build --target binary` for 4-platform PyApp, advanced-alchemy + Dishka + SAQ. |
-| **litestar-fullstack** | <https://github.com/litestar-org/litestar-fullstack> | Nested `src/py/app/` + `src/js/web/` layout, React + TanStack Router SPA, `ignore-vcs = true` bundling, React Email templates, advanced-alchemy + SAQ. |
+| **litestar-fullstack** | <https://github.com/litestar-org/litestar-fullstack> | Nested `src/py/app/` + `src/js/web/` layout, `uv_build`, React + TanStack Router SPA, `litestar-security`, `litestar-queues`, `litestar-mcp`, `litestar-autowire`, `litestar-asyncapi`, `advanced-alchemy 1.13`, `litestar-email` + React Email templates. |
 | **litestar-sqlstack** | <https://github.com/cofin/litestar-sqlstack> | sqlspec service-pattern reference: `SQLSpecAsyncService` subclasses, three-provider Dishka integration, paginated repository services, Alembic migration pipeline. |
 | **oracledb-vertexai-demo** | <https://github.com/cofin/oracledb-vertexai-demo> | Oracle + AI/ADK reference: `VECTOR_DISTANCE(..., COSINE)` similarity search, Vertex AI integration, `LlmAgent` + `Runner` + `SQLSpecSessionService` patterns. |
 

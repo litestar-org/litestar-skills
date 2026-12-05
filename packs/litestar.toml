@@ -1,0 +1,35 @@
+retired_symbols = [
+  "TemplatesPlugin",
+  "from litestar.plugins.htmx",
+]
+
+[pack]
+name = "litestar"
+detect_dependencies = ["litestar"]
+languages = ["python"]
+
+[rules]
+runtime-imports-testing = "required"
+silent-broad-except = "required"
+official-fake-bypass = "scored"
+loop-without-parametrize = "scored"
+
+[fakes."litestar.Litestar"]
+fake = "litestar.testing.AsyncTestClient / create_async_test_client"
+note = "Exercise real ASGI routes, middleware, guards, and lifespans instead of mocking Request or Handler objects."
+language = "python"
+
+[fakes."litestar.Request"]
+fake = "litestar.testing.RequestFactory / AsyncTestClient"
+note = "Use RequestFactory or AsyncTestClient instead of MagicMock(spec=Request)."
+language = "python"
+
+[fakes."litestar.channels.ChannelsPlugin"]
+fake = "litestar.channels.backends.memory.MemoryChannelsBackend"
+note = "Use MemoryChannelsBackend with ChannelsPlugin in unit and integration tests."
+language = "python"
+
+[fakes."litestar.stores.base.Store"]
+fake = "litestar.stores.memory.MemoryStore"
+note = "Use MemoryStore instead of hand-rolled mock stores."
+language = "python"

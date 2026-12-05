@@ -5,75 +5,43 @@ description: "Use when working with litestar_queues, QueuePlugin, QueueConfig, W
 
 # litestar-queues
 
-`litestar-queues` is the first-party Litestar worker abstraction for task registration, durable queue state, worker lifecycle, schedules, uniqueness, bounded maintenance, execution dispatch, and application-facing task events.
+`litestar-queues` 0.15.1 is the first-party Litestar worker and task-queue runtime for durable task state, worker lifecycles, schedules, uniqueness, bounded maintenance, external execution dispatch, and live task events.
 
 Keep persistence and placement separate:
 
-- A **queue backend** stores task records, identities, maintenance coordination, and optional event history.
-- An **execution backend** decides where a claimed task runs.
-- **Worker wakeups** are delivery hints. Persisted queue records remain the source of truth.
+- A **queue backend** owns task records, uniqueness reservations, maintenance coordination, and optional event history.
+- An **execution backend** decides where a claimed task runs (`"local"`, `"immediate"`, Cloud Tasks, Cloud Run Jobs, Kafka, Pub/Sub, RabbitMQ, SQS).
+- **Worker wakeups** are delivery hints only; persisted queue records remain the source of truth.
 
 ## Code Style Rules
 
-- Use `QueuePlugin` to wire lifecycle, application state, DI, task discovery, schedules, workers, and CLI commands.
-- Put worker settings under `QueueConfig(worker=WorkerConfig(...))`.
-- Inject `QueueService` with `NamedDependency[QueueService]`; never use a module-level service from handlers.
-- Import public core types from `litestar_queues`. Import optional backend configuration from its backend submodule (`.sqlspec`, `.advanced_alchemy`, `.redis`, `.valkey`) and execution configs from `litestar_queues` or their respective submodules.
-- Keep persistent-backend arguments and metadata JSON-serializable. Pass stable object IDs instead of large payloads.
-- Use PEP 604 unions (`T | None`) and async I/O. Prefer `msgspec` for event/client DTOs unless the project already uses Pydantic.
+- Wire lifecycle, DI, task discovery, schedules, workers, and CLI commands through `QueuePlugin(QueueConfig(...))`.
+- Put worker settings under `QueueConfig(worker=WorkerConfig(...))`; inject `NamedDependency[QueueService]` in handlers instead of module globals.
+- Import core types (`QueuePlugin`, `QueueConfig`, `WorkerConfig`, `QueueService`, `TaskListPage`, `QueueMaintenanceConfig`, `build_maintenance_route`, `task`) from `litestar_queues`; import backend configs from `.sqlspec`, `.advanced_alchemy`, `.redis`, or `.valkey`.
+- Keep persisted task arguments and metadata JSON-serializable; pass stable entity IDs rather than large payloads.
 
 ## Quick Reference
 
 ### Minimal Plugin Setup
 
-```python
-from litestar import Litestar, post
-from litestar.di import NamedDependency
-from litestar_queues import QueueConfig, QueuePlugin, QueueService, WorkerConfig, task
-
-
-@task("accounts.sync", queue="accounts", retries=3, timeout=300)
-async def sync_account(account_id: str) -> dict[str, str]:
-    return {"account_id": account_id, "status": "synced"}
-
-
-@post("/accounts/{account_id:str}/sync")
-async def create_sync_job(
-    account_id: str,
-    queue_service: NamedDependency[QueueService],
-) -> dict[str, str]:
-    result = await queue_service.enqueue(sync_account, account_id)
-    return {"task_id": str(result.id), "status": result.status or "queued"}
-
-
-app = Litestar(
-    route_handlers=[create_sync_job],
-    plugins=[
-        QueuePlugin(
-            QueueConfig(worker=WorkerConfig(placement="server")),
-        ),
-    ],
-)
-```
-
-`QueueConfig()` with no arguments defaults to `queue_backend="ephemeral"`, `execution_backend="local"`, and `placement="server"` — a private per-invocation SQLite database plus one CLI-owned worker process, with no broker, port, or extra dependency. Keep that shape for tests, development, and small single-process deployments only.
-
-Process-local `"memory"` storage must be asked for explicitly, together with a placement that shares the process:
+`QueueConfig()` defaults to `queue_backend="ephemeral"` (private per-invocation SQLite), `execution_backend="local"`, and `WorkerConfig(placement="server")`. Process-local `"memory"` storage requires a shared-process placement:
 
 ```python
-from litestar_queues import QueueConfig, WorkerConfig
+from litestar import Litestar
+from litestar_queues import QueueConfig, QueuePlugin, WorkerConfig
 
-config = QueueConfig(queue_backend="memory", worker=WorkerConfig(placement="asgi"))
+dev_app = Litestar(plugins=[QueuePlugin(QueueConfig())])
+memory_config = QueueConfig(queue_backend="memory", worker=WorkerConfig(placement="asgi"))
 ```
 
-Storage, execution, and placement combinations that cannot work are rejected at startup with a message naming the fix, rather than failing at first claim.
+Incompatible storage, execution, and placement combinations fail fast at startup.
 
-### Task Options, Scheduling, and Uniqueness
+### Tasks, Enqueueing, Uniqueness, and Cancellation
 
 ```python
 from datetime import timedelta
 
-from litestar_queues import QueueEventActor, QueueService, RetryBackoff, non_retryable, task
+from litestar_queues import QueueEventActor, QueueService, RetryBackoff, job_cancelled, non_retryable, task
 
 
 @task(
@@ -83,13 +51,13 @@ from litestar_queues import QueueEventActor, QueueService, RetryBackoff, non_ret
     retries=3,
     retry_backoff=RetryBackoff(initial_delay=2.0, multiplier=2.0, max_delay=60.0),
     timeout=120,
-    run_after=30,
     expires_in=timedelta(minutes=30),
     unique_by="arguments",
     unique_until="terminal",
     actor=QueueEventActor(type="service", id="reports-worker", name="Reports Worker"),
 )
 async def render_report(report_id: str, *, format: str = "pdf") -> str:
+    """Render a report or abort retries on permanent input errors."""
     if report_id == "invalid":
         non_retryable("Report ID does not exist")
     return f"{report_id}.{format}"
@@ -97,122 +65,67 @@ async def render_report(report_id: str, *, format: str = "pdf") -> str:
 
 @task("reports.refresh", interval=timedelta(minutes=15), jitter=30, retries=2)
 async def refresh_reports() -> None:
-    pass
+    """Periodically refresh report summaries."""
 
 
 async def queue_report(queue_service: QueueService, report_id: str) -> str:
-    result = await queue_service.enqueue(
-        render_report,
-        report_id,
-        timeout=600,
-        metadata={"requested_by": "system"},
-    )
+    """Enqueue a report task with runtime overrides and wait briefly."""
+    result = await queue_service.enqueue(render_report, report_id, timeout=600, metadata={"origin": "api"})
     await result.wait(timeout=30)
     return result.status or "unknown"
 ```
 
-In addition to `await queue_service.enqueue(render_report, ...)` (the primary DI pattern in route handlers), decorated tasks expose `await render_report.enqueue(report_id)` and `await render_report.using(priority=20, run_after=60).enqueue(report_id)`. `Task.enqueue()` uses the active default `QueueService` registered by `QueuePlugin`, or falls back to an inline `"memory"` + `"immediate"` service when called in unit tests with no application wired. `result.record` holds the `QueuedTaskRecord` returned at enqueue time.
+- Decorated callables also support `await render_report.enqueue(report_id)` and `await render_report.using(priority=20, run_after=60).enqueue(report_id)`.
+- Identity precedence: explicit enqueue `key` > `@task(key=...)` > `unique_by="task"` > `unique_by="arguments"` > none. Do not combine `key` with `unique_by`, or set `unique_until="forever"` without an identity; bound argument hashing with `QueueConfig(max_argument_identity_bytes=...)`. Release forever reservations via `await queue_service.reset_task_identity(effective_key)`.
+- Catch `QueueDispatchError` on external execution backends; when `exc.committed is True`, the record (`exc.task_id`) is already committed in SQL for maintenance repair.
+- Use `non_retryable("...")` / `NonRetryableError` to skip retries, `job_cancelled("...")` / `JobCancelledError` for cooperative cancellation, and `await queue_service.cancel_task(task_id, include_running=True)` to cancel active remote executions first.
+- Discover task modules before string enqueueing or schedule sync via `task_modules=(...)`, `discover_tasks(...)`, or `AutowirePlugin`.
 
-When enqueueing against an external execution backend such as Cloud Tasks, catch `QueueDispatchError` (`from litestar_queues.exceptions import QueueDispatchError`) and inspect `exc.committed`: when `True`, the record (`exc.task_id`) is already durably committed in SQL and bounded maintenance will repair the lost delivery.
+### Worker Placement, Lifespans, DI, and CLI
 
-Identity precedence is strict:
-
-1. Explicit enqueue `key`.
-2. Configured task `key`.
-3. `unique_by="task"`.
-4. `unique_by="arguments"`.
-5. No identity.
-
-`unique_until="terminal"` is the default and releases the identity after completion, failure, or cancellation. `unique_until="forever"` stores a permanent reservation until `await queue_service.reset_task_identity(effective_key)` removes it.
-
-Do not combine a configured `key` with `unique_by`. Do not set `unique_until="forever"` without a configured `key` or `unique_by`. Use `QueueConfig.max_argument_identity_bytes` to bound canonical payloads hashed by `unique_by="arguments"`.
-
-Use `interval` or five-field `cron`, never both. Recurring tasks inherit configured `retries` on startup and succession, and persisted occurrences retain their retry budget and backoff until completion. Use `task_modules=("app.domain.reports.jobs",)`, `discover_tasks("app.domain", "jobs")`, or `AutowirePlugin(AutowireConfig(domain_packages=["app.domain"], integrations=["dishka", "queues"]))` before string enqueueing or schedule initialization.
-
-To mark a failure permanent and bypass retries, call `non_retryable("message")` or raise `NonRetryableError`. To cooperatively cancel execution from within a handler, call `job_cancelled("message")` or raise `JobCancelledError`. Calling `await queue_service.cancel_task(task_id, include_running=True)` cancels any active remote provider execution (Cloud Run Jobs or Cloud Tasks) first before writing durable cancellation state.
-
-### Dependency Injection, Error Sanitization, and Role-Aware Worker Factory
-
-- **Attempt-scoped DI (`task_dependency_provider`)**: Enters an `@asynccontextmanager` per attempt `(task, record, context) -> AsyncIterator[Mapping[str, Any]]`, merges the yielded mapping into task keyword arguments, and guarantees clean exit on success, error, timeout, or cancellation. When using **Dishka**, reuse an active in-process request container (`request_container_var.get()`) when running inline or open a fresh `Scope.REQUEST` scope on the worker container.
-- **Error sanitization & stale priority**: Set `error_sanitizer=Callable[[BaseException, QueuedTaskRecord], str]` to convert exceptions into persisted error strings, and `stale_requeue_priority` (`"preserve"`, `int`, or `Callable[[int], int]`) for stale task recovery.
-- **Worker placement (`WorkerConfig.placement`)**:
-  - `"server"` (default): starts one worker in the CLI server lifespan (`litestar run`).
-  - `"asgi"`: starts one worker per ASGI worker in the application lifespan (e.g., `target == "local" and role == "web"`).
-  - `"external"`: starts nothing automatically; managed processes run `litestar queues run` or `litestar queues run-consumer` (or receive push deliveries on `role == "consumer"`).
-- **Role-aware factory (`create_queue_config`)**: Mount `EventStreamConfig` only on the `"web"` role (`None` on `"consumer"` and `"cli"`), and harden `CloudTasksExecutionConfig` by enabling `trust_platform_auth=(role == "consumer")` and attaching a deny guard when `role != "consumer"`. See [Backends, Worker Configuration, Events, and Maintenance](references/backends-and-events.md) for complete factory and Dishka container examples.
+- **Placement (`WorkerConfig.placement`)**: `"server"` (CLI server lifespan), `"asgi"` (each ASGI worker), `"external"` (`litestar queues run` / `run-consumer` / push consumers).
+- **`WorkerConfig` (`0.15.1`)**: `cancel_on_claim_loss=True`, `expiry_check_interval=60.0`, `terminal_retention=None` (inherits backend `terminal_ttl`), `terminal_check_interval=300.0`, `run_app_lifespan=True`.
+- **Standalone lifespans**: `QueuePlugin.open_worker_service(app)` and `QueuePlugin.standalone_app_lifespan(app)` wrap standalone workers, consumers, and maintenance runners in `app.lifespan()`.
+- **DI, error sanitization & role factories**: See [Backends, Worker Configuration, Events, and Maintenance](references/backends-and-events.md) for `task_dependency_provider`, Dishka `Scope.REQUEST` scoping, `error_sanitizer`, `stale_requeue_priority`, and role-split factories (`"web"`, `"worker"`, `"cli"`).
 
 ```bash
 LITESTAR_APP=app:app litestar queues run --queue default --max-concurrency 4 --drain-timeout 60
 LITESTAR_APP=app:app litestar queues run-consumer --backend sqs --max-concurrency 4 --drain-timeout 60
 LITESTAR_APP=app:app litestar queues status --json
 LITESTAR_APP=app:app litestar queues list --status queued --json
-LITESTAR_APP=app:app litestar queues scheduler-health --minutes 5
 LITESTAR_APP=app:app litestar queues run-maintenance --json
 ```
 
 ### Backend Selection
 
-Queue backends own persistence:
-
-| Existing stack or need | Queue backend | Import |
+| Need / Stack | Queue Backend (`QueueConfig.queue_backend`) | Import |
 | --- | --- | --- |
-| Default; dev and single-invocation apps | `"ephemeral"` | Core package (stdlib `sqlite3`) |
-| Process-local tests, shared-process placement only | `"memory"` (`InMemoryQueueBackend`) | Core package (`litestar_queues`) |
-| SQLSpec-managed SQL persistence | `SQLSpecBackendConfig(...)` | `litestar_queues.backends.sqlspec` |
-| Advanced Alchemy / SQLAlchemy models | `SQLAlchemyBackendConfig(...)` | `litestar_queues.backends.advanced_alchemy` |
-| Existing Redis infrastructure | `RedisBackendConfig(...)` | `litestar_queues.backends.redis` |
-| Existing Valkey infrastructure | `ValkeyBackendConfig(...)` | `litestar_queues.backends.valkey` |
+| Dev & single-process default | `"ephemeral"` | Core package (`sqlite3`) |
+| Same-process unit tests | `"memory"` (`InMemoryQueueBackend`) | Core package (`litestar_queues`) |
+| SQLSpec SQL persistence | `SQLSpecBackendConfig(...)` | `litestar_queues.backends.sqlspec` |
+| Advanced Alchemy | `SQLAlchemyBackendConfig(...)` | `litestar_queues.backends.advanced_alchemy` |
+| Redis / Valkey | `RedisBackendConfig(...)` / `ValkeyBackendConfig(...)` | `litestar_queues.backends.redis` / `.valkey` |
 
-Execution backends decide where a claimed task runs, and never own queue state:
+Execution backends (`QueueConfig.execution_backend`): `"local"` (default), `"immediate"`, `CloudRunExecutionConfig`, `CloudTasksExecutionConfig`, `KafkaExecutionConfig`, `PubSubExecutionConfig`, `RabbitMQExecutionConfig`, `SqsExecutionConfig`. See [Execution Backends](references/execution-backends.md).
 
-| Need | Execution backend | Import |
-| --- | --- | --- |
-| Default in-process workers | `"local"` | Core package |
-| Inline completion in tests/scripts | `"immediate"` | Core package |
-| Isolated Google Cloud Run Jobs | `CloudRunExecutionConfig(...)` | `litestar_queues.execution.cloudrun` |
-| Serverless delivery with no worker process | `CloudTasksExecutionConfig(...)` | `litestar_queues.execution.cloudtasks` |
-| Apache Kafka continuous consumer fleet | `KafkaExecutionConfig(...)` | `litestar_queues.execution.kafka` |
-| GCP Pub/Sub continuous consumer fleet | `PubSubExecutionConfig(...)` | `litestar_queues.execution.pubsub` |
-| RabbitMQ continuous consumer fleet (Python 3.11+) | `RabbitMQExecutionConfig(...)` | `litestar_queues.execution.rabbitmq` |
-| Amazon SQS continuous consumer fleet | `SqsExecutionConfig(...)` | `litestar_queues.execution.sqs` |
+### Persistent Backends, Events, Maintenance, and Pagination
 
-Match the project's existing data stack. Memory cannot coordinate separate processes and has no `MemoryBackendConfig` class — pass `queue_backend="memory"` or an `InMemoryQueueBackend` instance. See [Execution Backends](references/execution-backends.md) and [Backends, Worker Configuration, Events, and Maintenance](references/backends-and-events.md).
-
-### Persistent Backends & Schema
-
-- **SQLSpec (`SQLSpecBackendConfig`)**: Rejects replica or multi-tenant SQLSpec configs at startup and defaults `migration_mode="reconcile"` (using `sqlspec>=0.72.2`). With `manage_schema=True` (default), `QueuePlugin` registers `"litestar_queues"` (`0001_create_queue_tasks`) and `"events"` extensions; `manage_schema=False` leaves queue tables to your app migrations. `worker_wakeups` defaults to `SQLSpecWorkerWakeupConfig` (`notify_queue` on PostgreSQL, `poll_queue` on DuckDB); set `worker_wakeups=None` for Cloud Tasks.
-- **Advanced Alchemy (`SQLAlchemyBackendConfig`)**: Requires `advanced-alchemy>=1.13.0b2` with `sqlalchemy_config=alchemy_config` and app Alembic migrations (`QueueTaskModelMixin`, `QueueEventHistoryModelMixin`, `QueueMaintenanceModelMixin`, `QueueTaskReservationModelMixin`). Set `worker_wakeups=True` only on PostgreSQL.
-- **Redis & Valkey (`RedisBackendConfig` / `ValkeyBackendConfig`)**: Pub/sub wakeups under `key_prefix`; run `RedisQueueBackend.rebuild_maintenance_indexes()` after key backfill.
-
-| Concern | Default table | Override setting (`SQLSpecBackendConfig`) |
-| --- | --- | --- |
-| Queue records | `queue_task` | `queue_table_name` |
-| Distributed maintenance coordination | `queue_maintenance` | `maintenance_table_name` |
-| Forever-uniqueness reservations | `queue_task_reservation` | `task_reservation_table_name` |
-| Durable event history (when enabled) | `queue_task_event_history` | `event_history_table_name` |
-
-Do not delete the reservation table during ordinary task or event retention. Forever identities are removed only through `QueueService.reset_task_identity()`.
-
-### Events, Progress, Observability, and Bounded Maintenance
-
-- **`QueueEventsConfig`**: Groups `delivery` (`EventDeliveryConfig`), browser `stream` (`EventStreamConfig`), and `history` (`EventHistoryConfig`). Inside `@task`, check `context = get_current_task_context()` for `progress()` / `log()`, or `publish_task_event()` and `beat("stage")`. Inspect queues via `await queue_service.list_tasks(...) -> TaskListPage` and events via `queue_service.get_event_log()`.
-- **`ObservabilityConfig` & Maintenance**: `ObservabilityConfig` wires OpenTelemetry, Prometheus, SQLCommenter, and `scheduler_canary_task`. `QueueMaintenanceConfig` runs bounded phases (`expire`, `external`, `stale`, `schedules`, `terminal`, `events`) via `litestar queues run-maintenance --json`; thresholds default to `None`. See [Backends, Worker Configuration, Events, and Maintenance](references/backends-and-events.md).
-
-### External One-Task Execution & Background Responses
-
-- **`litestar queues run-task`**: Claims and executes one existing record for an external executor (such as Cloud Run Jobs), reading `QUEUES_TASK_ID`, `QUEUES_CONFIG_FACTORY`, and `LITESTAR_QUEUES_TASK_MODULES` (or `--task-id`, `--config-factory`, `--task-modules`). It is not a standalone worker loop.
-- **`QueuedBackgroundTask`**: Return `Response({"status": "accepted"}, background=QueuedBackgroundTask(process_import, "/tmp/data.csv"))` from a route handler to enqueue a task after the HTTP response is sent.
+- **SQLSpec (`SQLSpecBackendConfig`)**: Validates primary read-write pools via `validate_queue_sqlspec_config` on `sqlspec=`, `sqlspec_config=`, and `heartbeat_pool_config=` (rejects `is_replica=True` and `driver_features["tenant_strategy"]`). Supports `terminal_ttl` (CockroachDB / Cloud Spanner), `migration_mode="reconcile"`, and `worker_wakeups=None` for Cloud Tasks.
+- **Advanced Alchemy / Redis / Valkey**: See [Backends, Worker Configuration, Events, and Maintenance](references/backends-and-events.md) for `SQLAlchemyBackendConfig` mixins, `RedisBackendConfig`, and `ValkeyBackendConfig`.
+- **Live SSE/WS Events**: Register `ChannelsPlugin(backend=..., arbitrary_channels_allowed=True)` **before** `QueuePlugin` in `Litestar(plugins=[...])` when wiring `QueueEventsConfig(stream=EventStreamConfig(...))` so lifespan exits in valid LIFO order.
+- **Pagination (`TaskListPage`)**: `await queue_service.list_tasks(...) -> TaskListPage` exposes `items`, `limit`, `offset`, `total`, and `has_more` (`(offset + len(items)) < total`).
+- **Cloud Tasks & HTTP Maintenance (`0.15.1`)**: Set `CloudTasksExecutionConfig(mount_route=False)` on producer-only `web` services and `verify_oidc=True` (or `trust_platform_auth=True`) on private consumers. `QueueMaintenanceConfig` adds `mount_route=False`, `route_path="/_litestar-queues/maintenance"`, `guards=()`, `trust_platform_auth=False`, `verify_oidc=False`, `oidc_service_account_email=None`, and `oidc_audience=None` (`build_maintenance_route(queue_config)` builds the `POST` route).
+- **One-shot & background**: `litestar queues run-task` runs one persisted record (Cloud Run Jobs); `QueuedBackgroundTask(...)` enqueues after an HTTP `Response`.
 
 <workflow>
 
 ## Workflow
 
-1. **Identify the work shape.** Use Litestar Queues for durable task state, worker placement, schedules, progress/events, task uniqueness, or bounded maintenance.
-2. **Match the queue backend.** Use `"memory"` for same-process tests, `SQLSpecBackendConfig` for SQLSpec apps, `SQLAlchemyBackendConfig` for Advanced Alchemy apps, `RedisBackendConfig` for Redis, or `ValkeyBackendConfig` for Valkey.
-3. **Pick execution placement.** Use `"local"` workers by default, `"immediate"` for tests/scripts, broker consumers (Kafka, Pub/Sub, RabbitMQ, SQS) for distributed dispatch, `CloudTasksExecutionConfig` for serverless push delivery, and `CloudRunExecutionConfig` for isolated external jobs.
-4. **Configure the worker & storage.** Put worker settings under `WorkerConfig` and provision SQLSpec or Advanced Alchemy schema migrations explicitly.
-5. **Define, discover, and enqueue tasks.** Decorate callables with `@task`, import task modules via `task_modules` or `discover_tasks()` before string enqueueing or schedule init, and inject `NamedDependency[QueueService]` in route handlers.
-6. **Add optional capabilities & operational commands.** Configure worker wakeups, `QueueEventsConfig`, permanent uniqueness, `ObservabilityConfig`, and `QueueMaintenanceConfig` as needed; run `litestar queues run` / `run-consumer` continuously, `run-task` in one-shot executors, and `run-maintenance` on a six-hour or daily schedule.
+1. **Select backends**: Pick `"memory"` for tests or SQLSpec / Advanced Alchemy / Redis / Valkey for persistence, plus `"local"` / broker / Cloud Tasks / Cloud Run for execution.
+2. **Validate primary SQLSpec configs**: Ensure `sqlspec=`, `sqlspec_config=`, and `heartbeat_pool_config=` use non-replica, non-tenant primary pools (`validate_queue_sqlspec_config`).
+3. **Wire plugins & routes**: Register `ChannelsPlugin(..., arbitrary_channels_allowed=True)` before `QueuePlugin`; configure `WorkerConfig` (`placement`, `terminal_retention`, `cancel_on_claim_loss`) and guard Cloud Tasks / HTTP maintenance routes (`mount_route=False` or `verify_oidc=True` / `trust_platform_auth=True`).
+4. **Define & enqueue tasks**: Decorate with `@task`, load `task_modules` (or `discover_tasks()`), and inject `NamedDependency[QueueService]` in handlers.
+5. **Operate**: Run `litestar queues run` / `run-consumer` for workers, `run-task` for one-shot jobs, and `run-maintenance --json` (or OIDC-guarded `build_maintenance_route`) on a bounded schedule.
 
 </workflow>
 
@@ -220,22 +133,13 @@ Do not delete the reservation table during ordinary task or event retention. For
 
 ## Guardrails
 
-- **Use `SQLAlchemyBackendConfig` for Advanced Alchemy persistence.** Import it from `litestar_queues.backends.advanced_alchemy` (do not look for `AdvancedAlchemyAsyncBackendConfig` or `AdvancedAlchemySyncBackendConfig`).
-- **Use current config and status types.** Use `CloudRunExecutionConfig` (not `CloudRunExecutorConfig`), `TaskStatus` (not `JobStatus`), `RetryBackoff` (not `BackoffStrategy`), `ScheduleConfig` (not `Schedule`), and integer `priority` (not `TaskPriority`); do not look for removed `ConcurrencyLock` or `RateLimit` classes.
-- **Use `queue_table_name` on `SQLSpecBackendConfig`.** Do not pass the removed `table_name` parameter.
-- **Configure events with `QueueEventsConfig`.** Add `EventDeliveryConfig`, `EventStreamConfig`, and/or `EventHistoryConfig` for the required capabilities.
-- **Do not pass flat worker fields to `QueueConfig`.** Use `QueueConfig(worker=WorkerConfig(...))`.
-- **Do not use `memory` across processes or look for `MemoryBackendConfig`.** Pass `queue_backend="memory"` or `InMemoryQueueBackend`; it cannot coordinate standalone workers or a separate maintenance command.
-- **Do not confuse wakeups with task events.** Wakeups hint that work may exist; task events serve application and operator consumers.
-- **Do not rely on wakeups for correctness.** Notifications may be delayed or lost; poll and claim durable state.
-- **Do not let the backend open path own migrations.** Run SQLSpec migrations explicitly or manage Advanced Alchemy schema in the application.
-- **Do not omit maintenance or reservation storage.** Provision all four SQL concerns used by the deployment.
-- **Do not enable retention implicitly.** Leave each destructive threshold at `None` until an explicit policy exists.
-- **Do not run maintenance as a minute-level task.** Use one bounded external invocation every six hours or daily.
-- **Do not combine `key` and `unique_by`.** Select one identity source.
-- **Do not assume `run-task` starts a worker.** It consumes one already-persisted record and exits.
-- **Do not import optional configs from `litestar_queues.backends`.** Use the concrete `.sqlspec`, `.advanced_alchemy`, `.redis`, or `.valkey` module.
-- **Do not enqueue by string before task discovery.** Import task modules or call `discover_tasks()`.
+- **Import backend configs from submodules** — `.sqlspec`, `.advanced_alchemy` (`SQLAlchemyBackendConfig`), `.redis`, or `.valkey`.
+- **Use current symbol names** — `CloudRunExecutionConfig`, `TaskStatus`, `RetryBackoff`, `ScheduleConfig`, `QueueEventsConfig`, and `queue_table_name` (never removed legacy names or `MemoryBackendConfig`).
+- **Register `ChannelsPlugin` before `QueuePlugin`** with `arbitrary_channels_allowed=True` when live event streaming is enabled.
+- **Keep SQLSpec queue pools unscoped** — never pass `is_replica=True` or `tenant_strategy` configs to `sqlspec=`, `sqlspec_config=`, or `heartbeat_pool_config=`.
+- **Protect Cloud Tasks and HTTP maintenance routes** — set `mount_route=False` on producers, or `verify_oidc=True` (with `oidc_audience` for maintenance), `trust_platform_auth=True`, or `guards`.
+- **Separate wakeups from events and retention** — leave `stale_after`, `terminal_retention`, and `event_retention_rules` as `None`/empty until an explicit policy exists; never drop `queue_task_reservation`.
+- **Keep external dispatch outside open DB transactions** — use short DB lookup/commit scopes around Cloud Tasks / Cloud Run API calls.
 
 </guardrails>
 
@@ -243,23 +147,11 @@ Do not delete the reservation table during ordinary task or event retention. For
 
 ## Validation Checkpoint
 
-- [ ] The dependency floor is `litestar-queues>=0.15.0`
-- [ ] `QueuePlugin` receives one `QueueConfig`
-- [ ] Worker options live under `QueueConfig.worker`
-- [ ] `WorkerConfig.placement` matches the deployment topology
-- [ ] Standalone workers use a shared persistent queue backend
-- [ ] The backend matches the project's SQLSpec, Advanced Alchemy, Redis, or Valkey stack
-- [ ] SQLSpec uses `sqlspec_config` and the normal migration workflow
-- [ ] Advanced Alchemy uses `SQLAlchemyBackendConfig` and application-owned migrations
-- [ ] All enabled SQL concerns have queue, event-history, maintenance, and reservation tables
-- [ ] Worker wakeups are configured independently from application task events
-- [ ] `QueueEventsConfig` enables delivery, stream, or history
-- [ ] Task modules are loaded before string enqueueing and schedule initialization
-- [ ] Handlers inject `NamedDependency[QueueService]`
-- [ ] Uniqueness uses one identity source and the intended lifetime
-- [ ] `max_argument_identity_bytes` bounds untrusted argument-derived identity inputs
-- [ ] Maintenance thresholds and one external schedule are explicit
-- [ ] `run`, `run-consumer`, `run-task`, and `run-maintenance` are used for their distinct lifecycles
+- [ ] `litestar-queues>=0.15.1` installed; `QueuePlugin` receives one `QueueConfig` with `WorkerConfig` under `QueueConfig.worker`
+- [ ] Primary non-replica, non-tenant SQLSpec configs wired; `ChannelsPlugin(..., arbitrary_channels_allowed=True)` registered before `QueuePlugin` when streaming
+- [ ] `task_modules` or `discover_tasks()` loaded before string enqueueing or schedule sync; handlers inject `NamedDependency[QueueService]`
+- [ ] Cloud Tasks / HTTP maintenance routes use `mount_route=False` on producers or `verify_oidc=True` / `trust_platform_auth=True` / `guards` on consumers
+- [ ] Uniqueness uses one identity (`key` or `unique_by`), `max_argument_identity_bytes` bounds inputs, and maintenance runs on a bounded schedule
 
 </validation>
 
@@ -267,10 +159,10 @@ Do not delete the reservation table during ordinary task or event retention. For
 
 ## Example
 
-**Task:** Persist report jobs with SQLSpec, run a standalone worker, deduplicate equivalent calls, and perform bounded retention.
+**Task:** Persist report jobs with SQLSpec, deduplicate by arguments, expose paginated task listings, and enable OIDC-protected HTTP maintenance.
 
 ```python
-from litestar import Litestar, post
+from litestar import Litestar, get, post
 from litestar.di import NamedDependency
 from sqlspec.adapters.aiosqlite import AiosqliteConfig
 
@@ -285,73 +177,54 @@ from litestar_queues import (
 from litestar_queues.backends.sqlspec import SQLSpecBackendConfig
 
 
-@task(
-    "reports.render",
-    queue="reports",
-    retries=2,
-    timeout=300,
-    unique_by="arguments",
-)
+@task("reports.render", queue="reports", retries=2, timeout=300, unique_by="arguments")
 async def render_report(report_id: str) -> dict[str, str]:
+    """Render one report record."""
     return {"report_id": report_id, "status": "rendered"}
 
 
 @post("/reports/{report_id:str}/render")
-async def enqueue_report(
-    report_id: str,
-    queue_service: NamedDependency[QueueService],
-) -> dict[str, str]:
+async def enqueue_report(report_id: str, queue_service: NamedDependency[QueueService]) -> dict[str, str]:
+    """Enqueue a deduplicated report rendering task."""
     result = await queue_service.enqueue(render_report, report_id)
     return {"task_id": str(result.id), "status": result.status or "queued"}
 
 
-sqlspec_config = AiosqliteConfig(
-    connection_config={"database": "queue.db"},
-)
+@get("/reports/jobs")
+async def list_report_jobs(queue_service: NamedDependency[QueueService], offset: int = 0) -> dict[str, object]:
+    """Return paginated report tasks with has_more cursor hint."""
+    page = await queue_service.list_tasks(queue="reports", limit=25, offset=offset)
+    return {"total": page.total, "has_more": page.has_more, "count": len(page.items)}
+
+
+sqlspec_config = AiosqliteConfig(connection_config={"database": "queue.db"})
 queue_config = QueueConfig(
-    queue_backend=SQLSpecBackendConfig(sqlspec_config=sqlspec_config),
+    queue_backend=SQLSpecBackendConfig(sqlspec_config=sqlspec_config, terminal_ttl=30 * 24 * 60 * 60),
     execution_backend="local",
-    worker=WorkerConfig(
-        placement="external",
-        max_concurrency=4,
-        queues=("reports",),
-    ),
+    worker=WorkerConfig(placement="external", max_concurrency=4, queues=("reports",), cancel_on_claim_loss=True),
     maintenance=QueueMaintenanceConfig(
         time_budget=300,
         coordination_timeout=360,
         stale_after=900,
         terminal_retention=30 * 24 * 60 * 60,
+        mount_route=True,
+        verify_oidc=True,
+        oidc_audience="https://worker.example.run.app/_litestar-queues/maintenance",
     ),
     task_modules=("app.tasks",),
     max_argument_identity_bytes=64 * 1024,
 )
 
-app = Litestar(
-    route_handlers=[enqueue_report],
-    plugins=[QueuePlugin(queue_config)],
-)
-```
-
-```bash
-LITESTAR_APP=app:app litestar queues run
-LITESTAR_APP=app:app litestar queues run-maintenance --json
+app = Litestar(route_handlers=[enqueue_report, list_report_jobs], plugins=[QueuePlugin(queue_config)])
 ```
 
 </example>
 
 ## References Index
 
-- **[Backends, Worker Configuration, Events, and Maintenance](references/backends-and-events.md)** — `task_dependency_provider`, Dishka worker scope, `create_queue_config`, SQLSpec/Advanced Alchemy/Redis/Valkey backend setups, `QueueEventsConfig`, `ObservabilityConfig`, and `QueueMaintenanceConfig`.
-- **[Execution Backends](references/execution-backends.md)** — local, immediate, Cloud Run, Cloud Tasks, Kafka, Pub/Sub, RabbitMQ, SQS, delivery fencing, and lost-delivery repair.
-- **[Namespacing and Expiry](references/namespacing.md)** — `namespace=`, not-started deadlines and the `expired` state, event-stream configuration.
-
-## Cross-References
-
-- **[litestar](../litestar/SKILL.md)** — Litestar app setup, plugin lists, DI, and lifespan.
-- **[litestar-autowire](../litestar-autowire/SKILL.md)** — Optional task discovery through Autowire integration.
-- **[litestar-testing](../litestar-testing/SKILL.md)** — Application and handler tests.
-- **[sqlspec](../sqlspec/SKILL.md)** — SQLSpec adapter and migration configuration.
-- **[advanced-alchemy](../advanced-alchemy/SKILL.md)** — SQLAlchemy models, services, and Alembic ownership.
+- **[Backends, Worker Configuration, Events, and Maintenance](references/backends-and-events.md)** — `task_dependency_provider`, Dishka scopes, role-aware factories, SQLSpec/Advanced Alchemy/Redis/Valkey setup, `ChannelsPlugin` ordering, `QueuePlugin.open_worker_service`, `QueueEventsConfig`, and `QueueMaintenanceConfig` HTTP routes.
+- **[Execution Backends](references/execution-backends.md)** — local, immediate, Cloud Run, serverless hybrid Cloud Tasks (`204`/`503`, `mount_route=False`, `verify_oidc=True`, short DB scopes, deferred Cloud Run Jobs), Kafka, Pub/Sub, RabbitMQ, SQS, and delivery fencing.
+- **[Namespacing and Expiry](references/namespacing.md)** — `namespace=`, `expires_in`/`expires_at`, and `EventStreamConfig`.
 
 ## Official References
 

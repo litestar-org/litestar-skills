@@ -229,7 +229,7 @@ class AssetBuildHook(BuildHookInterface):
         """Ensure bundle_dir exists; warn on editable installs or fail wheel builds when assets are missing."""
         bundle_dir = Path(self.root) / "app" / "domain" / "web" / "public"
         has_assets = bundle_dir.is_dir() and any(
-            path.name not in {".gitkeep", "hot", "hot.ssr"} for path in bundle_dir.iterdir()
+            path.name not in {".gitkeep", "hot", "hot.hmr"} for path in bundle_dir.iterdir()
         )
         if version == "editable":
             bundle_dir.mkdir(parents=True, exist_ok=True)
@@ -403,7 +403,7 @@ Or factor this into a composite action (see `github-ci.md`).
 # https://github.com/litestar-org/litestar-fullstack-inertia - .gitignore
 app/domain/web/public/*
 app/domain/web/public/hot
-app/domain/web/public/hot.ssr
+app/domain/web/public/hot.hmr
 !app/domain/web/public/.gitkeep
 .litestar.json
 .vite

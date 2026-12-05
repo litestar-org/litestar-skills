@@ -29,6 +29,8 @@ owner winning:
 - For routers built by third-party plugins whose `opt` you do not control, use
   `SecurityConfig(exclude=[...])` path patterns.
 
+- **Register `SecurityPlugin` last**: Always place `SecurityPlugin` at the end of `Litestar(plugins=[...])` so its route compiler sees every route added by `QueuePlugin`, `AsyncAPIPlugin`, `VitePlugin`, `LitestarMCP`, and `AutowirePlugin`.
+
 ## Excluding Paths
 
 `exclude` accepts one regular expression or a sequence of them:
@@ -159,17 +161,17 @@ directly on `MCPConfig` (or `opt = {"auth": required(mechanism("api-key"))}` on
 a dedicated MCP controller; for `PromptController` / `SkillController` that
 inherit from `litestar.Controller`, set `opt = {"auth": public()}` without
 `ClassVar`), or stamp `AUTH_POLICY_OPT_KEY` on `/mcp` handlers via an
-`InitPluginProtocol` before `SecurityPlugin` compiles routes:
+`InitPlugin` before `SecurityPlugin` compiles routes:
 
 ```python
 from litestar.config.app import AppConfig
-from litestar.plugins import InitPluginProtocol
+from litestar.plugins import InitPlugin
 from litestar.router import Router
 from litestar.routes import HTTPRoute
 from litestar_security.authentication import AUTH_POLICY_OPT_KEY, required
 
 
-class MCPRoutePolicy(InitPluginProtocol):
+class MCPRoutePolicy(InitPlugin):
     __slots__ = ("base_path", "iap_enabled")
 
     def __init__(self, *, base_path: str = "/mcp", iap_enabled: bool = False) -> None:

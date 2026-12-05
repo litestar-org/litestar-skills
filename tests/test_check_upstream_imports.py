@@ -21,17 +21,17 @@ def _load_module() -> Any:
     return mod
 
 
-def test_iter_skill_sources_includes_command_toml(tmp_path: Path) -> None:
+def test_iter_skill_sources_scans_skills_markdown_only(tmp_path: Path) -> None:
+    """Verify iter_skill_sources scans Markdown under skills/ and ignores retired commands/."""
     mod = _load_module()
     mod.SKILLS_DIR = tmp_path / "skills"
-    mod.COMMANDS_DIR = tmp_path / "commands"
     (mod.SKILLS_DIR / "demo").mkdir(parents=True)
-    (mod.COMMANDS_DIR / "litestar").mkdir(parents=True)
+    retired_commands = tmp_path / "commands" / "litestar"
+    retired_commands.mkdir(parents=True)
     skill = mod.SKILLS_DIR / "demo" / "SKILL.md"
-    command = mod.COMMANDS_DIR / "litestar" / "demo.toml"
+    (retired_commands / "demo.toml").write_text('prompt = "```python\\nfrom demo import Thing\\n```"\n')
     skill.write_text("```python\nimport demo\n```\n")
-    command.write_text('prompt = """\n```python\nfrom demo import Thing\n```\n"""\n')
-    assert list(mod.iter_skill_sources()) == [command, skill]
+    assert list(mod.iter_skill_sources()) == [skill]
 
 
 def test_manifest_import_roots_are_targets(tmp_path: Path) -> None:
@@ -70,9 +70,7 @@ def test_prerelease_pragma_exempts_block_from_import_check(tmp_path: Path) -> No
     """Verify # pragma: prerelease-example skips import checks like legacy-example."""
     mod = _load_module()
     mod.SKILLS_DIR = tmp_path / "skills"
-    mod.COMMANDS_DIR = tmp_path / "commands"
     (mod.SKILLS_DIR / "demo").mkdir(parents=True)
-    (mod.COMMANDS_DIR).mkdir(parents=True)
     skill = mod.SKILLS_DIR / "demo" / "SKILL.md"
     skill.write_text(
         "```python  # pragma: prerelease-example\nfrom litestar import NonExistentPreviewSymbol\n```\n",

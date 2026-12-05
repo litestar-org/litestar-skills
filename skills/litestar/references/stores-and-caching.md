@@ -74,6 +74,56 @@ app = Litestar(
 
 When passing a pre-existing `Redis` or `Valkey` client via `RedisStore(redis=client)` directly, `handle_client_shutdown` defaults to `False` so your lifespan hook retains ownership of closing the client.
 
+### `ServerSideSessionConfig` with a Database `Store`
+
+For Postgres-only deployments without Redis or Valkey, implement `litestar.stores.base.Store` (`get`, `set`, `delete`, `delete_all`, `exists`, `expires_in`) over your database driver or ORM and register it under `"sessions"` for `ServerSideSessionConfig`:
+
+```python
+from datetime import timedelta
+
+from litestar import Litestar
+from litestar.middleware.session.server_side import ServerSideSessionConfig
+from litestar.stores.base import Store
+
+
+class DatabaseSessionStore(Store):
+    """Minimal Store adapter backed by an application database session table."""
+
+    async def set(self, key: str, value: str | bytes, expires_in: int | timedelta | None = None) -> None:
+        raw = value.encode("utf-8") if isinstance(value, str) else value
+        await upsert_session_row(key=key, payload=raw, expires_in=expires_in)
+
+    async def get(self, key: str, renew_for: int | timedelta | None = None) -> bytes | None:
+        return await fetch_session_row(key=key, renew_for=renew_for)
+
+    async def delete(self, key: str) -> None:
+        await delete_session_row(key=key)
+
+    async def delete_all(self) -> None:
+        await delete_all_session_rows()
+
+    async def exists(self, key: str) -> bool:
+        return await session_row_exists(key=key)
+
+    async def expires_in(self, key: str) -> int | None:
+        return await session_row_ttl_seconds(key=key)
+
+
+session_config = ServerSideSessionConfig(
+    store="sessions",
+    key="__Host-session",
+    secure=True,
+    httponly=True,
+    samesite="lax",
+    renew_on_access=True,
+)
+
+app = Litestar(
+    middleware=[session_config.middleware],
+    stores={"sessions": DatabaseSessionStore()},
+)
+```
+
 ## HTTP Response Caching (`ResponseCacheConfig`)
 
 `ResponseCacheConfig` (`from litestar.config.response_cache import CACHE_FOREVER, ResponseCacheConfig, default_cache_key_builder`) caches route responses in the store named by `store` (default `"response_cache"`):

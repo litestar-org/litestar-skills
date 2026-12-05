@@ -1,6 +1,7 @@
 import dataclasses
 import inspect
 from importlib.metadata import version
+from typing import Any, cast
 
 import litestar_saq
 import pytest
@@ -34,6 +35,11 @@ from litestar_saq.exceptions import ImproperConfigurationError
 from saq.job import ACTIVE_STATUSES, TERMINAL_STATUSES, UNSUCCESSFUL_TERMINAL_STATUSES, Status
 from saq.queue.postgres import PostgresQueue
 from saq.types import Context, PartialTimersDict, TimersDict
+from saq.worker import Worker as SaqWorker
+
+
+async def _top_level_saq_task(ctx: Context) -> None:
+    _ = ctx
 
 
 def test_litestar_saq_080_contract() -> None:
@@ -188,12 +194,52 @@ def test_litestar_saq_080_contract() -> None:
     assert saq_config.queues_dependency_key == "task_queues"
     assert saq_config.worker_processes == 1
     assert saq_config.web_enabled is False
+    assert cast("Any", saq_config).web_guards is None
     assert saq_config.web_path == "/saq"
     assert saq_config.web_include_in_schema is False
     assert saq_config.use_server_lifespan is False
     assert saq_config.enable_otel is None
     assert saq_config.otel_tracer_name == "litestar_saq"
     assert saq_config.should_enable_otel() is False
+
+    def _noop_guard(_connection: object, _handler: object) -> None:
+        return None
+
+    tuple_queue_config = QueueConfig(
+        dsn="postgresql://localhost/db",
+        tasks=[("custom_name", _top_level_saq_task)],
+        timers=PartialTimersDict(schedule=1, worker_info=10, sweep=30, abort=1),
+        burst=True,
+        dequeue_timeout=1.0,
+        max_burst_jobs=5,
+    )
+    assert tuple_queue_config.tasks == [_top_level_saq_task]
+    assert tuple_queue_config.timers == {"schedule": 1, "worker_info": 10, "sweep": 30, "abort": 1}
+    assert tuple_queue_config.burst is True
+    assert tuple_queue_config.max_burst_jobs == 5
+
+    guarded_saq = SAQConfig(queue_configs=[tuple_queue_config], web_enabled=True, web_guards=[_noop_guard])
+    guards_list: list[object] | None = cast("Any", guarded_saq).web_guards
+    assert guards_list is not None
+    assert len(guards_list) == 1
+    guarded_worker = SAQPlugin(config=guarded_saq).get_workers()["default"]
+    assert "_top_level_saq_task" in guarded_worker.functions
+    assert guarded_worker.timers["sweep"] == 30
+    assert guarded_worker.burst is True
+    assert guarded_worker.max_burst_jobs == 5
+
+    direct_saq_worker = SaqWorker(
+        queue=guarded_saq.get_queues().get("default"),
+        functions=[("custom_name", _top_level_saq_task)],
+    )
+    assert "custom_name" in direct_saq_worker.functions
+
+    with pytest.raises(ValueError, match="dequeue_timeout must be a positive value"):
+        SAQPlugin(
+            config=SAQConfig(
+                queue_configs=[QueueConfig(dsn="postgresql://localhost/db", burst=True, dequeue_timeout=0)]
+            )
+        ).get_workers()
 
     queue_config.broker_instance = object()
     spawn_copy = saq_cli.prepare_config_for_spawn(saq_config)

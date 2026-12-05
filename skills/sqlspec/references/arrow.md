@@ -33,6 +33,13 @@ Supported `return_format` values:
 
 Use `batch_size=` for batch and reader shapes. Use `arrow_schema=` to cast or stabilize schema. Empty row-based `table`, `batch`, and `reader` results preserve cursor column names and explicit `arrow_schema` field types instead of returning zero-column tables. Set `native_only=True` when conversion fallback would hide a performance or memory bug.
 
+### Single-Pass `return_format="reader"` Semantics
+
+When `return_format="reader"`, `arrow_result.get_data()` returns a `pyarrow.RecordBatchReader` backed by a single-pass stream:
+
+- Draining the reader directly (`reader = arrow_result.get_data(); reader.read_all()`) consumes the stream; subsequent calls to `len(arrow_result)`, `list(arrow_result)`, `to_pandas()`, or `to_polars()` will see 0 rows.
+- Calling `len(arrow_result)`, `list(arrow_result)`, `to_pandas()`, or `to_polars()` first drains the reader into an internal `_cached_table` so repeated reads on `arrow_result` reuse the cached `pyarrow.Table`.
+
 ### Native Export Paths
 
 | Adapter | Export behavior |

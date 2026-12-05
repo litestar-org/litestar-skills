@@ -35,6 +35,8 @@ RETIRED_TOKENS = (
     "DuckdbStore",
     "DuckdbADKStore",
     "DuckdbADKMemoryStore",
+    "run_postgres_service",
+    "hot.ssr",
 )
 RETIRED_GRANIAN_FLAGS = (
     "--threads",

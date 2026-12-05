@@ -5,17 +5,13 @@ description: "Use when working with msgspec, Struct, Meta, msgspec.json, msgspec
 
 # msgspec Skill
 
-msgspec is a high-performance Python library for serialization, deserialization, and typed
-validation. This guidance targets the `0.22.0` release.
+msgspec (`0.23.0`) is a high-performance Python library for serialization, deserialization, and typed validation.
 
 ## Code Style Rules
 
-- Use PEP 604 for unions: `T | None` (not `Optional[T]`)
-- **`from __future__ import annotations` rule** — Library/shared modules that define runtime-introspected `msgspec.Struct` subclasses should avoid postponed annotations unless the consuming tool resolves them. Consumer modules that only use Structs MAY use future annotations.
-- Annotate every serialized field; only annotated attributes become Struct fields
-- Use `kw_only=True` for Structs with more than 2 fields
-- Put wire-name configuration on `msgspec.field(name=...)` or the Struct's `rename=`
-  option; `msgspec.Meta` defines constraints and JSON Schema metadata, not field aliases
+- Use PEP 604 unions (`T | None`), annotate every serialized field, and use `kw_only=True` for Structs with >2 fields.
+- **No `from __future__ import annotations` in modules defining runtime-introspected Structs** unless all consumers resolve postponed annotations; consumer modules MAY use it.
+- Configure wire names via `msgspec.field(name=...)` or Struct `rename=`; `msgspec.Meta` holds constraints and JSON Schema metadata, not field aliases.
 
 ## Quick Reference
 
@@ -25,47 +21,41 @@ validation. This guidance targets the `0.22.0` release.
 import msgspec
 
 
-# Basic struct
 class User(msgspec.Struct):
     id: int
     name: str
     email: str | None = None
 
 
-# Performance options
 class Event(msgspec.Struct, frozen=True, gc=False, cache_hash=True):
-    """frozen=True: immutable + hashable. gc=False: skip GC tracking."""
+    """Strictly acyclic scalar fields make gc=False safe."""
 
+    event_id: str
     event_type: str
-    payload: dict[str, object]
+    sequence: int
 
 
-# Keyword-only + omit defaults on wire (recommended for >2 fields / compact payloads)
 class Config(msgspec.Struct, kw_only=True, omit_defaults=True, repr_omit_defaults=True):
     host: str
     port: int = 5432
     ssl: bool = False
 
 
-# Array-like encoding (tuple encoding, more compact)
 class Point(msgspec.Struct, array_like=True):
     x: float
     y: float
 
 
-# Rename fields for serialization ("lower", "upper", "camel", "pascal", "kebab", callable, or mapping)
 class ApiResponse(msgspec.Struct, rename="camel"):
-    user_id: int  # serialized as "userId"
-    created_at: str  # serialized as "createdAt"
+    user_id: int
+    created_at: str
 
 
-# Per-field wire alias and default_factory via msgspec.field()
 class Resource(msgspec.Struct):
     resource_id: int = msgspec.field(name="id")
     tags: list[str] = msgspec.field(default_factory=list)
 
 
-# Reject unknown fields at API boundaries
 class StrictInput(msgspec.Struct, forbid_unknown_fields=True):
     name: str
     value: int
@@ -73,24 +63,16 @@ class StrictInput(msgspec.Struct, forbid_unknown_fields=True):
 
 | `Struct` / `defstruct` Option | Default | Purpose |
 | --- | --- | --- |
-| `kw_only` | `False` | Make all fields keyword-only in `__init__` |
-| `frozen` | `False` | Immutable instances; adds `__hash__` |
-| `cache_hash` | `False` | Precompute and cache hash on `frozen=True` Structs |
-| `gc` | `True` | Set `False` to omit Cyclic GC header on short-lived, non-circular Structs |
-| `omit_defaults` | `False` | Omit fields equal to their default (or empty built-in `list`/`dict`/`set`/`bytearray` `default_factory`; custom `default_factory` callables are never omitted) when encoding or calling `to_builtins()` |
-| `repr_omit_defaults` | `False` | Omit fields equal to their default in `repr()` |
-| `forbid_unknown_fields` | `False` | Raise `ValidationError` on unknown keys during decoding / `convert()` |
-| `rename` | `None` | `"lower"`, `"upper"`, `"camel"`, `"pascal"`, `"kebab"`, `Callable[[str], str \| None]`, or `Mapping[str, str]` (leading `_` is preserved for `"camel"`/`"pascal"`) |
-| `array_like` | `False` | Encode/decode Struct as a positional array (`[x, y]`) instead of an object |
-| `tag` / `tag_field` | `None` | Discriminated union tag (`True`, `False`, `str`, `int`, or `Callable[[str], str \| int]`) and discriminator key (defaults to `"type"` when `tag` is set) |
-| `eq` / `order` | `True` / `False` | Generate `==`/`!=` and `<`/`<=`/`>`/`>=` comparison methods |
-| `weakref` / `dict` | `False` / `False` | Add `__weakref__` slot or `__dict__` attribute storage (neither `dict=True` nor `weakref=True`/inherited `__weakref__` can be combined with `gc=False` in 0.22.0+) |
+| `kw_only` / `frozen` / `cache_hash` | `False` | Keyword-only `__init__`, immutability + `__hash__`, cached hash |
+| `gc` / `array_like` | `True` / `False` | Skip GC header (`gc=False`) or encode as tuple (`[x, y]`) on acyclic scalar Structs |
+| `omit_defaults` / `repr_omit_defaults` | `False` | Omit fields matching default (or empty built-in `default_factory`) on wire / `repr()` |
+| `forbid_unknown_fields` | `False` | Raise `ValidationError` on unknown keys in `decode()` / `convert()` |
+| `rename` | `None` | `"lower"`, `"upper"`, `"camel"`, `"pascal"`, `"kebab"`, callable, or mapping |
+| `tag` / `tag_field` | `None` | Discriminated union tag and discriminator key (defaults to `"type"`) |
+| `eq` / `order` | `True` / `False` | Generate equality and ordering comparison methods |
+| `weakref` / `dict` | `False` | Add `__weakref__` or `__dict__` (incompatible with `gc=False`) |
 
-### Partial Updates with `UNSET` and `UnsetType`
-
-Use `msgspec.UNSET` (`msgspec.UnsetType`) to distinguish omitted fields from explicit `null` (`None`).
-`bool(msgspec.UNSET)` is `False`. Fields set to `UNSET` are automatically omitted when encoding or
-calling `msgspec.to_builtins()`.
+### Partial Updates (`UNSET`), Constraints (`Meta`), and Codecs
 
 ```python
 import msgspec
@@ -102,188 +84,23 @@ class UserPatch(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
 
 
 patch = msgspec.json.decode(b'{"email": null}', type=UserPatch)
-assert patch.name is msgspec.UNSET  # omitted by client
-assert patch.email is None  # explicitly cleared by client
+assert patch.name is msgspec.UNSET
+assert patch.email is None
 assert msgspec.json.encode(patch) == b'{"email":null}'
 ```
 
-### Validation Constraints
+- **Constraints (`Meta`)**: apply `Annotated[Type, Meta(...)]` (`gt`/`ge`, `lt`/`le`, `multiple_of`, `min_length`/`max_length`, `pattern`, `tz`); direct `Struct(...)` instantiation skips `Meta`, while `decode()` and `convert()` validate all rules. See [Meta Constraints Reference](references/constraints.md).
+- **Codecs, `Raw`, `convert()`, `structs`, `inspect`, `defstruct`**: instantiate module-level `Encoder` / `Decoder` singletons. `0.23.0` accepts non-dict `Mapping`s (e.g. `MappingProxyType`) in `msgspec.convert(mapping, MyTypedDict)` and emits JSON Schema `"default"` for `dataclass`/`attrs` `default_factory` built-ins. See [Codecs, Converters & Inspection](references/codecs-and-converters.md).
+- **Exception hierarchy**: `ValidationError -> DecodeError -> MsgspecError`; catch `ValidationError` before `DecodeError`.
 
-Apply constraints via `Annotated[Type, Meta(...)]` (`gt`, `ge`, `lt`, `le`, `multiple_of`, `min_length`, `max_length`, `pattern`, `tz`); direct Struct instantiation ignores `Meta`, while `decode()` and `convert()` validate all constraints. Mix neither `gt`+`ge` nor `lt`+`le`, and see [Meta Constraints Reference](references/constraints.md) for numeric, string, bytes, and OpenAPI schema parameters.
+### Centralized JSON Serialization (Match Your Stack)
 
-### Serialization (`json`, `msgpack`, `yaml`, `toml`) and `Raw`
-
-```python
-import msgspec
-
-# JSON -- singleton encoder/decoder (cache these!)
-# Encoder kwargs: enc_hook=None, decimal_format="string"|"number"|Callable[[Decimal], Any], uuid_format="canonical"|"hex", order=None|"deterministic"|"sorted"
-# Decoder kwargs: type=Any, *, strict=True, dec_hook=None, float_hook=None
-encoder = msgspec.json.Encoder()
-decoder = msgspec.json.Decoder(User)
-
-data = encoder.encode(user)  # bytes
-user = decoder.decode(b'{"id":1,"name":"Alice"}')
-
-# Newline-delimited JSON (NDJSON) and zero-allocation buffer writes
-ndjson = encoder.encode_lines([user])
-users = decoder.decode_lines(ndjson)
-buf = bytearray()
-encoder.encode_into(user, buf, 0)
-pretty = msgspec.json.format(data, indent=2)
-
-# Functional API (convenience, slightly slower)
-data = msgspec.json.encode(user, order="deterministic")
-user = msgspec.json.decode(data, type=User)
-
-# MessagePack (binary, more compact; uuid_format also accepts "bytes"; Decoder accepts ext_hook and msgspec.msgpack.Ext)
-mp_data = msgspec.msgpack.encode(user)
-user = msgspec.msgpack.decode(mp_data, type=User)
-
-# YAML (requires msgspec[yaml] / PyYAML) and TOML (requires msgspec[toml] / tomli_w + tomllib/tomli)
-yaml_bytes = msgspec.yaml.encode(user)
-user_from_yaml = msgspec.yaml.decode(yaml_bytes, type=User)
-toml_bytes = msgspec.toml.encode(user)
-user_from_toml = msgspec.toml.decode(toml_bytes, type=User)
-
-
-# Deferred decoding / zero-copy payload slicing with msgspec.Raw
-class Envelope(msgspec.Struct):
-    kind: str
-    payload: msgspec.Raw
-
-
-env = msgspec.json.decode(b'{"kind":"user","payload":{"id":1,"name":"Alice"}}', type=Envelope)
-detached_raw = env.payload.copy()  # detach from input buffer if retaining long-term
-inner_user = msgspec.json.decode(detached_raw, type=User)
-
-
-# Hooks are only for unsupported custom types. datetime, date, time, timedelta,
-# UUID, Decimal, and Enum are already supported natively.
-def enc_hook(obj: object) -> object:
-    if isinstance(obj, complex):
-        return (obj.real, obj.imag)
-    raise NotImplementedError(f"Unsupported type: {type(obj)}")
-
-
-def dec_hook(target_type: type, obj: object) -> object:
-    if target_type is complex:
-        real, imag = obj
-        return complex(real, imag)
-    raise NotImplementedError(f"Unsupported type: {target_type}")
-
-
-custom_encoder = msgspec.json.Encoder(enc_hook=enc_hook)
-custom_decoder = msgspec.json.Decoder(MyStruct, dec_hook=dec_hook)
-```
-
-`dec_hook` runs only for unsupported custom annotations. `TypeError` and `ValueError` raised by
-the hook become path-aware `ValidationError`s. `ValidationError` and `DecodeError` raised by the
-hook propagate directly without being wrapped in another `ValidationError` (0.21.1+).
-
-**Exception hierarchy:** `MsgspecError(Exception)` is the base class for `EncodeError` and
-`DecodeError`. `ValidationError` is a subclass of `DecodeError` (`ValidationError -> DecodeError -> MsgspecError`).
-Always catch `ValidationError` before `DecodeError` when distinguishing schema validation errors
-from malformed wire syntax.
-
-### Canonical Litestar Serializers (Match Your Stack)
+Centralize serialization in `utils/serialization.py` rather than scattering raw `msgspec.json.encode` / `json.dumps` calls:
 
 - **`sqlspec` in-stack**: re-export `from sqlspec.utils.serializers import from_json, to_json` (handles UUID, datetime, Enum, Decimal, Pydantic, dataclasses, attrs, and Structs).
-- **No `sqlspec`**: use a singleton `msgspec.json.Encoder()` (natively handles UUID, datetime, date, time, timedelta, Decimal, Enum, dataclasses, attrs, and Structs). See [Litestar Patterns](references/litestar-patterns.md) for `CamelizedBaseStruct`, `PatchBaseStruct`, and serializer helpers.
-
-### Type Coercion with `convert()` and `to_builtins()`
-
-```python
-import msgspec
-
-raw = {"id": "42", "name": "Alice"}  # id is a string
-
-# Strict mode (default): raises on type mismatch
-user = msgspec.convert(raw, User)  # ValidationError: id must be int
-
-# Lax mode: coerces compatible types (e.g. str -> int, 0/1 -> bool, epoch int/float -> datetime)
-user = msgspec.convert(raw, User, strict=False)  # id coerced to 42
-
-# str_keys: dict keys are strings (useful for JSON/TOML-loaded dicts)
-data = {"1": "Alice", "2": "Bob"}
-result = msgspec.convert(data, dict[int, str], str_keys=True)
-
-# Convert with dec_hook or custom builtin_types passthrough
-measurement = msgspec.convert(raw_measurement, Measurement, dec_hook=dec_hook, builtin_types=(bytes,))
-
-# Convert a dataclass, attrs instance, or ORM model to a Struct by reading attributes
-from dataclasses import dataclass
-
-
-@dataclass
-class LegacyUser:
-    id: int
-    name: str
-
-
-legacy = LegacyUser(id=1, name="Alice")
-user = msgspec.convert(legacy, User, from_attributes=True)
-
-# Convert a Struct or supported type graph back to Python builtin types
-builtins_dict = msgspec.to_builtins(user, str_keys=True, order="deterministic")
-```
-
-`from_attributes=False` is the default. Plain mappings convert to object-like output types
-without this option; dataclass, attrs, ORM, and other objects require `from_attributes=True`.
-`msgspec.Raw` instances pass through `convert()` when the target field/type is `msgspec.Raw`;
-to parse a `Raw` buffer into a `Struct`, use `msgspec.json.decode(raw, type=Struct)` (or `msgpack.decode`).
-
-### Struct Helpers (`msgspec.structs`) and Inspection (`msgspec.inspect`)
-
-```python
-import copy
-import msgspec
-
-# Shallow conversions (keyed by Python attribute names; preserves nested Structs and UNSET values)
-field_map = msgspec.structs.asdict(user)
-field_tuple = msgspec.structs.astuple(user)
-
-# Copy-and-replace (both call __post_init__ as of msgspec 0.21.0)
-updated = msgspec.structs.replace(user, name="Bob")
-updated_std = copy.replace(user, name="Bob")  # Python 3.13+
-
-# Mutate a frozen=True Struct (e.g. inside __post_init__ to normalize a field)
-msgspec.structs.force_setattr(event, "event_type", event.event_type.lower())
-
-# Runtime field introspection (FieldInfo: name, encode_name, type, default, default_factory, required)
-for f in msgspec.structs.fields(User):
-    assert f.required is (f.default is msgspec.NODEFAULT and f.default_factory is msgspec.NODEFAULT)
-
-# TypeIs narrowing for Struct instances and classes (added in msgspec 0.20.0; checks StructMeta)
-assert msgspec.inspect.is_struct(user)
-assert msgspec.inspect.is_struct_type(User)
-struct_info = msgspec.inspect.type_info(User)
-```
-
-### Dynamic Struct Creation
-
-```python
-import msgspec
-
-# Runtime struct from field definitions (accepts all Struct keyword options plus bases, module, namespace)
-fields = [
-    ("id", int),
-    ("name", str),
-    ("score", Annotated[float, Meta(ge=0.0)]),
-]
-DynamicModel = msgspec.defstruct("DynamicModel", fields, kw_only=True)
-
-# With defaults
-fields_with_defaults = [
-    ("id", int),
-    ("active", bool, True),  # (name, type, default)
-]
-FlexModel = msgspec.defstruct("FlexModel", fields_with_defaults)
-```
+- **No `sqlspec`**: wrap singleton `msgspec.json.Encoder()` / `Decoder()` in `utils/serialization.py`. See [Litestar Patterns](references/litestar-patterns.md) for `CamelizedBaseStruct`, `PatchBaseStruct`, and `MsgspecDTO`.
 
 ### Tagged Unions (Discriminated Unions)
-
-Declare `tag=True`, `tag="value"`, or integer tags alongside `tag_field="..."` (default `"type"`) so `msgspec` resolves union variants before validating fields:
 
 ```python
 class CreateEvent(msgspec.Struct, tag="create", tag_field="event_type"):
@@ -298,41 +115,23 @@ class DeleteEvent(msgspec.Struct, tag="delete", tag_field="event_type"):
 Event = CreateEvent | DeleteEvent
 ```
 
-All Struct variants in a union must share the same `tag_field`, unique tag values, and one tag type (`str` or `int`); see [Tagged Union Patterns](references/tagged-unions.md) for callable tags, inheritance opt-out (`tag=False`), and nested unions.
-
-### Validation Rules
-
-- Struct instantiation (`User(...)`) does not enforce field types at runtime. Use `decode()` or `convert()` when validating external inputs.
-- `msgspec.inspect.is_struct()` and `is_struct_type()` provide runtime type inspection.
-- When `frozen=True`, use `msgspec.structs.replace()` or `copy.replace()` to create updated copies.
-- `gc=False` cannot be combined with `weakref=True` or `dict=True`.
+All Struct variants in a union must share `tag_field`, unique tag values, and one tag type (`str` or `int`); use `msgspec.field(default_factory=...)` for mutable fields. See [Tagged Union Patterns](references/tagged-unions.md).
 
 <workflow>
 
 ## Workflow
 
-### Step 1: Define Structs
+### Step 1: Define Structs and Constraints
 
-Create msgspec Structs for all data shapes. Use `kw_only=True` for Structs with more than 2 fields. Use `frozen=True` for immutable value objects. Use `forbid_unknown_fields=True` for API-boundary input validation.
+Model wire shapes as `msgspec.Struct` (`kw_only=True` for >2 fields, `frozen=True` for value objects, `forbid_unknown_fields=True` at API boundaries). Apply field rules via reusable `Annotated[T, Meta(...)]` aliases.
 
-### Step 2: Add Constraints
+### Step 2: Wire Codecs or Tagged Unions
 
-Annotate fields with `Annotated[Type, Meta(...)]` for numeric ranges, string lengths, and regex patterns. Define reusable constraint aliases at module level to avoid repetition.
+Use centralized `utils/serialization.py` helpers (`sqlspec.utils.serializers` or module-level `Encoder`/`Decoder` singletons). Add `enc_hook`/`dec_hook` only for custom types not built into msgspec. Use tagged unions (`tag=...`, `tag_field=...`) for polymorphic payloads.
 
-### Step 3: Choose Serialization Strategy
+### Step 3: Convert and Validate
 
-Use `msgspec.json` for JSON APIs and `msgspec.msgpack` for binary protocols or internal
-messaging. Instantiate reusable `Encoder`/`Decoder` objects once at module level. Add
-`enc_hook`/`dec_hook` only for unsupported custom types; msgspec natively supports datetime,
-UUID, Decimal, and Enum.
-
-### Step 4: Handle Polymorphism
-
-Use tagged unions (`tag=True` or `tag="value"`) for discriminated unions. Define a union type alias (`Event = CreateEvent | DeleteEvent`) and decode against it. Use `tag_field` to customize the discriminator field name.
-
-### Step 5: Validate
-
-Test round-trip encode/decode. Confirm `ValidationError` is raised for constraint violations. Verify tag dispatch selects the correct Struct type for all union variants.
+Use `decode()` or `convert()` at trust boundaries (`from_attributes=True` for attribute objects). Verify round-trip behavior, `ValidationError` paths, and tag dispatch.
 
 </workflow>
 
@@ -340,21 +139,14 @@ Test round-trip encode/decode. Confirm `ValidationError` is raised for constrain
 
 ## Guardrails
 
-- **Annotate every serialized field** -- only annotated attributes become Struct fields.
-- **Reuse Encoder/Decoder instances** -- configured codec objects are designed for repeated calls.
-- **Use `kw_only=True` for Structs with >2 fields** -- prevents positional argument confusion and makes instantiation self-documenting.
-- **Use `forbid_unknown_fields=True` at API boundaries** -- rejects payloads with unexpected keys, preventing silent data loss.
-- **Use `Meta` for supported field constraints** -- typed decode and `convert()` check these
-  constraints and report the failing path; direct Struct construction does not.
-- **Never pass `rename` to `Meta`** -- alias one field with `msgspec.field(name=...)` or configure
-  the Struct with `rename=`.
-- **Avoid non-integral float `multiple_of` constraints** -- binary floating-point precision may
-  reject mathematically valid values; use an integer unit when possible.
-- **Use `gc=False` for short-lived, non-circular objects** -- eliminates GC overhead for hot-path objects like request/response shapes.
-- **Tagged unions for polymorphism** -- faster than manual dispatch and eliminates `isinstance` chains.
-- **`from __future__ import annotations` rule** — Library/shared modules that define runtime-introspected types (advanced-alchemy models, sqlspec configs, msgspec Structs, dishka providers) avoid postponed annotations unless their consumers resolve them. Consumer applications MAY use it. The restriction applies only to modules that define introspected types, not handler/service/test modules that use them.
-- **Use `strict=False` only at trust boundaries** -- lax coercion is useful for converting legacy dicts but can mask type errors in internal code.
-- **Prefer `sqlspec.utils.serializers.to_json` when sqlspec is in-stack** — its built-in enc_hook covers UUID, datetime, Enum, Decimal, Pydantic, msgspec.Struct, dataclasses, and attrs in one import. Hand-rolling is only needed when sqlspec is not a dependency.
+- **Never put mutable containers (`dict`, `list`, `set`, `bytearray`) or arbitrary object references on `gc=False` / `array_like=True` Structs** — omitting the GC header can leak reference cycles. Also never combine `gc=False` with `weakref=True` or `dict=True`.
+- **Use `msgspec.field(default_factory=...)` for empty mutable defaults** (never `= {}` or `= []` in docs/patterns; non-empty mutable defaults raise `TypeError`).
+- **UTC timestamps & `to_builtins()`**: `msgspec.to_builtins()` and `msgspec.json` serialize UTC `datetime` with trailing `"Z"`, whereas `datetime.isoformat()` uses `"+00:00"`.
+- **Exact `@dataclass` identity check in `convert()`**: with `from_attributes=False`, `msgspec.convert(sub_dc, BaseDC)` raises `ValidationError` on subclass instances; pass `from_attributes=True`, the exact runtime class, or `NamedDependency[SkipValidation[...]]` in Litestar DI.
+- **No `rename` in `Meta`** — use `msgspec.field(name=...)` or Struct `rename=`. Do not mix `gt`/`ge` or `lt`/`le`, and avoid non-integral float `multiple_of`.
+- **Annotate every field, reuse singleton codecs, and keep `strict=False` at trust boundaries only** — direct `Struct(...)` construction skips `Meta` validation.
+- **Library/shared modules defining introspected Structs** avoid `from __future__ import annotations`; consumer modules MAY use it.
+- **Prefer centralized `utils/serialization.py`** (`sqlspec.utils.serializers` when `sqlspec` is installed) over ad-hoc `msgspec.json.encode` / `json.dumps`.
 
 </guardrails>
 
@@ -362,21 +154,12 @@ Test round-trip encode/decode. Confirm `ValidationError` is raised for constrain
 
 ### Validation Checkpoint
 
-Before delivering msgspec code, verify:
-
-- [ ] All Struct fields have explicit type annotations
-- [ ] If this library/shared module defines runtime-introspected types, avoid `from __future__ import annotations` unless all consumers resolve postponed annotations. Consumer modules may use it.
-- [ ] Encoder/Decoder instances are module-level singletons (not created per-request)
-- [ ] API-boundary Structs use `forbid_unknown_fields=True`
-- [ ] Numeric/string constraints use `Meta` (not manual `if` checks)
-- [ ] Field aliases use `msgspec.field(name=...)` or Struct `rename=`; `Meta` does not accept `rename`.
-- [ ] Hooks are used only for unsupported custom types; native datetime/UUID/Decimal/Enum paths
-      do not duplicate built-in handling
-- [ ] Object-to-Struct conversion uses `from_attributes=True`
-- [ ] Tagged union tag values are unique across all variants in a union
-- [ ] Tagged union variants share one `tag_field` and one tag value type
-- [ ] `kw_only=True` on Structs with more than 2 fields
-- [ ] If sqlspec is in-stack, to_json is imported from sqlspec.utils.serializers (not hand-rolled)
+- [ ] All serialized Struct fields are annotated (`kw_only=True` for >2 fields, `forbid_unknown_fields=True` at API boundaries)
+- [ ] `gc=False` / `array_like=True` is restricted to strictly acyclic scalar/tuple Structs without `weakref=True` or `dict=True`
+- [ ] Mutable defaults use `msgspec.field(default_factory=...)` (never bare `= {}` / `= []`)
+- [ ] Constraints use `Meta` (never pass a `rename` argument to `Meta`), and hooks only handle non-builtin types
+- [ ] Object/subclass conversions pass `from_attributes=True` (or `SkipValidation` in Litestar DI), and JSON I/O goes through centralized `utils/serialization.py`
+- [ ] Tagged unions share one `tag_field`, unique tags, and one tag value type
 
 </validation>
 
@@ -387,11 +170,6 @@ Before delivering msgspec code, verify:
 **Task:** Define an event system with tagged unions, constraints, and JSON serialization.
 
 ```python
-# Library/shared modules that define runtime-introspected Structs usually avoid postponed annotations.
-```
-
-```python
-# events.py
 from datetime import UTC, datetime
 from typing import Annotated
 import uuid
@@ -399,12 +177,10 @@ import uuid
 import msgspec
 from msgspec import Meta
 
-# --- Constraint aliases ---
 NonEmptyStr = Annotated[str, Meta(min_length=1, max_length=255)]
 PositiveInt = Annotated[int, Meta(gt=0)]
 
 
-# --- Event variants (tagged union) ---
 class UserCreatedEvent(msgspec.Struct, tag="user.created", tag_field="event_type", kw_only=True, gc=False):
     event_id: uuid.UUID
     user_id: PositiveInt
@@ -421,7 +197,6 @@ class UserDeletedEvent(msgspec.Struct, tag="user.deleted", tag_field="event_type
 
 UserEvent = UserCreatedEvent | UserDeletedEvent
 
-# --- Reusable codec; datetime and UUID are supported natively ---
 _encoder = msgspec.json.Encoder()
 _decoder = msgspec.json.Decoder(UserEvent)
 
@@ -434,7 +209,6 @@ def decode_event(data: bytes) -> UserEvent:
     return _decoder.decode(data)
 
 
-# --- Usage ---
 event = UserCreatedEvent(
     event_id=uuid.uuid4(),
     user_id=42,
@@ -442,43 +216,27 @@ event = UserCreatedEvent(
     occurred_at=datetime.now(UTC),
 )
 payload = encode_event(event)
-# b'{"event_type":"user.created","event_id":"...","user_id":42,"email":"alice@example.com","occurred_at":"..."}'
-
 recovered = decode_event(payload)
 assert isinstance(recovered, UserCreatedEvent)
 ```
 
 </example>
 
----
-
 ## References Index
 
-For detailed guides and reference tables, refer to the following documents in `references/`:
-
-- **[Meta Constraints Reference](references/constraints.md)** -- Full table of all Meta constraint parameters with examples for numeric, string, bytes, and OpenAPI metadata.
-- **[Tagged Union Patterns](references/tagged-unions.md)** -- Discriminated union patterns: default tags, custom tag fields/values, nested unions, API versioning, and event systems.
-- **[Litestar Patterns](references/litestar-patterns.md)** — CamelizedBaseStruct, sqlspec-vs-manual to_json branches, hybrid msgspec + Pydantic schema pattern, `__post_init__` validation for Litestar apps.
-
----
+- **[Codecs, Converters & Inspection](references/codecs-and-converters.md)** — `json`, `msgpack`, `yaml`, `toml`, `Raw`, `convert()` (`MappingProxyType`, `dataclass` identity), `to_builtins()` (`Z` suffix), `structs`, `inspect`, `defstruct`, `gc=False` safety.
+- **[Meta Constraints Reference](references/constraints.md)** — Numeric, string, bytes, datetime, collection, and OpenAPI schema metadata parameters.
+- **[Tagged Union Patterns](references/tagged-unions.md)** — Default/custom/integer/callable tags, `tag=False` opt-out, nested unions, API versioning.
+- **[Litestar Patterns](references/litestar-patterns.md)** — `CamelizedBaseStruct`, `PatchBaseStruct`, centralized `utils/serialization.py`, `MsgspecDTO`, `SkipValidation`.
 
 ## Official References
 
 - <https://msgspec.dev>
-- <https://pypi.org/project/msgspec/0.22.0/>
-- <https://github.com/msgspec/msgspec/tree/0.22.0>
-- <https://github.com/msgspec/msgspec/blob/0.22.0/docs/structs.rst>
-- <https://github.com/msgspec/msgspec/blob/0.22.0/docs/constraints.rst>
-- <https://github.com/msgspec/msgspec/blob/0.22.0/docs/supported-types.rst>
-- <https://github.com/msgspec/msgspec/blob/0.22.0/docs/jsonschema.rst>
-- <https://github.com/msgspec/msgspec/blob/0.22.0/docs/converters.rst>
-- <https://github.com/msgspec/msgspec/blob/0.22.0/docs/extending.rst>
-- <https://github.com/msgspec/msgspec/blob/0.22.0/docs/api.rst>
-- <https://github.com/msgspec/msgspec/blob/0.22.0/docs/changelog.md>
+- <https://pypi.org/project/msgspec/0.23.0/>
+- <https://github.com/msgspec/msgspec/tree/0.23.0>
+- <https://github.com/msgspec/msgspec/blob/0.23.0/docs/changelog.md>
 
 ## Shared Styleguide Baseline
 
-- Use shared styleguides for generic language/framework rules to reduce duplication in this skill.
 - [General Principles](../litestar-styleguide/references/general.md)
 - [Python](../litestar-styleguide/references/python.md)
-- Keep this skill focused on tool-specific workflows, edge cases, and integration details.

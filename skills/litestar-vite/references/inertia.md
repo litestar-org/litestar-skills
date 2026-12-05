@@ -368,6 +368,7 @@ createInertiaApp({
 
 ```tsx
 // resources/ssr.tsx
+import type { Page } from "@inertiajs/core"
 import { createInertiaApp } from "@inertiajs/react"
 import { renderToString } from "react-dom/server"
 import { resolvePageComponent } from "litestar-vite-plugin/inertia-helpers"
@@ -375,7 +376,7 @@ import { startSsrWorker } from "litestar-vite-plugin/ssr-worker"
 
 const pages = import.meta.glob("./pages/**/*.tsx")
 
-export default async function render(page: any) {
+export default async function render(page: Page) {
   return createInertiaApp({
     page,
     render: renderToString,

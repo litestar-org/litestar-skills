@@ -1,0 +1,29 @@
+retired_symbols = [
+  "MCPAuthConfig",
+  "MCPAuthBackend",
+  "OIDCProviderConfig",
+  "DefaultJWKSCache",
+  "from litestar_mcp.auth",
+  "SKILL_FILE_NAME",
+  "AgentTeam",
+  "use_query_and_wait",
+]
+
+[pack]
+name = "litestar-mcp"
+detect_dependencies = ["litestar-mcp"]
+languages = ["python"]
+
+[rules]
+official-fake-bypass = "scored"
+retired-symbol = "required"
+
+[fakes."litestar_mcp.LitestarMCP"]
+fake = "litestar.testing.AsyncTestClient + MCPStreamableHTTPClient"
+note = "Test MCP tools, resources, and prompts over real ASGI transport via AsyncTestClient instead of invoking private executor helpers."
+language = "python"
+
+[fakes."litestar_mcp.a2a.TaskStore"]
+fake = "a2a.server.tasks.InMemoryTaskStore"
+note = "Use InMemoryTaskStore for A2A unit and integration tests."
+language = "python"

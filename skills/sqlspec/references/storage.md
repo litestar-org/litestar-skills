@@ -29,6 +29,10 @@ registry.register_alias(
 )
 # Register a custom StorageBackendFactory instance (pass overwrite=True to replace)
 registry.register_backend("custom", custom_backend_factory, overwrite=False)
+assert registry.is_backend_registered("custom")
+registered = registry.list_backends()
+registry.unregister_backend("custom")
+registry.clear_backends()  # Evicts custom backend registrations and cached instances
 
 store = registry.get("exports")
 ```

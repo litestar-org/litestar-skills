@@ -1,0 +1,20 @@
+retired_symbols = [
+  "AutowireConfig(extensions=",
+  "hot.ssr",
+  "run_postgres_service",
+]
+
+[pack]
+name = "skills-docs"
+detect_dependencies = ["litestar-skills"]
+languages = ["markdown", "python", "typescript"]
+
+[rules]
+leaked-ceremony = "required"
+rst-in-markdown-docstrings = "scored"
+prose-retired-term = "advisory"
+silent-broad-except = "required"
+struct-gc-false-container = "required"
+
+[settings]
+rst_in_markdown_docstrings = true

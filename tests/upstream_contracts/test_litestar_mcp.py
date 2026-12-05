@@ -1,4 +1,4 @@
-"""Upstream contract tests for litestar-mcp 0.16.0."""
+"""Upstream contract tests for litestar-mcp 0.21.0."""
 
 import asyncio
 import inspect
@@ -7,10 +7,11 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Annotated, Any, cast
 
+import pytest
 from litestar import Controller, Litestar, Router, get, post
 from litestar.di import Provide
 from litestar.params import CookieParameter, HeaderParameter, PathParameter, QueryParameter
-from litestar.testing import RequestFactory
+from litestar.testing import AsyncTestClient, RequestFactory
 from litestar_mcp import (
     MCP,
     SUPPORTED_PROTOCOL_VERSIONS,
@@ -71,6 +72,7 @@ from litestar_mcp.agent import (
     discover_mcp_tools,
     mcp_to_tools,
 )
+from litestar_mcp.agent import providers as agent_providers
 from litestar_mcp.agent.sessions import LitestarStoreSessionStore, MemorySessionStore
 from litestar_mcp.agent.spec import TRANSFER_TOOL_NAME
 from litestar_mcp.core.context import ToolContext
@@ -83,6 +85,7 @@ from litestar_mcp.core.observability import (
     TelemetryConfig,
 )
 from litestar_mcp.core.schema_builder import generate_schema_for_handler
+from litestar_mcp.core.tools import ToolArgumentError
 from litestar_mcp.mcp import skills as skills_module
 from litestar_mcp.mcp.bridge import run_stdio_streamable_http_bridge
 from litestar_mcp.mcp.cli import mcp_group
@@ -92,6 +95,7 @@ from litestar_mcp.mcp.registry import ResourceTemplate
 from litestar_mcp.mcp.skills import SKILL_URI_PREFIX, SkillCatalog
 from litestar_mcp.queues import (
     AgentRegistry,
+    DurableWorkflowEngine,
     PrincipalSnapshot,
     QueuedAgentChatController,
     QueuedTurn,
@@ -134,9 +138,9 @@ class _CustomInjectMarker:
 
 
 def test_litestar_mcp_0160_upstream_contract() -> None:
-    """Verify litestar-mcp 0.20.1 public API surface, config defaults, skills, A2A, signatures, and wire aliases."""
-    assert version("litestar-mcp") == "0.20.1"
-    assert version("a2a-sdk") == "1.3.1"
+    """Verify litestar-mcp 0.21.0 public API surface, config defaults, skills, A2A, signatures, and wire aliases."""
+    assert version("litestar-mcp") == "0.21.0"
+    assert version("a2a-sdk") == "1.4.0"
     assert "2025-11-25" in SUPPORTED_PROTOCOL_VERSIONS
 
     config = MCPConfig()
@@ -146,10 +150,12 @@ def test_litestar_mcp_0160_upstream_contract() -> None:
     assert config.cache_ttl_ms == 0
     assert config.cache_scope == "private"
     assert config.subscription_max_streams == 10000
+    assert config.max_subscriptions_per_session == 1024
     assert config.subscription_keepalive_seconds == 15.0
     assert config.stream_queue_capacity == 256
     assert config.stream_cleanup_timeout == 5.0
     assert config.list_page_size == 100
+    assert config.allowed_hosts is None
     assert config.route_opt is None
     assert config.skills is None
     assert config.prompt_controllers == ()
@@ -158,6 +164,19 @@ def test_litestar_mcp_0160_upstream_contract() -> None:
     assert not hasattr(config, "register_oauth_protected_resource")
     assert not hasattr(config, "register_agent_card")
     assert A2AConfig().tenant_header == "X-A2A-Tenant"
+
+    with pytest.raises(ValueError, match="session_ttl_seconds"):
+        MCPConfig(session_ttl_seconds=True)
+    with pytest.raises(ValueError, match="session_ttl_seconds"):
+        MCPConfig(session_ttl_seconds=float("inf"))
+    with pytest.raises(ValueError, match="subscription_keepalive_seconds"):
+        MCPConfig(subscription_keepalive_seconds=float("nan"))
+    with pytest.raises(ValueError, match="max_subscriptions_per_session"):
+        MCPConfig(max_subscriptions_per_session=False)
+    with pytest.raises(ValueError, match="stream_cleanup_timeout"):
+        MCPConfig(stream_cleanup_timeout=True)
+    with pytest.raises(ValueError, match="allowed_hosts"):
+        MCPConfig(allowed_hosts=[" "])
 
     secured_config = MCPConfig(route_opt={AUTH_POLICY_OPT_KEY: required("api-key")})
     assert secured_config.route_opt is not None
@@ -181,6 +200,14 @@ def test_litestar_mcp_0160_upstream_contract() -> None:
     inline_file = SkillFile.from_content("dynamic-playbook", "notes.txt", "hello")
     assert inline_file.uri == "skill://dynamic-playbook/notes.txt"
     assert inline_file.size == 5
+
+    from_content_skill = Skill.from_content(
+        "---\nname: inline-playbook\ndescription: Inline skill.\n---\n# Inline\nBody.\n",
+        files={"references/guide.md": "Guide text"},
+    )
+    assert from_content_skill.uri == "skill://inline-playbook/SKILL.md"
+    with pytest.raises(ValueError, match="YAML aliases"):
+        Skill.from_content("---\nname: &alias_name inline\ndescription: *alias_name\n---\n# Body\n")
 
     mem_source = _InMemorySkillSource([built_skill])
     assert isinstance(mem_source, SkillSource)
@@ -453,6 +480,15 @@ def test_litestar_mcp_0160_controllers_universal_di_and_reserved_kwargs() -> Non
         "tenant": "acme",
         "resource_id": "r-1",
     }
+    resolved_result = asyncio.run(
+        inspect_tenant.execute(
+            {"resource_id": "r-2"},
+            resolved_dependencies={"svc": _TenantService("beta")},
+        )
+    )
+    assert resolved_result == {"tenant": "beta", "resource_id": "r-2"}
+    with pytest.raises(ToolArgumentError, match="unexpected injected parameter"):
+        asyncio.run(inspect_tenant.execute({"resource_id": "r-1", "svc": "injected"}))
 
 
 def test_litestar_mcp_0160_agent_runtime_workflow_and_bridges() -> None:
@@ -551,10 +587,35 @@ def test_litestar_mcp_0160_agent_runtime_workflow_and_bridges() -> None:
         path="/a2a",
         base_url="https://api.example.com",
         runtime=runtime,
+        tenant_header="X-Custom-Tenant",
+        enable_http_json=True,
     )
     assert isinstance(a2a_bridge_plugin, LitestarA2A)
+    assert a2a_bridge_plugin.config.tenant_header == "X-Custom-Tenant"
+    assert a2a_bridge_plugin.config.enable_http_json is True
+    assert {iface.protocol_binding for iface in a2a_bridge_plugin.agent_card.supported_interfaces} == {
+        "JSONRPC",
+        "HTTP+JSON",
+    }
     skill_ids = {s.id for s in a2a_bridge_plugin.agent_card.skills}
     assert "billing" in skill_ids
+
+    for provider_name in (
+        "AnthropicProvider",
+        "OpenAIProvider",
+        "AzureOpenAIProvider",
+        "OpenRouterProvider",
+        "BedrockProvider",
+        "OllamaProvider",
+        "OpenAICompatibleProvider",
+        "ProviderTransport",
+        "ProviderDialect",
+        "ProviderHTTPError",
+        "ProviderStreamError",
+        "WireHistoryMemo",
+    ):
+        assert provider_name in agent_providers.__all__
+        assert getattr(agent_providers, provider_name) is not None
 
     raw_msg = {
         "jsonrpc": "2.0",
@@ -578,10 +639,15 @@ def test_litestar_mcp_0160_agent_runtime_workflow_and_bridges() -> None:
 def test_litestar_mcp_0160_queues_and_observability() -> None:
     """Verify distributed queue primitives and OpenTelemetry SpanManager contracts."""
     assert QueuedAgentChatController is not None
+    assert QueuedAgentChatController.allow_client_dynamic_context is False
     assert QueuedTurnManager is not None
     assert QueuedTurn is not None
     assert PrincipalSnapshot is not None
     assert agent_turn_channel("turn-42") == "litestar_mcp:agent:turn-42"
+    assert agent_turn_channel("turn-42", owner="alice") == "litestar_mcp:agent:alice:turn-42"
+
+    durable_engine = DurableWorkflowEngine([], store_ttl_seconds=7200)
+    assert durable_engine.store_ttl_seconds == 7200
 
     registry = AgentRegistry()
     sample_agent = Agent(name="worker_agent", instructions="Handle queued turns.")
@@ -621,3 +687,36 @@ def test_litestar_mcp_0160_queues_and_observability() -> None:
     )
     assert len(violations) == 1
     assert "nested" in violations[0]
+
+
+@pytest.mark.anyio
+async def test_litestar_mcp_0210_host_and_structured_content() -> None:
+    """Verify allowed_hosts HTTP 403 enforcement and automatic structuredContent emission for dict tool results."""
+
+    @post("/ping", mcp_tool="ping_tool", sync_to_thread=False)
+    def ping_tool(message: str) -> dict[str, str]:
+        return {"echo": message}
+
+    app = Litestar(
+        route_handlers=[ping_tool],
+        plugins=[LitestarMCP(MCPConfig(allowed_hosts=["allowed.example.com"]))],
+    )
+    payload = prepare_mcp_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "ping_tool", "arguments": {"message": "hi"}},
+        }
+    )
+    headers = mcp_request_headers(payload)
+
+    async with AsyncTestClient(app=app, raise_server_exceptions=True) as client:
+        rejected = await client.post("/mcp", json=payload, headers={**headers, "Host": "blocked.example.com"})
+        assert rejected.status_code == 403
+
+        accepted = await client.post("/mcp", json=payload, headers={**headers, "Host": "allowed.example.com"})
+        assert accepted.status_code == 200
+        body = accepted.json()
+        assert body["result"]["isError"] is False
+        assert body["result"]["structuredContent"] == {"echo": "hi"}

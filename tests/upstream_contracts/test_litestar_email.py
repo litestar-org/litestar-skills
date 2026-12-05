@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 from importlib.metadata import version
 
 import litestar_email
+import litestar_email.backends.ses as ses_module
 import pytest
 from dishka import Provider, Scope, make_async_container
 from dishka.integrations.litestar import FromDishka, inject, setup_dishka
@@ -285,6 +286,18 @@ async def test_litestar_email_040_plugin_service_and_backends_contract() -> None
     assert "email_service" in app.dependencies
     assert app.state["email_config"] is config
     assert isinstance(plugin.get_service(app.state), EmailService)
+    unentered_service = plugin.get_service(app.state)
+    assert unentered_service.get_backend() is not unentered_service.get_backend()
+    async with plugin.get_service(app.state) as entered_service:
+        assert entered_service.get_backend() is entered_service.get_backend()
+        assert (
+            await entered_service.send_message(
+                EmailMessage(subject="Entered", body="Reused", to=["reused@example.com"]),
+            )
+            == 1
+        )
+    assert [m.subject for m in InMemoryBackend.outbox] == ["Entered"]
+    InMemoryBackend.clear()
 
     async with AsyncTestClient(app=app, raise_server_exceptions=True) as client:
         resp_direct = await client.post("/send-direct")
@@ -345,3 +358,24 @@ def test_litestar_email_040_exception_hierarchy_contract() -> None:
         get_backend_class("nonexistent_backend")
     with pytest.raises(ValueError, match="Unknown transport"):
         get_transport("nonexistent_transport")
+
+
+@pytest.mark.anyio
+async def test_litestar_email_040_ses_validation_errors_contract(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify SESBackend rejects attachments and empty message bodies with EmailDeliveryError."""
+    monkeypatch.setattr(ses_module, "ensure_botocore", lambda: None)
+    ses_backend = SESBackend(SESConfig())
+    async with ses_backend:
+        with pytest.raises(EmailDeliveryError, match="does not support attachments"):
+            await ses_backend.send_messages(
+                [
+                    EmailMessage(
+                        subject="Attached",
+                        body="Body",
+                        to=["user@example.com"],
+                        attachments=[("note.txt", b"hello", "text/plain")],
+                    )
+                ]
+            )
+        with pytest.raises(EmailDeliveryError, match="requires either a text body or an HTML alternative"):
+            await ses_backend.send_messages([EmailMessage(subject="Empty", body="", to=["user@example.com"])])

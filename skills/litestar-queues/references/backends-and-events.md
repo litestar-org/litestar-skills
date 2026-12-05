@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from typing import Any
 
-from litestar_queues import QueueConfig, Task, TaskExecutionContext, QueuedTaskRecord
+from litestar_queues import QueueConfig, QueuedTaskRecord, Task, TaskExecutionContext
 
 
 @asynccontextmanager
@@ -18,10 +18,12 @@ async def provide_task_dependencies(
     record: QueuedTaskRecord,
     context: TaskExecutionContext,
 ) -> AsyncIterator[Mapping[str, Any]]:
+    _ = (task, context)
     yield {"attempt_id": str(record.id)}
 
 
 def sanitize_task_error(exc: BaseException, record: QueuedTaskRecord) -> str:
+    _ = (exc, record)
     return "An internal error occurred during task processing"
 
 
@@ -63,13 +65,23 @@ async def resolve_task_container() -> AsyncIterator[AsyncContainer]:
 
 `error_sanitizer` converts a raw exception into the task's persisted error string. `stale_requeue_priority` controls priority on stale task recovery (`"preserve"`, an `int`, or a `Callable[[int], int]`).
 
-## Worker Configuration, Role-Aware Factory, and CLI
+## Worker Configuration, Standalone Lifespans, and Role-Aware Factory
+
+`WorkerConfig` exposes durability and lifecycle controls for both in-process and standalone workers:
+
+- `cancel_on_claim_loss=True`: cancels the local task coroutine when heartbeat ownership is lost so duplicate execution windows close immediately.
+- `expiry_check_interval=60.0`: interval between pending-job deadline sweeps (`None` disables).
+- `terminal_retention=None` / `terminal_check_interval=300.0`: worker-side terminal record cleanup age (inherits `SQLSpecBackendConfig.terminal_ttl` when `None`).
+- `run_app_lifespan=True`: controls whether `QueuePlugin.open_worker_service(app)` and `QueuePlugin.standalone_app_lifespan(app)` enter `app.lifespan()` for standalone workers, consumers, and maintenance runners.
+
+When mounting live task events with `QueueEventsConfig`, register `ChannelsPlugin(backend=..., arbitrary_channels_allowed=True)` **before** `QueuePlugin` in `Litestar(plugins=[...])` so lifespan shutdown exits in valid LIFO order.
 
 ```python
 from typing import Any, Literal
 
-from litestar.connection import ASGIConnection
-from litestar.exceptions import PermissionDeniedException
+from litestar import Litestar
+from litestar.channels import ChannelsPlugin
+from litestar.channels.backends.memory import MemoryChannelsBackend
 
 from litestar_queues import (
     CloudTasksExecutionConfig,
@@ -78,35 +90,32 @@ from litestar_queues import (
     EventStreamConfig,
     QueueConfig,
     QueueEventsConfig,
+    QueueMaintenanceConfig,
+    QueuePlugin,
     WorkerConfig,
 )
 from litestar_queues.backends.sqlspec import SQLSpecBackendConfig, SQLSpecWorkerWakeupConfig
 
-RuntimeRole = Literal["web", "consumer", "cli"]
-
-
-def deny_cloud_tasks_delivery_guard(connection: ASGIConnection[Any, Any, Any, Any], _: Any) -> None:
-    raise PermissionDeniedException("Cloud Tasks push delivery is disabled on this runtime role")
+RuntimeRole = Literal["web", "worker", "cli"]
 
 
 def create_queue_config(
     *,
     sqlspec_config: Any,
-    channels_backend: Any,
     target: Literal["local", "cloudtasks"] = "local",
     role: RuntimeRole = "web",
 ) -> QueueConfig:
-    is_consumer = role == "consumer"
+    is_worker = role == "worker"
     use_cloud_tasks = target == "cloudtasks"
     execution_backend: Literal["local"] | CloudTasksExecutionConfig = (
         CloudTasksExecutionConfig(
             project_id="my-gcp-project",
             location="us-central1",
             queue_id="app-tasks",
-            service_url="https://consumer.example.com",
+            service_url="https://worker.example.run.app",
             service_account_email="tasks-invoker@my-gcp-project.iam.gserviceaccount.com",
-            trust_platform_auth=is_consumer,
-            guards=() if is_consumer else (deny_cloud_tasks_delivery_guard,),
+            mount_route=is_worker,
+            verify_oidc=is_worker,
         )
         if use_cloud_tasks
         else "local"
@@ -118,6 +127,7 @@ def create_queue_config(
             event_history_table_name="queue_task_event_history",
             worker_wakeups=None if use_cloud_tasks else SQLSpecWorkerWakeupConfig(queue_table_name="event_queue"),
             manage_schema=False,
+            terminal_ttl=30 * 24 * 60 * 60,
         ),
         execution_backend=execution_backend,
         worker=WorkerConfig(
@@ -129,17 +139,35 @@ def create_queue_config(
             poll_interval=0.25,
             heartbeat_interval=30,
             heartbeat_miss_threshold=2,
+            cancel_on_claim_loss=True,
             graceful_shutdown_timeout=60,
             requeue_on_shutdown=False,
         ),
+        maintenance=QueueMaintenanceConfig(
+            time_budget=300,
+            coordination_timeout=360,
+            stale_after=900,
+            terminal_retention=30 * 24 * 60 * 60,
+            mount_route=is_worker,
+            verify_oidc=is_worker,
+            oidc_audience="https://worker.example.run.app/_litestar-queues/maintenance" if is_worker else None,
+            oidc_service_account_email=("scheduler@my-gcp-project.iam.gserviceaccount.com" if is_worker else None),
+        ),
         events=QueueEventsConfig(
-            channels=channels_backend,
             delivery=EventDeliveryConfig(publish_task_channel=True, publish_global_lifecycle=True),
             stream=EventStreamConfig(path="/queues/events", transports={"sse", "websocket"}) if role == "web" else None,
             history=EventHistoryConfig(batch_size=1),
         ),
     )
+
+
+def build_web_app(sqlspec_config: Any) -> Litestar:
+    channels = ChannelsPlugin(backend=MemoryChannelsBackend(), arbitrary_channels_allowed=True)
+    queue_plugin = QueuePlugin(create_queue_config(sqlspec_config=sqlspec_config, role="web"))
+    return Litestar(plugins=[channels, queue_plugin])
 ```
+
+Use `async with queue_plugin.open_worker_service(app) as service:` (or `standalone_app_lifespan`) when running custom worker loops or maintenance scripts that depend on Litestar lifespan resources.
 
 ## SQLSpec Backend
 
@@ -162,6 +190,7 @@ package_managed_config = QueueConfig(
         event_history_table_name="queue_task_event_history",
         worker_wakeups=SQLSpecWorkerWakeupConfig(queue_table_name="event_queue"),
         manage_schema=True,
+        terminal_ttl=30 * 24 * 60 * 60,
     ),
     execution_backend="local",
 )
@@ -176,70 +205,36 @@ configure_queue_migration_extension(
     event_history_enabled=True,
     event_history_table_name="queue_task_event_history",
 )
-
-app_managed_config = QueueConfig(
-    queue_backend=SQLSpecBackendConfig(
-        sqlspec_config=AsyncpgConfig(
-            connection_config={"dsn": "postgresql://postgres:postgres@127.0.0.1:5432/app"},
-            migration_config={"script_location": "migrations"},
-        ),
-        manage_schema=False,
-    ),
-    execution_backend="local",
-)
 ```
 
-When `manage_schema=True` (the default), `QueuePlugin` registers the packaged `"litestar_queues"` (`0001_create_queue_tasks`, including `dispatch_checked_at`) and `"events"` extension migrations using `migration_mode="reconcile"` by default (pass `migration_mode="versioned"` on `SQLSpecBackendConfig` or `configure_queue_migration_extension(...)` for explicit versioned tracking; requires `sqlspec>=0.72.2`). `SQLSpecBackendConfig` validates upfront that the SQLSpec config is not a read-replica pool (`is_replica=True`) and does not enable `driver_features["tenant_strategy"]`. Call `configure_queue_migration_extension(...)` from `litestar_queues.backends.sqlspec.extension` only when running SQLSpec migration commands standalone without initializing `QueuePlugin`. When `manage_schema=False`, `QueuePlugin` removes the packaged `"litestar_queues"` and `"events"` extension migrations so the application owns the queue and wakeup tables in its own migrations.
+- When `manage_schema=True`, `QueuePlugin` registers `"litestar_queues"` (`0001_create_queue_tasks`) and `"events"` extension migrations using `migration_mode="reconcile"` by default (pass `migration_mode="versioned"` for explicit versioned tracking; requires `sqlspec>=0.72.2`).
+- `validate_queue_sqlspec_config` (`litestar_queues.backends.sqlspec.config` / `.schema`) runs against `sqlspec=`, `sqlspec_config=`, and `heartbeat_pool_config=`, rejecting read-replica configs (`is_replica=True`) and `driver_features["tenant_strategy"]`.
+- `SQLSpecBackendConfig.terminal_ttl` sets filtered row-level expiration on CockroachDB and Cloud Spanner schemas and propagates as default retention to `WorkerConfig`.
+- `SQLSpecBackendConfig.worker_wakeups` defaults to `SQLSpecWorkerWakeupConfig` (`notify_queue` on PostgreSQL, `poll_queue` on DuckDB); set `worker_wakeups=None` for Cloud Tasks.
+- `await queue_service.list_tasks(...)` returns `TaskListPage` (`items`, `limit`, `offset`, `total`, and `has_more`).
 
-`SQLSpecBackendConfig.worker_wakeups` defaults to native wakeups (`SQLSpecWorkerWakeupConfig`). Capable PostgreSQL adapters use `notify_queue`, DuckDB uses `poll_queue`, and other adapters fall back to polling. Set `worker_wakeups=None` when using `CloudTasksExecutionConfig`.
-
-Use `await queue_service.list_tasks(status=..., queue=..., task_name=..., key=..., limit=50, offset=0) -> TaskListPage` (`items`, `limit`, `offset`, `total`) or `litestar queues list` to inspect persisted queue records programmatically or from the CLI.
-
-## Advanced Alchemy Backend
+## Advanced Alchemy, Redis, and Valkey Backends
 
 ```python
 from advanced_alchemy.extensions.litestar import SQLAlchemyAsyncConfig
 
 from litestar_queues import QueueConfig
 from litestar_queues.backends.advanced_alchemy import SQLAlchemyBackendConfig
-
-alchemy_config = SQLAlchemyAsyncConfig(
-    connection_string="sqlite+aiosqlite:///queue.db",
-)
-
-queue_config = QueueConfig(
-    queue_backend=SQLAlchemyBackendConfig(
-        sqlalchemy_config=alchemy_config,
-        worker_wakeups=False,
-    ),
-    execution_backend="local",
-)
-```
-
-Compose mixins from `litestar_queues.backends.advanced_alchemy` into adopter-owned models when custom bases, table names, or binds are required:
-
-- `model_class` (`QueueTaskModelMixin`, default `QueueTaskModel`)
-- `event_history_model_class` (`QueueEventHistoryModelMixin`, default `QueueEventHistoryModel`)
-- `maintenance_model_class` (`QueueMaintenanceModelMixin`, default `QueueMaintenanceModel`)
-- `task_reservation_model_class` (`QueueTaskReservationModelMixin`, default `QueueTaskReservationModel`)
-
-## Redis and Valkey Backends
-
-```python
-from litestar_queues import QueueConfig
 from litestar_queues.backends.redis import RedisBackendConfig
 
-queue_config = QueueConfig(
-    queue_backend=RedisBackendConfig(
-        url="redis://localhost:6379/0",
-        key_prefix="litestar_queues",
-        worker_wakeups=True,
+alchemy_queue = QueueConfig(
+    queue_backend=SQLAlchemyBackendConfig(
+        sqlalchemy_config=SQLAlchemyAsyncConfig(connection_string="sqlite+aiosqlite:///queue.db"),
+        worker_wakeups=False,
     ),
-    execution_backend="local",
+)
+
+redis_queue = QueueConfig(
+    queue_backend=RedisBackendConfig(url="redis://localhost:6379/0", key_prefix="litestar_queues", worker_wakeups=True),
 )
 ```
 
-Use `ValkeyBackendConfig` from `litestar_queues.backends.valkey` for Valkey. Call `await backend.rebuild_maintenance_indexes()` on `RedisQueueBackend` (including Valkey) to rebuild secondary maintenance index keys if older records need re-indexing.
+Compose `QueueTaskModelMixin`, `QueueEventHistoryModelMixin`, `QueueMaintenanceModelMixin`, and `QueueTaskReservationModelMixin` (`litestar_queues.backends.advanced_alchemy`) for custom ORM models. Use `ValkeyBackendConfig` (`litestar_queues.backends.valkey`) for Valkey; call `await backend.rebuild_maintenance_indexes()` after key backfill.
 
 ## Events, Logging, Progress, and Event History Queries
 
@@ -254,7 +249,6 @@ from litestar_queues.events import (
     EventStreamConfig,
     QueueEventActor,
     QueueEventEntityRef,
-    QueueEventQuery,
     QueueEventsConfig,
     beat,
     publish_task_event,
@@ -263,14 +257,8 @@ from litestar_queues.events import (
 queue_config = QueueConfig(
     events=QueueEventsConfig(
         channels=channels_backend,
-        delivery=EventDeliveryConfig(
-            publish_task_channel=True,
-            publish_global_lifecycle=True,
-        ),
-        stream=EventStreamConfig(
-            path="/queues/events",
-            transports={"sse", "websocket"},
-        ),
+        delivery=EventDeliveryConfig(publish_task_channel=True, publish_global_lifecycle=True),
+        stream=EventStreamConfig(path="/queues/events", transports={"sse", "websocket"}),
         history=EventHistoryConfig(
             batch_size=1,
             strict=True,
@@ -281,58 +269,16 @@ queue_config = QueueConfig(
 )
 
 
-async def emit_progress(
-    current: int,
-    total: int | None,
-    *,
-    message: str,
-    stage: str | None = None,
-    entity: QueueEventEntityRef | None = None,
-    payload: dict[str, Any] | None = None,
-) -> None:
-    context = get_current_task_context()
-    if context is not None:
-        event_payload = dict(payload or {})
-        if stage is not None:
-            event_payload["stage"] = stage
-        await context.progress(
-            current=current,
-            total=total,
-            message=message,
-            entity=entity,
-            payload=event_payload,
-        )
-
-
-async def emit_log(
-    message: str,
-    *,
-    level: str = "info",
-    stage: str | None = None,
-    entity: QueueEventEntityRef | None = None,
-    payload: dict[str, Any] | None = None,
-) -> None:
-    context = get_current_task_context()
-    if context is not None:
-        event_payload = dict(payload or {})
-        if stage is not None:
-            event_payload["stage"] = stage
-        await context.log(
-            message,
-            level=level,
-            entity=entity,
-            payload=event_payload,
-        )
-
-
 @task("imports.process", timeout=300)
 async def process_import(path: str, tenant_id: str) -> None:
+    """Emit beat, log, progress, and custom events for a running import."""
     beat("validating")
+    context = get_current_task_context()
     entity = QueueEventEntityRef(type="import", id=path, name=path)
     actor = QueueEventActor(type="tenant", id=tenant_id)
-    await emit_log("Import started", stage="validating", entity=entity, payload={"path": path})
-    await emit_progress(50, 100, message="Halfway", stage="importing", entity=entity)
-    if get_current_task_context() is not None:
+    if context is not None:
+        await context.log("Import started", level="info", entity=entity, payload={"stage": "validating"})
+        await context.progress(current=50, total=100, message="Halfway", entity=entity, payload={"stage": "importing"})
         await publish_task_event(
             "custom.checkpoint",
             message="Checkpoint reached",
@@ -342,20 +288,18 @@ async def process_import(path: str, tenant_id: str) -> None:
         )
 ```
 
-## Observability and Bounded Maintenance
+## Observability, Advisory-Locked Sweepers, and HTTP Maintenance
+
+`QueueMaintenanceService` acquires a distributed coordination lease (`coordination_timeout > time_budget`) in `queue_maintenance` (advisory-locked / fenced so concurrent schedulers cannot overlap) and runs bounded batches across `expire`, `external`, `stale`, `schedules`, `terminal`, and `events`:
 
 ```python
-from litestar_queues import QueueConfig, QueueMaintenanceConfig
+from litestar_queues import QueueConfig, QueueMaintenanceConfig, build_maintenance_route
 from litestar_queues.events import QueueEventQuery, QueueEventRetentionRule
 from litestar_queues.observability import ObservabilityConfig
 
 queue_config = QueueConfig(
     queue_backend="sqlspec",
-    observability=ObservabilityConfig(
-        enable_otel=True,
-        enable_prometheus=True,
-        enable_sqlcommenter=True,
-    ),
+    observability=ObservabilityConfig(enable_otel=True, enable_prometheus=True, enable_sqlcommenter=True),
     scheduler_canary_task="health.canary",
     maintenance=QueueMaintenanceConfig(
         time_budget=300,
@@ -366,12 +310,16 @@ queue_config = QueueConfig(
         terminal_retention=30 * 24 * 60 * 60,
         terminal_limit=1000,
         event_retention_rules=(
-            QueueEventRetentionRule(
-                max_age=7 * 24 * 60 * 60,
-                match=QueueEventQuery(event_type="task.log"),
-            ),
+            QueueEventRetentionRule(max_age=7 * 24 * 60 * 60, match=QueueEventQuery(event_type="task.log")),
         ),
         event_limit=1000,
+        mount_route=True,
+        verify_oidc=True,
+        oidc_audience="https://worker.example.run.app/_litestar-queues/maintenance",
+        oidc_service_account_email="scheduler@my-gcp-project.iam.gserviceaccount.com",
     ),
 )
+maintenance_handler = build_maintenance_route(queue_config)
 ```
+
+When `mount_route=True`, `QueuePlugin` mounts `POST` at `route_path` (default `/_litestar-queues/maintenance`) returning `200` on clean/partial completion or `503` if any phase or external repair failed. Protection is mandatory (`verify_oidc=True` with `oidc_audience`, `trust_platform_auth=True`, or `guards`).

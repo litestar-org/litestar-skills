@@ -200,6 +200,16 @@ from polyfactory.factories.base import BaseFactory
 BaseFactory.add_provider(CustomId, lambda: CustomId("cust_123"))
 ```
 
+`BaseFactory.add_provider` mutates a process-wide registry shared across all factory subclasses in the test run. For scoped or test-local overrides, override `get_provider_map()` on a dedicated factory subclass instead of mutating the global map.
+
+### Forward references and base factory overrides (3.5+)
+
+Polyfactory 3.5+ exposes class-level hooks for resolving deferred or custom nested types without mutating globals:
+
+- `BaseFactory.__forward_references__`: mapping of forward-reference names to concrete types for `get_type_hints()` resolution.
+- `BaseFactory.__base_factory_overrides__`: per-factory mapping overriding which factory base handles nested model types.
+- `ModelFactory.__forward_ref_resolution_type_mapping__`: Pydantic-specific type mapping used when resolving forward references on `BaseModel` subclasses.
+
 ### `__check_model__`
 
 This defaults to `True` in Polyfactory 3. It rejects `Use`, `PostGenerated`, `Ignore`, and `Require` declarations whose names do not exist on the model. It does not run a second model-validation pass.
@@ -213,7 +223,7 @@ This defaults to `True` in Polyfactory 3. It rejects `Use`, `PostGenerated`, `Ig
 
 ### `TypedDictFactory`
 
-- Supports `typing.Required` and `typing.NotRequired` (including `total=False` `TypedDict` definitions).
+- Supports `typing.Required`, `typing.NotRequired`, and `typing.ReadOnly` (including `typing_extensions.ReadOnly` and `total=False` `TypedDict` definitions).
 
 ### `MsgspecFactory`
 
@@ -224,7 +234,7 @@ This defaults to `True` in Polyfactory 3. It rejects `Use`, `PostGenerated`, `Ig
 Build a factory class at runtime from a model:
 
 ```python
-from polyfactory.factories import DataclassFactory
+from polyfactory.factories.dataclass_factory import DataclassFactory
 
 
 WidgetFactory = DataclassFactory.create_factory(Widget)

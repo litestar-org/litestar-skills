@@ -18,6 +18,7 @@ from tools.validate import (
     validate_hooks,
     validate_manifests,
     validate_markdown_links,
+    validate_packs,
     validate_repository,
     validate_skills,
     validate_subagents,
@@ -102,6 +103,60 @@ def test_hooks_validation_catches_nested_agy_hooks(tmp_path: Path) -> None:
     errors: list[str] = []
     validate_hooks(tmp_path, errors)
     assert any("top-level 'hooks' key" in err for err in errors)
+
+
+def test_antigravity_manifest_rejects_unknown_top_level_key(tmp_path: Path) -> None:
+    """Verify that unrecognized keys in plugin.json fail manifest validation."""
+    _write_minimal_repo(tmp_path)
+    (tmp_path / "plugin.json").write_text(
+        json.dumps(
+            {
+                "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+                "name": PLUGIN_ID,
+                "displayName": "Litestar",
+                "version": "0.10.0",
+                "description": "Litestar skills",
+                "unexpectedKey": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    errors: list[str] = []
+    validate_manifests(tmp_path, errors)
+    assert any("disallowed Antigravity manifest keys" in err for err in errors)
+
+
+def test_subagent_validation_catches_codex_sandbox_mode_and_missing_inherit_mcp(tmp_path: Path) -> None:
+    """Verify that Codex sandbox_mode and missing inheritMcp/Agent guardrails fail validation."""
+    _write_minimal_repo(tmp_path)
+    md_agent = tmp_path / "agents" / "litestar-reviewer.md"
+    md_agent.write_text(
+        md_agent.read_text(encoding="utf-8").replace("inheritMcp: false\n", "").replace("  - Agent\n", ""),
+        encoding="utf-8",
+    )
+    toml_agent = tmp_path / ".codex" / "agents" / "litestar-reviewer.toml"
+    toml_agent.write_text(
+        toml_agent.read_text(encoding="utf-8") + '\nsandbox_mode = "read-only"\n',
+        encoding="utf-8",
+    )
+    errors: list[str] = []
+    validate_subagents(tmp_path, errors)
+    assert any("inheritMcp must be false" in err for err in errors)
+    assert any("disallowedTools must include 'Agent'" in err for err in errors)
+    assert any("sandbox_mode" in err for err in errors)
+
+
+def test_pack_validation_catches_unknown_keys_and_invalid_levels(tmp_path: Path) -> None:
+    """Verify that packs/*.toml enforces the Flow health pack schema."""
+    _write_minimal_repo(tmp_path)
+    (tmp_path / "packs" / "bad.toml").write_text(
+        '[pack]\nname = "bad"\nunknown_meta = 1\n\n[rules]\n"py.test" = "bogus"\n',
+        encoding="utf-8",
+    )
+    errors: list[str] = []
+    validate_packs(tmp_path, errors)
+    assert any("unknown [pack] keys" in err for err in errors)
+    assert any("invalid rule level" in err for err in errors)
 
 
 @pytest.mark.parametrize("use_pwsh", [False, True], ids=["sh", "pwsh"])
@@ -267,6 +322,10 @@ def _write_minimal_repo(root: Path, version: str = "0.10.0") -> None:
                 "name": "litestar-skills",
                 "version": version,
                 "main": ".opencode/plugins/litestar.js",
+                "exports": {
+                    ".": "./.opencode/plugins/litestar.js",
+                    "./server": "./.opencode/plugins/litestar.js",
+                },
             }
         ),
         encoding="utf-8",
@@ -375,8 +434,10 @@ def _write_minimal_repo(root: Path, version: str = "0.10.0") -> None:
                                     ),
                                     "commandWindows": (
                                         "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass "
-                                        '-File "${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-.}}'
-                                        '/hooks/session-start.ps1" --harness claude'
+                                        '-File "${CLAUDE_PLUGIN_ROOT}/hooks/session-start.ps1" --harness claude'
+                                    ),
+                                    "powershell": (
+                                        '& "${CLAUDE_PLUGIN_ROOT}/hooks/session-start.ps1" --harness claude'
                                     ),
                                 }
                             ],
@@ -403,7 +464,12 @@ def _write_minimal_repo(root: Path, version: str = "0.10.0") -> None:
     (root / ".opencode" / "plugins").mkdir(parents=True)
     (root / ".opencode" / "plugins" / "litestar.js").write_text(
         'import fs from "node:fs";\nimport path from "node:path";\n'
-        'export default { id: "litestar", async setup(ctx) {} };\n',
+        'export default { id: "litestar", async setup(ctx) {\n'
+        "  const dir = ctx?.location?.directory ?? process.cwd();\n"
+        "  ctx.skill?.transform?.(() => {});\n"
+        "  ctx.agent?.transform?.(() => {});\n"
+        "  void dir;\n"
+        "} };\n",
         encoding="utf-8",
     )
     (root / "rules").mkdir(parents=True)
@@ -427,8 +493,10 @@ def _write_minimal_repo(root: Path, version: str = "0.10.0") -> None:
         "mainAgent: false\n"
         "subagent: true\n"
         "readonly: true\n"
-        "commandExecutionPolicy: off\n"
+        "inheritMcp: false\n"
+        "commandExecutionPolicy: sandbox\n"
         "disallowedTools:\n"
+        "  - Agent\n"
         "  - write_file\n"
         "skills:\n"
         "  - litestar\n"
@@ -440,7 +508,12 @@ def _write_minimal_repo(root: Path, version: str = "0.10.0") -> None:
     (root / ".codex" / "agents" / "litestar-reviewer.toml").write_text(
         'name = "litestar-reviewer"\n'
         'description = "Use when reviewing Litestar code."\n'
-        'sandbox_mode = "read-only"\n'
         'developer_instructions = """# Role"""\n',
+        encoding="utf-8",
+    )
+    (root / "packs").mkdir(parents=True)
+    (root / "packs" / "litestar.toml").write_text(
+        '[pack]\nname = "litestar"\ndetect_dependencies = ["litestar"]\nlanguages = ["py"]\n\n'
+        '[rules]\n"py.bare-except" = "required"\n',
         encoding="utf-8",
     )

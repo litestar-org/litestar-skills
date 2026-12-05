@@ -19,7 +19,12 @@
       "Skill(litestar:*)",
       "Bash(make *)",
       "Bash(uv *)",
-      "Bash(bun *)"
+      "Bash(bun *)",
+      "Bash(git diff *)",
+      "Bash(git status *)",
+      "Bash(git log *)",
+      "Bash(flow health *)",
+      "Bash(flow inspect *)"
     ],
     "ask": [
       "Bash(curl *)",

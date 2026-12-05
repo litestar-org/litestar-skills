@@ -165,7 +165,40 @@ spec:
           emptyDir: {}
 ```
 
-No HTTP probes for the worker. Kubernetes restarts the pod if the process exits. Set `terminationGracePeriodSeconds: 120` to allow in-flight tasks to finish before `SIGKILL`. When using `litestar-queues`, configure `QueueConfig(maintenance=QueueMaintenanceConfig(...))` and add a Kubernetes `CronJob` that invokes `litestar queues run-maintenance` periodically to reconcile external executions, recover stale tasks, and prune terminal task/event history.
+No HTTP probes are required for queue-only workers unless a lightweight worker health/metrics port (e.g. `containerPort: 8081` serving `/healthz` for `livenessProbe`/`readinessProbe`) is exposed; otherwise Kubernetes restarts the pod if the process exits. Set `terminationGracePeriodSeconds: 120` (greater than Granian's `--workers-kill-timeout + 5`s or worker `--drain-timeout`) to allow in-flight tasks to finish before `SIGKILL`. When using `litestar-queues`, configure `QueueConfig(maintenance=QueueMaintenanceConfig(...))` and add a Kubernetes `CronJob` that invokes `litestar queues run-maintenance` periodically to reconcile external executions, recover stale tasks, and prune terminal task/event history.
+
+### GKE Autopilot `Scale-Out`, Generic Ephemeral PVCs, & Worker Health Ports
+
+For batch-heavy API/worker pods on GKE Autopilot that need high disk IOPS or isolated scratch storage (`/work/tmp`) without managing node pools:
+
+```yaml
+spec:
+  nodeSelector:
+    cloud.google.com/compute-class: Scale-Out
+  containers:
+    - name: worker
+      ports:
+        - name: health
+          containerPort: 8081
+      livenessProbe:
+        httpGet:
+          path: /healthz
+          port: health
+        periodSeconds: 15
+      volumeMounts:
+        - name: work-tmp
+          mountPath: /work/tmp
+  volumes:
+    - name: work-tmp
+      ephemeral:
+        volumeClaimTemplate:
+          spec:
+            accessModes: ["ReadWriteOnce"]
+            storageClassName: premium-rwo
+            resources:
+              requests:
+                storage: 20Gi
+```
 
 ## Database Migration Job (Match-Your-Stack)
 

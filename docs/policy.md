@@ -2,7 +2,20 @@
 
 Per-host quick reference for restricting what the `litestar` plugin (and any other plugin) can do. Each host has different enforcement primitives — this page documents what each one supports today and what we ship as opinionated defaults.
 
-> **Asymmetry warning.** Claude Code is the only host here with a mature allow/ask/deny grammar plus org-level managed settings. Antigravity has a host-owned permission engine. OpenCode has a tri-state `permission` block. Cursor and Codex have no public plugin deny grammar — restriction is uninstall-only. Don't expect uniform enforcement across hosts.
+> **Asymmetry warning.** Enforcement primitives differ across hosts. Claude Code provides an explicit allow/ask/deny grammar plus org-level managed settings. Antigravity enforces sandboxed shell policy via `commandExecutionPolicy`. OpenCode V2 supports per-agent permission rule arrays (`{ action, resource, effect }`). Codex CLI inherits the parent session sandbox (`sandbox_mode` in agent TOML is a no-op), Cursor plugin subagents ignore `readonly: true`, and VS Code reads explicit `tools` allowlists rather than `disallowedTools`.
+
+## `litestar-reviewer` Read-Only Enforcement Matrix
+
+`litestar-reviewer` is designed to run read-only `git diff` and optional `flow health scan --changed-only --format json` / `flow inspect fakes --format json` checks while blocking file edits, child subagent spawning, and network access:
+
+| Host | Runtime-Enforced | Prompt-Enforced / Caveat | How to Tighten or Adjust |
+| --- | --- | --- | --- |
+| **Google Antigravity** | `commandExecutionPolicy: sandbox` (read-only sandboxed shell, no network/external writes), `inheritMcp: false` | `readonly` and `disallowedTools` are not enforced by Antigravity custom agent frontmatter | Set `commandExecutionPolicy: off` in a local override to block all shell execution |
+| **Claude Code** | `disallowedTools` blocks `Agent`, `Write`, `Edit`, `MultiEdit`, `NotebookEdit`, `WebFetch`, `WebSearch` | Read-only `Bash` commands (`git diff*`, `flow health*`, `flow inspect*`) follow project/managed `permissions.allow` | Add `Bash(flow health *)` / `Bash(flow inspect *)` / `Bash(git diff *)` to `permissions.allow`, or deny `Bash` for zero-shell mode |
+| **OpenCode V2** | V2 `permissions` rules deny `edit`, `webfetch`, `websearch`, and default `shell` (`*`), allowing only `git diff*`, `git status*`, `git log*`, `flow health*`, and `flow inspect*` | Enforced in `.opencode/plugins/litestar.js` via `editor.update` | Export `LITESTAR_REVIEWER_DENY_SHELL=1` to block all shell commands in `litestar-reviewer` |
+| **Codex CLI** | Inherits parent session sandbox | Read-only and no-subagent rules live in `developer_instructions` (`sandbox_mode` in agent TOML does not override the parent session) | Launch Codex in `--sandbox read-only` for hard OS-level enforcement |
+| **Cursor (Grok Build)** | Built-in workspace trust model | Plugin-shipped subagents ignore `readonly: true` (and `permissionMode: readonly` blocks MCP tools where enforced) | Rely on review approval or uninstall via `/remove-plugin` |
+| **VS Code / Copilot** | Explicit `tools` allowlist when customized | Ignores `disallowedTools` frontmatter | Copy the agent locally with an explicit `tools` list if strict tool allowlisting is required |
 
 ---
 
@@ -43,7 +56,12 @@ Evaluation order is **deny → ask → allow**, first match wins.
       "Skill(litestar:*)",
       "Bash(make *)",
       "Bash(uv *)",
-      "Bash(bun *)"
+      "Bash(bun *)",
+      "Bash(git diff *)",
+      "Bash(git status *)",
+      "Bash(git log *)",
+      "Bash(flow health *)",
+      "Bash(flow inspect *)"
     ],
     "ask": [
       "Bash(curl *)",
@@ -110,23 +128,7 @@ Run `/status` in a Claude Code session to inspect the active layers.
 
 ## Google Antigravity
 
-**Mechanism:** host-owned permission engine. The `litestar` plugin uses root `plugin.json` and `agents/litestar-reviewer.md` with `readonly: true` and `disallowedTools` frontmatter lists:
-
-```yaml
-readonly: true
-tools:
-  - read_file
-  - view_file_outline
-  - view_code_item
-  - grep_search
-  - find_by_name
-  - run_command
-disallowedTools:
-  - write_file
-  - edit_file
-  - replace_file_content
-  - multi_replace_file_content
-```
+**Mechanism:** host-owned permission engine. The `litestar` plugin uses root `plugin.json` and `agents/litestar-reviewer.md` with `commandExecutionPolicy: sandbox` and `inheritMcp: false` so read-only `git diff` and `flow health` commands run inside the sandbox without network or write access. Antigravity custom agent frontmatter does not enforce `readonly` or `disallowedTools`; those fields remain for sibling harnesses.
 
 **To restrict `litestar` on Google Antigravity:** remove `~/.gemini/config/plugins/litestar` or use host permission settings for per-action control.
 
@@ -134,7 +136,9 @@ disallowedTools:
 
 ## OpenCode
 
-**Mechanism:** tri-state `permission` block in `opencode.json` (`allow`, `ask`, `deny`); per-agent `tools` map; managed-config layer for org enforcement.
+**Mechanism:** OpenCode V2 `AgentEditor` permission rule arrays in `.opencode/plugins/litestar.js`, tri-state `permission` blocks in `opencode.json` (`allow`, `ask`, `deny`), and managed-config layers for org enforcement.
+
+By default, `.opencode/plugins/litestar.js` registers `litestar-reviewer` denying `edit`, `webfetch`, `websearch`, and default `shell` (`*`) while allowing read-only `git diff*`, `git status*`, `git log*`, `flow health*`, and `flow inspect*`. Set `LITESTAR_REVIEWER_DENY_SHELL=1` to deny all `shell` actions.
 
 **Project-local example** (`opencode.json`):
 
@@ -142,11 +146,13 @@ disallowedTools:
 {
   "permission": {
     "edit": "ask",
-    "bash": {
+    "shell": {
       "*": "ask",
       "make *": "allow",
       "uv *": "allow",
       "bun *": "allow",
+      "flow health*": "allow",
+      "flow inspect*": "allow",
       "rm -rf *": "deny",
       "sudo *": "deny",
       "curl * | sh": "deny",
@@ -156,21 +162,7 @@ disallowedTools:
 }
 ```
 
-**Per-agent restrictions** (in agent frontmatter):
-
-```yaml
-mode: subagent
-tools:
-  read: true
-  grep: true
-  glob: true
-  bash: false      # this agent cannot run shell commands
-  edit: false      # ...or modify files
-```
-
 **Managed-config layer:** deployed via `ai.opencode.managed` PayloadType (macOS `.mobileconfig` — Jamf, Kandji, FleetDM). Loaded last; highest precedence. Cannot be overridden.
-
-**The `litestar` OpenCode plugin honors `managedConfig.disabledPlugins` and `managedConfig.allowedPlugins`** — early-returns `{}` if disabled. Org policy wins.
 
 ---
 
@@ -182,11 +174,22 @@ tools:
 
 ---
 
-## Cursor
+## Cursor (Grok Build)
 
-**Public deny grammar:** none documented. Cursor relies on its built-in trust model and manual marketplace review.
+Cursor documentation redirects to Grok Build (`docs.grok.com`).
+
+**Public deny grammar:** none documented. Cursor relies on its built-in trust model and manual marketplace review. Note that Cursor skips local plugin symlinks targeting directories outside `~/.cursor/plugins/local`, executes Windows hooks via PowerShell (requiring `sh` on `PATH` for `hooks/hooks-cursor.json`), and does not yet fire plugin `sessionStart` hooks in the rewritten Agents Window (editor-window chats run them).
 
 **To restrict `litestar` on Cursor:** uninstall the plugin via the Cursor command palette (`/remove-plugin`), or — for Team/Enterprise installs — use a private team marketplace with central governance.
+
+---
+
+## Windows Hook Compatibility Notes
+
+- **Claude Code on Windows:** Claude Code strips `commandWindows` and runs shell-form `command` via Git Bash (falling back to PowerShell when Git for Windows is absent, where `sh` fails). Install Git for Windows so `SessionStart` runs `hooks/session-start.sh`.
+- **Codex CLI on Windows:** Reads `commandWindows` using exact `${CLAUDE_PLUGIN_ROOT}` expansion (`hooks/session-start.ps1`).
+- **VS Code on Windows:** Reads the sibling `powershell` command key in `hooks/hooks-claude.json` (`hooks/session-start.ps1`).
+- **Cursor on Windows:** Runs `hooks/hooks-cursor.json` via PowerShell; ensure POSIX `sh` (Git for Windows) is available on `PATH` if using editor-window hooks.
 
 ---
 

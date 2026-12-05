@@ -185,6 +185,8 @@ Use `PathParameter`, `QueryParameter`, `HeaderParameter`, `CookieParameter` (for
 | `schema_component_key` | `*Parameter`, `Body` | Override the component name under `#/components/schemas/<key>` when reusable schemas are registered. |
 | `include_in_schema` | `*Parameter` | Set `False` to hide an internal query/header/cookie parameter from OpenAPI while still parsing it at runtime. |
 
+In Litestar `2.25.0`, when a parameter schema wraps a component `$ref` inside `allOf` (for example, an `Enum` or annotated component type) and leaves its own `description` unset, OpenAPI generation resolves `description` from the referenced schema in `SchemaRegistry`.
+
 ```python
 from typing import Annotated
 

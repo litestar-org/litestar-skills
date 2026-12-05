@@ -1,3 +1,4 @@
+import asyncio
 import importlib
 import importlib.util
 import inspect
@@ -8,6 +9,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, cast
 
+import msgspec
 import pytest
 import sqlglot
 import sqlspec as sqlspec_pkg
@@ -42,7 +44,12 @@ from sqlspec.adapters.aiosqlite import (
     AiosqliteDriver,
     AiosqliteDriverFeatures,
 )
+from sqlspec.adapters.psycopg import PsycopgAsyncConfig
+from sqlspec.adapters.snowflake import SnowflakeConfig, SnowflakeDriverFeatures
+from sqlspec.adapters.snowflake.adk import SnowflakeADKMemoryStore, SnowflakeADKStore
 from sqlspec.adapters.sqlite import SqliteConfig, SqliteDriver, SqliteDriverFeatures
+from sqlspec.adapters.teradata import TeradataConfig, TeradataDriverFeatures
+from sqlspec.adapters.teradata.adk import TeradataADKMemoryStore, TeradataADKStore
 from sqlspec.builder import CreateIndex, CreateTable, Merge, compile_table_ddl_results
 from sqlspec.cli import add_migration_commands, get_sqlspec_group
 from sqlspec.config import EventsConfig
@@ -73,7 +80,8 @@ from sqlspec.core.filters import (
     SearchFilter,
     normalize_cursor_keys,
 )
-from sqlspec.core.result import SQLResult
+from sqlspec.core.parameters import ParameterValidator
+from sqlspec.core.result import ArrowResult, SQLResult
 from sqlspec.core.statement import ProcessedState
 from sqlspec.data_dictionary import get_dialect_config
 from sqlspec.dialects import DB2
@@ -113,7 +121,13 @@ from sqlspec.dialects.spanner import (
     tokenize_substring,
 )
 from sqlspec.dialects.sybase import SQLAnywhere, Sybase
-from sqlspec.exceptions import AmbiguousIdentifierError, FileExistsInStorageError, SQLBuilderError
+from sqlspec.driver import SyncDriverAdapterBase
+from sqlspec.exceptions import (
+    AmbiguousIdentifierError,
+    FileExistsInStorageError,
+    ImproperConfigurationError,
+    SQLBuilderError,
+)
 from sqlspec.extensions.adk import (
     PruneReport,
     SQLSpecArtifactService,
@@ -171,6 +185,7 @@ from sqlspec.utils.fixtures import (
     load_table_fixtures_async,
     load_table_fixtures_sync,
 )
+from sqlspec.utils.schema import to_schema
 
 HAS_DB2 = importlib.util.find_spec("ibm_db") is not None
 
@@ -192,8 +207,8 @@ class UserRow:
 
 
 def test_sqlspec_067_contract() -> None:
-    """Validate sqlspec 0.74.1 core contracts and exported API surface."""
-    assert version("sqlspec") == "0.74.1"
+    """Validate sqlspec 0.74.3 core contracts and exported API surface."""
+    assert version("sqlspec") == "0.74.3"
 
     assert "sqlspec" in inspect.signature(SQLSpecPlugin).parameters
     spec = SQLSpec()
@@ -1103,6 +1118,99 @@ def test_sqlspec_071_query_builder_data_dictionary_and_extensions_contract() -> 
 
     cli_group = add_migration_commands(get_sqlspec_group())
     assert "dump-schema" in cli_group.commands
+
+
+def test_sqlspec_074_contracts(tmp_path: Path) -> None:
+    """Verify sqlspec 0.74.3 builder ergonomics, Arrow reader, T-SQL DECLARE, StorageRegistry, adapters, and schemas."""
+    pair_ordered = sql.select("u.id", "u.name").from_("users", alias="u").order_by("u.name", "desc", "u.id", "asc")
+    assert '"u"."name" DESC' in pair_ordered.build(dialect="postgres").sql
+
+    tuple_ordered = (
+        sql.select("u.id", "u.name").from_("users", alias="u").order_by(("u.name", "desc", "last"), ("u.id", "asc"))
+    )
+    assert '"u"."name" DESC NULLS LAST' in tuple_ordered.build(dialect="postgres").sql
+
+    with pytest.raises(SQLBuilderError):
+        sql.select("id").from_("users").order_by("desc")
+
+    with pytest.raises(SQLBuilderError):
+        sql.select("a = 1").from_("users")
+
+    pa: Any = importlib.import_module("pyarrow")
+    batch = pa.record_batch({"id": [1, 2], "name": ["Ada", "Lin"]})
+    reader = pa.RecordBatchReader.from_batches(batch.schema, [batch])
+    arrow_result = ArrowResult(statement=SQL("SELECT 1"), data=reader)
+    raw_reader = arrow_result.get_data()
+    assert raw_reader.read_all().num_rows == 2
+    assert len(arrow_result) == 0
+
+    pv = ParameterValidator()
+    tsql_params = pv.extract_parameters(
+        (
+            "DECLARE @cutoff DATETIME2 = GETUTCDATE(); "
+            "SELECT * FROM logs WHERE created_at >= @cutoff AND tenant_id = @tenant_id"
+        ),
+        dialect="tsql",
+    )
+    assert [param.name for param in tsql_params] == ["tenant_id"]
+
+    for method_name in ("unregister_backend", "is_backend_registered", "list_backends", "clear_backends"):
+        assert callable(getattr(StorageRegistry, method_name))
+
+    assert issubclass(SnowflakeConfig, object)
+    assert issubclass(TeradataConfig, object)
+    assert "enable_stage_parquet_load" in SnowflakeDriverFeatures.__annotations__
+    assert "query_band" in TeradataDriverFeatures.__annotations__
+    assert issubclass(SnowflakeADKStore, object)
+    assert issubclass(SnowflakeADKMemoryStore, object)
+    assert issubclass(TeradataADKStore, object)
+    assert issubclass(TeradataADKMemoryStore, object)
+
+    with pytest.raises(ImproperConfigurationError, match="PsycopgSyncConfig"):
+        PsycopgAsyncConfig(driver_features={"enable_alloydb": True})
+
+    export_sync_params = inspect.signature(export_table_fixtures_sync).parameters
+    assert {"max_shard_bytes", "max_rows_per_shard"}.issubset(export_sync_params)
+
+    resolved_tmp = tmp_path.resolve()
+    registry_any: Any = storage_registry
+    instances: dict[Any, Any] = registry_any._instances
+    instances[resolved_tmp.as_uri()] = storage_registry.get(resolved_tmp, backend="local")
+
+    async def _run_export() -> dict[str, int]:
+        cfg = AiosqliteConfig(connection_config={"database": ":memory:"})
+        try:
+            async with cfg.provide_session() as session:
+                await session.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT)")
+                await session.execute("INSERT INTO items (id, label) VALUES (1, 'a'), (2, 'b')")
+                return await export_table_fixtures_async(
+                    session,
+                    resolved_tmp,
+                    tables=["items"],
+                    compress=False,
+                    jsonl=True,
+                    max_shard_bytes=1024,
+                    max_rows_per_shard=1,
+                )
+        finally:
+            await cfg.close_pool()
+
+    exported_counts = asyncio.run(_run_export())
+    assert exported_counts == {"items": 2}
+
+    assert inspect.signature(SyncDriverAdapterBase.to_schema).parameters["normalize_nested"].default is True
+    assert inspect.signature(to_schema).parameters["normalize_nested"].default is False
+
+    class NestedChild(msgspec.Struct, rename="camel"):
+        first_name: str
+
+    class NestedParent(msgspec.Struct):
+        child: NestedChild
+
+    converted = to_schema({"child": {"first_name": "Ada"}}, schema_type=NestedParent, normalize_nested=True)
+    assert converted.child.first_name == "Ada"
+    with pytest.raises(msgspec.ValidationError):
+        to_schema({"child": {"first_name": "Ada"}}, schema_type=NestedParent)
 
 
 def _load_adapter_core_module(monkeypatch: pytest.MonkeyPatch, adapter_name: str) -> Any:

@@ -71,7 +71,7 @@ query = (
 | `.where_not_any(column, values)` | WHERE NOT (col = ANY(...)) | `.where_not_any("tag", ["blocked"])` |
 | `.group_by(*cols)` | GROUP BY | `.group_by("department")` |
 | `.having(expr)` | HAVING clause | `.having("COUNT(*) > 5")` |
-| `.order_by(*exprs)` | ORDER BY | `.order_by("created_at DESC")` |
+| `.order_by(*exprs)` | ORDER BY | `.order_by("u.name", "desc", "u.id", "asc")` |
 | `.limit(n)` | LIMIT | `.limit(20)` |
 | `.offset(n)` | OFFSET | `.offset(40)` |
 | `.distinct()` | SELECT DISTINCT | `.distinct()` |
@@ -138,9 +138,15 @@ query_on_conflict = (
     .columns("id", "name", "email")
     .values(id=1, name="Alice", email="alice@example.com")
     .on_conflict("id")
-    .do_update(name="EXCLUDED.name", email="EXCLUDED.email")
+    .do_update(name=sql.col("name", "EXCLUDED"), email=sql.col("email", "EXCLUDED"))
 )
 ```
+
+### Ordering & Projection Guardrails
+
+`.order_by()` accepts inline strings (`"created_at DESC"`), column/modifier pairs (`order_by("u.name", "desc", "u.id", "asc")`), or `(col, dir)` / `(col, dir, nulls)` tuples (`order_by(("u.name", "desc", "last"), ("u.id", "asc"))`). Leading direction modifiers without a preceding column (`order_by("desc")`) raise `SQLBuilderError` (use `sql.c("desc")` or quote the identifier for a column literally named `asc`/`desc`).
+
+`.select()` rejects leading modifiers (`sql.select("DISTINCT id")` — use `.distinct()`) and top-level boolean/comparison projections (`sql.select("a = 1")` raises `SQLBuilderError` — pass `sql.raw("a = 1")` or wrap in `CASE WHEN`).
 
 ---
 
@@ -192,7 +198,7 @@ query = (
 
 In `when_matched_then_update(...)` and `when_not_matched_then_insert(...)`, pass column references using `sql.col("col", "src")` or `sql.c.col` and raw SQL tokens using `sql.var(...)` because plain string values are bound as query parameters. Use `sql.func(name, *args, dialect=...)` for dialect-aware function calls. `from_()`, `join()`, and `into()` validate table and alias identifiers (`SQLBuilderError`), and `where_any()` / `where_exists()` require builder objects, `SQL`, or SQLGlot AST nodes rather than raw strings.
 
-`sql.upsert(table, dialect=...)` automatically generates `MERGE` (PostgreSQL 15+, Oracle, BigQuery, T-SQL, IBM Db2 via `SYSIBM.SYSDUMMY1`), `INSERT ... ON CONFLICT` (SQLite, DuckDB), or `INSERT ... ON DUPLICATE KEY UPDATE` (MySQL/MariaDB) depending on dialect capabilities.
+`sql.upsert(table, dialect=...)` automatically generates `MERGE` (PostgreSQL 15+, Oracle, BigQuery, T-SQL, IBM Db2 via `SYSIBM.SYSDUMMY1`, Teradata), `INSERT ... ON CONFLICT` (SQLite, DuckDB), or `INSERT ... ON DUPLICATE KEY UPDATE` (MySQL/MariaDB) depending on dialect capabilities. On Oracle, `Merge` sizes `JSON_TABLE` string projections by UTF-8 byte length (`len(val.encode("utf-8")) > 4000` -> `CLOB`, otherwise `VARCHAR2(4000)`).
 
 ---
 

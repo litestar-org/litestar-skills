@@ -106,7 +106,7 @@ ReportingSession = Annotated[AsyncSession, Depends(alchemy.provide_session("repo
 
 ## Service layer
 
-`alchemy.provide_service(MyService)` returns a generator dependency that:
+`alchemy.provide_service(MyService)` supports CRUD services, read-only services (`SQLAlchemyAsyncRepositoryReadService`, `SQLAlchemySyncRepositoryReadService`), query services (`SQLAlchemyAsyncQueryService`, `SQLAlchemySyncQueryService`), and `ServiceGroup`. Passing repository-only kwargs (`statement`, `error_messages`, `load`, `execution_options`, `uniquify`, `count_with_window_function`) for a `QueryService` raises `ImproperConfigurationError`. It returns a generator dependency that:
 
 1. Acquires the request-scoped session via `provide_session()`.
 2. Instantiates `MyService.new(session=...)` inside an `async with` / `with` context manager.

@@ -1,0 +1,12 @@
+[pack]
+name = "litestar-email"
+detect_dependencies = ["litestar-email"]
+languages = ["python"]
+
+[rules]
+official-fake-bypass = "scored"
+
+[fakes."litestar_email.EmailService"]
+fake = "litestar_email.InMemoryBackend / EmailConfig(backend='memory')"
+note = "Use InMemoryBackend to capture outgoing messages in tests instead of mocking SMTP or HTTP transports."
+language = "python"

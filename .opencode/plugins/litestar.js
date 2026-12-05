@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -21,6 +21,106 @@ const UPSTREAM_PACKAGES = new Set([
   "pytest-databases",
   "polyfactory",
 ]);
+
+function parseFrontmatter(markdown) {
+  const normalized = String(markdown || "").replace(/\r\n/g, "\n");
+  const match = normalized.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
+  if (!match) return { data: {}, body: normalized };
+  const data = {};
+  let currentListKey = null;
+  for (const line of match[1].split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (trimmed.startsWith("- ") && currentListKey) {
+      let item = trimmed.slice(2).trim();
+      if ((item.startsWith('"') && item.endsWith('"')) || (item.startsWith("'") && item.endsWith("'"))) {
+        item = item.slice(1, -1);
+      }
+      if (Array.isArray(data[currentListKey])) data[currentListKey].push(item);
+      continue;
+    }
+    const kv = line.match(/^([A-Za-z0-9_]+):\s*(.*)$/);
+    if (!kv) continue;
+    let val = kv[2].replace(/\s+#.*$/, "").trim();
+    if (!val) {
+      data[kv[1]] = [];
+      currentListKey = kv[1];
+      continue;
+    }
+    currentListKey = null;
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    if (val === "true") data[kv[1]] = true;
+    else if (val === "false") data[kv[1]] = false;
+    else if (val === "null") data[kv[1]] = null;
+    else data[kv[1]] = val;
+  }
+  return { data, body: match[2] };
+}
+
+function loadSkills(pluginRoot = PLUGIN_ROOT) {
+  const skillsDir = join(pluginRoot, "skills");
+  if (!existsSync(skillsDir)) return [];
+  const skills = [];
+  for (const entry of readdirSync(skillsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isDirectory()) continue;
+    const skillPath = join(skillsDir, entry.name, "SKILL.md");
+    if (!existsSync(skillPath)) continue;
+    const raw = readFileSync(skillPath, "utf8").replace(/\r\n/g, "\n");
+    const { data, body } = parseFrontmatter(raw);
+    const name = String(data.name || entry.name);
+    skills.push({
+      id: name,
+      name,
+      ...(data.description ? { description: String(data.description) } : {}),
+      path: skillPath,
+      content: body.trimStart(),
+    });
+  }
+  return skills;
+}
+
+function loadSubagents(pluginRoot = PLUGIN_ROOT) {
+  const agentsDir = join(pluginRoot, "agents");
+  if (!existsSync(agentsDir)) return [];
+  const agents = [];
+  for (const file of readdirSync(agentsDir).filter((f) => f.endsWith(".md")).sort()) {
+    const raw = readFileSync(join(agentsDir, file), "utf8");
+    const { data, body } = parseFrontmatter(raw);
+    const id = String(data.name || basename(file, ".md"));
+    const readonly = data.readonly === true || data.readonly === "true";
+    agents.push({
+      id,
+      name: id,
+      description: String(data.description ?? ""),
+      system: body.trim(),
+      readonly,
+    });
+  }
+  return agents;
+}
+
+function buildReviewerPermissions() {
+  const denyAllShell =
+    process.env.LITESTAR_REVIEWER_DENY_SHELL === "1" || process.env.LITESTAR_REVIEWER_DENY_SHELL === "true";
+  const rules = [
+    { action: "edit", resource: "*", effect: "deny" },
+    { action: "webfetch", resource: "*", effect: "deny" },
+    { action: "websearch", resource: "*", effect: "deny" },
+    { action: "shell", resource: "*", effect: "deny" },
+  ];
+  if (!denyAllShell) {
+    rules.push(
+      { action: "shell", resource: "git diff*", effect: "allow" },
+      { action: "shell", resource: "git status*", effect: "allow" },
+      { action: "shell", resource: "git log*", effect: "allow" },
+      { action: "shell", resource: "flow health*", effect: "allow" },
+      { action: "shell", resource: "flow inspect*", effect: "allow" },
+    );
+  }
+  return rules;
+}
 
 function detectWorkspace(projectDir) {
   const skills = [];
@@ -169,30 +269,44 @@ function buildContext(projectDir) {
   return `Litestar ecosystem detected in workspace (skills: ${skillList}). Load the matching skill before writing, refactoring, or reviewing code; match the project's existing stack (SQLSpec vs Advanced Alchemy, Provide vs Dishka, msgspec vs Pydantic, Zensical vs Sphinx); keep handlers, guards, dependencies, and I/O async with PEP 604 unions (T | None).`;
 }
 
-export default {
+const litestarPlugin = {
   id: "litestar",
   async setup(ctx) {
-    if (ctx?.agent?.transform) {
-      ctx.agent.transform((agents) => {
-        agents["litestar-reviewer"] = {
-          name: "litestar-reviewer",
-          description:
-            "Use when reviewing Litestar PRs/code for stack-aware DTOs, guards, DI, data services, pagination, settings, async I/O, plugins, and wire format. Not for non-Litestar reviews.",
-          promptFile: resolve(PLUGIN_ROOT, "agents/litestar-reviewer.md"),
-          mode: "subagent",
-          permissions: {
-            edit: "deny",
-            terminal: "deny",
-            web: "deny",
-          },
-        };
+    const workspaceDir = ctx?.location?.directory ?? process.cwd();
+    const skills = loadSkills();
+    const agents = loadSubagents();
+
+    if (skills.length > 0 && ctx?.skill?.transform) {
+      await ctx.skill.transform((editor) => {
+        for (const skill of skills) {
+          if (!editor.get(skill.id)) editor.add(skill);
+        }
+      });
+    }
+
+    if (agents.length > 0 && ctx?.agent?.transform) {
+      const reviewerPermissions = buildReviewerPermissions();
+      await ctx.agent.transform((editor) => {
+        for (const agent of agents) {
+          editor.update(agent.id, (item) => {
+            item.name = agent.name;
+            item.description = agent.description;
+            item.system = agent.system;
+            item.mode = "subagent";
+            if (agent.readonly) {
+              if (!Array.isArray(item.permissions)) item.permissions = [];
+              for (const rule of reviewerPermissions) {
+                item.permissions.push(rule);
+              }
+            }
+          });
+        }
       });
     }
 
     if (ctx?.session?.hook) {
-      ctx.session.hook("context", async (event) => {
-        const projectDir = ctx?.project?.path || ctx?.directory || ctx?.worktree || process.cwd();
-        const context = buildContext(projectDir);
+      await ctx.session.hook("context", async (event) => {
+        const context = buildContext(workspaceDir);
         if (context && event && Array.isArray(event.system)) {
           event.system.push({ type: "text", text: context });
         }
@@ -201,3 +315,14 @@ export default {
     }
   },
 };
+
+export {
+  buildContext,
+  buildReviewerPermissions,
+  detectWorkspace,
+  litestarPlugin,
+  loadSkills,
+  loadSubagents,
+  parseFrontmatter,
+};
+export default litestarPlugin;

@@ -428,19 +428,91 @@ These plugins ship as dedicated first-party packages in the Litestar organizatio
 
 ## Wiring Multiple Plugins
 
-Centralize plugin instantiation in a dedicated module (such as `app/server/plugins.py`) and pass the assembled list into `Litestar(plugins=[...])`:
+### Canonical Plugin Ordering
+
+Plugin `on_app_init` hooks execute in list order, so registration order controls route visibility and exception-handler precedence:
+
+1. **Runtime, logging, and data plugins first** (`GranianPlugin`, `StructlogPlugin`, `SQLAlchemyPlugin` / `SQLSpecPlugin`, `EmailPlugin`).
+2. **Route-emitting plugins next** (`SAQPlugin` / `QueuePlugin`, `AsyncAPIPlugin`, `VitePlugin`, `LitestarMCP`, `AutowirePlugin`).
+3. **`ProblemDetailsPlugin` alongside `VitePlugin`**: When combining RFC 9457 Problem Details with `VitePlugin`, register `ProblemDetailsPlugin` **after** `VitePlugin` and explicitly include both `HTTPException` and `NotFoundException` in `exception_to_problem_detail_map` so SPA/Inertia handlers do not override API Problem Details responses:
 
 ```python
-from __future__ import annotations
+from litestar.exceptions import HTTPException, NotFoundException
+from litestar.plugins.problem_details import (
+    ProblemDetailsConfig,
+    ProblemDetailsException,
+    ProblemDetailsPlugin,
+)
 
+
+def http_exc_to_problem(exc: HTTPException) -> ProblemDetailsException:
+    return ProblemDetailsException(
+        status_code=exc.status_code,
+        title=exc.detail,
+        detail=exc.detail,
+        extra=exc.extra,
+        headers=exc.headers,
+    )
+
+
+problem_details = ProblemDetailsPlugin(
+    config=ProblemDetailsConfig(
+        enable_for_all_http_exceptions=True,
+        exception_to_problem_detail_map={
+            HTTPException: http_exc_to_problem,
+            NotFoundException: http_exc_to_problem,
+        },
+    )
+)
+```
+
+1. **`SecurityPlugin` strictly last**: Register `SecurityPlugin` at the end of `plugins=[...]` so its route compiler sees every route added by `QueuePlugin`, `AsyncAPIPlugin`, `VitePlugin`, `LitestarMCP`, and `AutowirePlugin` (ensuring `exclude=[...]` and implicit `required()` cover all plugin endpoints).
+
+### PEP 562 Lazy `plugins.py` for Test Isolation
+
+Centralize plugin instances in `app/server/plugins.py` using module-level `__getattr__` and a `_reset()` helper rather than eager module-level instantiation. Tests can clear cached plugins after mutating settings or monkeypatching without import-order side effects:
+
+```python
+from functools import cache
+from typing import Any
+
+from litestar.channels import ChannelsPlugin
+from litestar.channels.backends.memory import MemoryChannelsBackend
+
+
+@cache
+def get_channels() -> ChannelsPlugin:
+    return ChannelsPlugin(
+        backend=MemoryChannelsBackend(history=60),
+        arbitrary_channels_allowed=True,
+    )
+
+
+def _reset() -> None:
+    """Clear cached plugin singletons between test cases."""
+    get_channels.cache_clear()
+
+
+def __getattr__(name: str) -> Any:
+    if name == "channels":
+        return get_channels()
+    msg = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(msg)
+```
+
+Pass the assembled plugins into `Litestar(plugins=[...])` inside `create_app()`:
+
+```python
 from advanced_alchemy.extensions.litestar import SQLAlchemyAsyncConfig, SQLAlchemyPlugin
 from litestar import Litestar
+from litestar.exceptions import HTTPException, NotFoundException
 from litestar.plugins.problem_details import ProblemDetailsConfig, ProblemDetailsPlugin
 from litestar.plugins.structlog import StructlogConfig, StructlogPlugin
 from litestar_autowire import AutowireConfig, AutowirePlugin
 from litestar_granian import GranianPlugin
 from litestar_mcp import LitestarMCP, MCPConfig
 from litestar_saq import QueueConfig, SAQConfig, SAQPlugin
+from litestar_security import SecurityConfig, SecurityPlugin
 from litestar_vite import ViteConfig, VitePlugin
 
 from app.lib.exceptions import ApplicationError, application_exception_handler
@@ -453,9 +525,6 @@ app = Litestar(
     plugins=[
         GranianPlugin(),
         StructlogPlugin(config=StructlogConfig()),
-        ProblemDetailsPlugin(
-            config=ProblemDetailsConfig(enable_for_all_http_exceptions=True),
-        ),
         SQLAlchemyPlugin(
             config=SQLAlchemyAsyncConfig(connection_string=settings.database.url),
         ),
@@ -466,8 +535,18 @@ app = Litestar(
             ),
         ),
         VitePlugin(config=ViteConfig(dev_mode=settings.debug)),
+        ProblemDetailsPlugin(
+            config=ProblemDetailsConfig(
+                enable_for_all_http_exceptions=True,
+                exception_to_problem_detail_map={
+                    HTTPException: http_exc_to_problem,
+                    NotFoundException: http_exc_to_problem,
+                },
+            ),
+        ),
         LitestarMCP(MCPConfig(name=settings.name)),
         AutowirePlugin(AutowireConfig(domain_packages=["app.domain"])),
+        SecurityPlugin(config=SecurityConfig(exclude=["^/static", "^/saq"])),
     ],
 )
 ```

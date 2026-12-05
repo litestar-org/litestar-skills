@@ -110,6 +110,9 @@ static_cfg: StaticServerConfig = plugin.get_static_server_config()
 | `executor` | `None` (env/lockfile auto-detect or `"node"`) | JS runtime (`node`, `bun`, `deno`, `yarn`, `pnpm`); resolved from `LITESTAR_VITE_RUNTIME`, `VITE_EXECUTOR`, or `detect_runtime(paths.root)` |
 | `provisioning_mode` | `"auto"` | Binary discovery policy (`"auto"`, `"wheel"`, `"nodeenv"`, `"system"`) covering PEP 425 runtime wheels (`nodejs-wheel`, `bun-wheel`, `deno`), `nodeenv`, and `PATH` (`0.33.0+`) |
 | `ssr_transport` | `"auto"` | Production SSR IPC transport (`"auto"`, `"stdio"`, `"wasm"` via `litestar-vite[wasm]`) (`0.33.0+`) |
+| `wasm_memory_limit` | `134217728` (`128 * 1024 * 1024`) | Maximum heap memory in bytes for the embedded QuickJS WASM SSR context (must be positive) (`0.34.0+`) |
+| `wasm_max_stack_size` | `1048576` (`1024 * 1024`) | Maximum call stack size in bytes for the embedded QuickJS WASM SSR context (must be positive) (`0.34.0+`) |
+| `wasm_time_limit` | `None` | Optional CPU time budget in seconds for QuickJS WASM SSR execution (falls back to `InertiaSSRConfig.timeout` or `10.0`s when `None`; must be positive when set) (`0.34.0+`) |
 | `run_command` | `None` | Custom dev command override (e.g. `["npm", "run", "dev"]`) |
 | `build_command` | `None` | Custom build command override |
 | `build_watch_command` | `None` | Custom watch-build command override |
@@ -132,11 +135,13 @@ static_cfg: StaticServerConfig = plugin.get_static_server_config()
 | `immutable_cache_headers` | `True` | Attach `Cache-Control: public, max-age=31536000, immutable` on hashed `assets/*` files (`0.33.0+`) |
 | `spa_handler` | `True` | Enable SPA catch-all route handler |
 
-`detect_runtime` and `detect_runtime_marker` (`from litestar_vite.config import detect_runtime, detect_runtime_marker`) inspect `bun.lockb`, `bun.lock`, `deno.lock`, `deno.json`, `deno.jsonc`, `pnpm-lock.yaml`, `yarn.lock`, `package-lock.json`, and `package.json#packageManager` when `executor` is unset. `RuntimeConfig.proxy_mode` accepts `"vite"`, `"proxy"`, or `None`. Legacy
+`detect_runtime` and `detect_runtime_marker` (`from litestar_vite.config import detect_runtime, detect_runtime_marker`) inspect `bun.lockb`, `bun.lock`, `deno.lock`, `deno.json`, `deno.jsonc`, `pnpm-lock.yaml`, `yarn.lock`, `package-lock.json`, and `package.json#packageManager` when `executor` is unset. `ViteConfig` also auto-enables `runtime.is_react=True` when `@vitejs/plugin-react` appears in `package.json` or React imports appear in `deno.json` / `deno.jsonc`. `RuntimeConfig.proxy_mode` accepts `"vite"`, `"proxy"`, or `None`. Legacy
 `VITE_PROXY_MODE=direct` emits `DeprecationWarning` and becomes `"vite"`.
-Browser requests stay on the Litestar origin. Configure
+Browser requests stay on the Litestar origin (`ViteProxyMiddleware` uses `httpx2` with `trust_env=False`, keeps `node_modules/.pnpm`, `node_modules/.vite`, and `.yarn` proxied while blocking `.litestar.json`, `.env*`, `.git`, and dot-prefixed final segments, and `create_hmr_target_getter` reads `<hotfile>.hmr` such as `hot.hmr` before falling back to the main hotfile). Configure
 `ExternalDevServer(target=..., command=..., build_command=..., http2=False, enabled=True)` only when a
 non-Vite frontend server owns HTML.
+
+`write_runtime_config_file` atomically persists `.litestar.json` with `0o600` permissions, carries over any stored `proxyToken` outside dev mode, and returns early without rewriting or failing `chmod` when file contents already match (supporting read-only container filesystems).
 
 ## SPAConfig
 
@@ -305,6 +310,10 @@ Also configure Vite top-level:
 | `server.hmr` | Vite 7 / 8.0 HMR network overrides; `false` disables HMR |
 | `build.outDir` | Match `bundle_dir` |
 | `build.emptyOutDir` | `true` to avoid stale assets |
+| `build.sourcemap` | Set `"hidden"` to emit `.map` files for error trackers without exposing `sourceMappingURL` comments in served bundles (`DeployConfig.include_sourcemaps=False` keeps `.map` files off public CDN uploads by default) |
+| `build.rolldownOptions.output.manualChunks` | Vite 8+ Rolldown vendor chunk splitting (`(id) => ...`); keep lazy/dynamic routes separate from monolithic vendor chunks |
+
+When Vitest shares `vite.config.ts`, guard `litestar(...)` (and `litestarViteSsrPlugin`) with `!process.env.VITEST` (for example, `plugins: [!process.env.VITEST && litestar({ input: [...] })].filter(Boolean)`) so Vitest runs do not boot Vite dev/bridge/typegen hooks.
 
 ## Env Toggles
 

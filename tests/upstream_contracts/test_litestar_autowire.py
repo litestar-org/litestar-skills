@@ -30,6 +30,9 @@ from litestar_autowire import (
     find_controllers_in_module,
     find_listeners_in_module,
 )
+from litestar_security import Principal, SecurityConfig, SecurityPlugin
+from litestar_security.providers import APIKeyConfig
+from litestar_security.testing import InMemorySecurityBackend
 
 
 class _ContractGreetingService:
@@ -282,6 +285,11 @@ async def on_account_created() -> None:
                         modules=["handlers"],
                         loader=f"{__name__}:dotted_loader_target",
                     ),
+                    AutowireLoader(
+                        name="handlers_dotted_attr",
+                        modules=["handlers"],
+                        loader=f"{__name__}.dotted_loader_target",
+                    ),
                 ],
             )
         )
@@ -292,7 +300,63 @@ async def on_account_created() -> None:
         assert response.json() == {"domain": "accounts"}
         assert app.state["autowire_domains"] == features
         assert loaded_modules == ["autowire_contract_app.domains.accounts.handlers"]
-        assert RECORDED_DOTTED_LOADS == ["autowire_contract_app.domains.accounts.handlers"]
+        assert RECORDED_DOTTED_LOADS == [
+            "autowire_contract_app.domains.accounts.handlers",
+            "autowire_contract_app.domains.accounts.handlers",
+        ]
+
+        bool_context = AutowireContext(
+            app_config=AppConfig(),
+            config=AutowireConfig(domain_packages=["autowire_contract_app.domains"]),
+            feature_packages=features,
+            controllers=[],
+            listeners=[],
+        )
+        AutowireLoader(
+            name="bool_return_ignored",
+            modules="handlers",
+            loader=lambda _mod: True,
+        ).on_autowire(bool_context)
+        assert bool_context.loaded_task_count == 0
+        assert bool_context.task_count == 0
+
+        class _DummyAPIKeyResolver:
+            async def resolve(self, claims: Any) -> Principal[str]:
+                return Principal(id=claims.subject_id, user=claims.subject_id)
+
+        backend = InMemorySecurityBackend()
+        api_key_cfg = APIKeyConfig(
+            store=backend.api_keys,
+            pepper=b"p" * 32,
+            identity_resolver=_DummyAPIKeyResolver(),
+        )
+        protected_security_cfg: SecurityConfig[str] = SecurityConfig(api_key=api_key_cfg)
+        protected_app = Litestar(
+            plugins=[
+                AutowirePlugin(
+                    AutowireConfig(domain_packages=["autowire_contract_app.domains"]),
+                ),
+                SecurityPlugin(
+                    config=protected_security_cfg,
+                ),
+            ],
+        )
+        with TestClient(app=protected_app) as protected_client:
+            assert protected_client.get("/accounts").status_code == 401
+
+        excluded_security_cfg: SecurityConfig[str] = SecurityConfig(api_key=api_key_cfg, exclude=[r"^/accounts$"])
+        excluded_app = Litestar(
+            plugins=[
+                AutowirePlugin(
+                    AutowireConfig(domain_packages=["autowire_contract_app.domains"]),
+                ),
+                SecurityPlugin(
+                    config=excluded_security_cfg,
+                ),
+            ],
+        )
+        with TestClient(app=excluded_app) as excluded_client:
+            assert excluded_client.get("/accounts").status_code == 200
 
         queue_calls: list[tuple[str, str, bool]] = []
 

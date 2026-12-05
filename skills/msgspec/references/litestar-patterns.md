@@ -95,30 +95,43 @@ await backend.publish(payload, channels=[f"orders:{order.id}:events"])
 
 ### Branch B — sqlspec not in-stack
 
-Use a plain `Encoder` singleton. msgspec natively handles UUID, datetime, date, time, Decimal,
-Enum, dataclasses, attrs classes, and Struct instances; do not duplicate those types in an
-`enc_hook`.
+Centralize JSON serialization in `myapp/utils/serialization.py` with a reusable `msgspec.json.Encoder` / `Decoder` (`to_json` / `from_json`) rather than calling `msgspec.json.encode` or `json.dumps` across modules. `msgspec` natively handles UUID, `datetime` (formatted with UTC `Z` suffix via `to_builtins` / JSON encoder, unlike `datetime.isoformat()`'s `+00:00`), `date`, `time`, `Decimal`, `Enum`, `dataclass`, `attrs`, and `Struct` instances; do not duplicate those types in an `enc_hook`.
 
 ```python
 # myapp/utils/serialization.py
-from typing import Any
+from typing import Any, overload
 
 import msgspec
 
 
 _encoder = msgspec.json.Encoder()
+_decoder = msgspec.json.Decoder()
 
 
-def to_json(value: Any) -> bytes:
-    if isinstance(value, bytes):
-        return value
-    return _encoder.encode(value)
+@overload
+def to_json(value: Any, *, as_bytes: bool = False) -> str: ...
+
+
+@overload
+def to_json(value: Any, *, as_bytes: bool = True) -> bytes: ...
+
+
+def to_json(value: Any, *, as_bytes: bool = False) -> str | bytes:
+    encoded = value if isinstance(value, bytes) else _encoder.encode(value)
+    return encoded if as_bytes else encoded.decode("utf-8")
+
+
+def from_json(data: str | bytes, *, type_: type[Any] | None = None) -> Any:
+    if type_ is None:
+        return _decoder.decode(data)
+    return msgspec.json.decode(data, type=type_)
 ```
 
-If the payload contains an unsupported custom type, add a narrow `enc_hook` that handles only
-that type and raises `NotImplementedError` for all others. If Pydantic is already in-stack and a
-Pydantic model must cross this serializer, return `value.model_dump(by_alias=True)` from that
-specific hook branch; never return a JSON string from an `enc_hook`.
+If the payload contains an unsupported custom type, add a narrow `enc_hook` that handles only that type and raises `NotImplementedError` for all others. If Pydantic is already in-stack and a Pydantic model must cross this serializer, return `value.model_dump(by_alias=True)` from that specific hook branch; never return a JSON string from an `enc_hook`.
+
+### Exact `@dataclass` Identity Check in Litestar DI (`SkipValidation`)
+
+With `from_attributes=False` (default), `msgspec.convert(sub_dc, BaseDC)` enforces exact `@dataclass` type identity and raises `ValidationError` when given a subclass instance (`Expected 'object', got 'SubDC'`). In Litestar handlers receiving dependency subclasses or custom runtime objects, wrap the injected parameter annotation with `NamedDependency[SkipValidation[...]]` (from `litestar.di` / `litestar.params`) or annotate the exact concrete class.
 
 ### Decision guide
 

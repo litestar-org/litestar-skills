@@ -10,6 +10,7 @@ import litestar_vite.ipc
 import litestar_vite.plugin
 from litestar import Litestar, get
 from litestar.config.csrf import CSRFConfig
+from litestar.testing import RequestFactory
 from litestar_vite import (
     ComponentResponse,
     DeployConfig,
@@ -53,6 +54,7 @@ from litestar_vite.inertia import (
     defer,
     error,
     except_,
+    exception_to_http_response,
     flash,
     lazy,
     merge,
@@ -77,6 +79,7 @@ from litestar_vite.plugin import (
     ViteProxyMiddleware,
     create_vite_hmr_handler,
 )
+from litestar_vite.plugin._static import BLOCKED_STATIC_METADATA_FILES, is_blocked_static_metadata_path
 from litestar_vite.scaffolding import FrameworkTemplate, TemplateContext, generate_project, get_available_templates
 from litestar_vite.scaffolding.templates import FrameworkType, get_template
 
@@ -119,6 +122,17 @@ def test_litestar_vite_032_config_contract() -> None:
     assert runtime_cfg.csp_nonce is None
     assert runtime_cfg.trusted_proxies is None
     assert runtime_cfg.extra_route_prefixes == ()
+    assert runtime_cfg.ssr_transport == "auto"
+    assert runtime_cfg.wasm_memory_limit == 128 * 1024 * 1024
+    assert runtime_cfg.wasm_max_stack_size == 1024 * 1024
+    assert runtime_cfg.wasm_time_limit is None
+    assert runtime_cfg.link_preload_headers is True
+    assert runtime_cfg.early_hints is False
+    assert runtime_cfg.immutable_cache_headers is True
+    assert config.ssr_transport == "auto"
+    assert config.link_preload_headers is True
+    assert config.early_hints is False
+    assert config.immutable_cache_headers is True
 
     sig_params = set(inspect.signature(ViteConfig).parameters)
     expected_params = {
@@ -184,6 +198,11 @@ def test_litestar_vite_032_config_contract() -> None:
     assert typegen_cfg.channels_ts_path == Path("src/generated/channels.ts")
     assert typegen_cfg.global_route is False
     assert typegen_cfg.fallback_type == "unknown"
+    assert typegen_cfg.only_routes == ()
+    assert typegen_cfg.exclude_routes == ()
+    filtered_typegen = TypeGenConfig(only_routes=("users:list",), exclude_routes=("admin:*",))
+    assert filtered_typegen.only_routes == ("users:list",)
+    assert filtered_typegen.exclude_routes == ("admin:*",)
 
     assert inspect.isclass(PaginationContainer)
 
@@ -437,6 +456,34 @@ def test_litestar_vite_032_static_server_and_html_entry_contract(tmp_path: Path)
     assert len(static_cfg.mounts) >= 1
     assert isinstance(static_cfg.mounts[0], StaticServerMount)
     assert static_cfg.mounts[0].route == "/static/assets"
+    assert {
+        "manifest.json",
+        ".vite/manifest.json",
+        "ssr-manifest.json",
+        ".vite/ssr-manifest.json",
+        ".litestar.json",
+        "hot",
+    }.issubset(BLOCKED_STATIC_METADATA_FILES)
+    assert is_blocked_static_metadata_path(".litestar.json") is True
+    assert is_blocked_static_metadata_path(".vite/manifest.json") is True
+    assert is_blocked_static_metadata_path("assets/main.1234.js") is False
+
+    app_non_inertia = Litestar(route_handlers=[], debug=False)
+    req_non_inertia = RequestFactory(app=app_non_inertia).get("/")
+    masked_non_inertia = exception_to_http_response(req_non_inertia, RuntimeError("internal-secret"))
+    assert masked_non_inertia.status_code == 500
+    assert b"internal-secret" not in bytes(masked_non_inertia.content)
+
+    app_inertia = Litestar(
+        route_handlers=[],
+        debug=False,
+        plugins=[VitePlugin(config=ViteConfig(mode="hybrid", inertia=InertiaConfig()))],
+    )
+    req_inertia = RequestFactory(app=app_inertia).get("/", headers={"X-Inertia": "true"})
+    masked_inertia = exception_to_http_response(req_inertia, RuntimeError("internal-secret"))
+    assert masked_inertia.status_code == 500
+    assert masked_inertia.media_type == "application/json"
+    assert masked_inertia.content == {"status_code": 500, "message": "Internal Server Error"}
 
     loader = ViteAssetLoader(config=cfg)
     resolved = loader.resolve_html_entry_sync("resources/widget.html", production_path=entry_file)

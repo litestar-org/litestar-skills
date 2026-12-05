@@ -220,7 +220,7 @@ user_copy: User = default_deserializer(data, User)
 
 ```python
 from typing import Any, TypeVar
-import msgpack
+import msgspec
 from advanced_alchemy.cache import CacheConfig
 from sqlalchemy import inspect as sa_inspect
 
@@ -231,12 +231,12 @@ def msgpack_serializer(model: Any) -> bytes:
     """Serialize model column values to msgpack bytes."""
     mapper = sa_inspect(model.__class__)
     data = {col.key: getattr(model, col.key) for col in mapper.columns}
-    return msgpack.packb(data)
+    return msgspec.msgpack.encode(data)
 
 
 def msgpack_deserializer(data: bytes, model_class: type[T]) -> T:
     """Deserialize msgpack bytes back to model instance."""
-    return model_class(**msgpack.unpackb(data))
+    return model_class(**msgspec.msgpack.decode(data))
 
 
 cache_config = CacheConfig(
@@ -263,11 +263,16 @@ This means code using the cache manager works identically with or without a real
 
 ## Custom Region Factory
 
-For backends not supported by dogpile (e.g., a custom in-house cache), provide a `region_factory`:
+For backends not supported by dogpile (e.g., a custom in-house cache) — or when `dogpile.cache` is not installed — provide a `region_factory`. `CacheConfig(region_factory=...)` works without `dogpile.cache`, and `advanced_alchemy.cache` exports `SyncCacheRegionProtocol`, `AsyncCacheRegionProtocol`, `NO_VALUE`, and `NullRegion`:
 
 ```python
-from advanced_alchemy.cache import CacheConfig
-from advanced_alchemy.cache.manager import SyncCacheRegionProtocol
+from advanced_alchemy.cache import (
+    AsyncCacheRegionProtocol,
+    CacheConfig,
+    NO_VALUE,
+    NullRegion,
+    SyncCacheRegionProtocol,
+)
 
 
 def my_region_factory(config: CacheConfig) -> SyncCacheRegionProtocol:
@@ -280,4 +285,4 @@ cache_config = CacheConfig(
 )
 ```
 
-The returned object must implement: `get()`, `set()`, `delete()`, `invalidate()`, and optionally `get_or_create()`.
+The returned object must implement `get()`, `set()`, `delete()`, `invalidate()`, and optionally `get_or_create()` (matching `SyncCacheRegionProtocol` or `AsyncCacheRegionProtocol`, returning `NO_VALUE` on cache miss).

@@ -90,11 +90,12 @@ ARG TARGETARCH
 ENV UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1
 
-# Non-root user matching distroless nonroot
+# Non-root user matching distroless nonroot plus writable /tmp
 RUN groupadd --system --gid 65532 nonroot \
     && useradd --no-create-home --system --uid 65532 --gid 65532 nonroot \
-    && mkdir -p /workspace/app \
-    && chown -R nonroot:nonroot /workspace
+    && mkdir -p /workspace/app /tmp-root \
+    && chmod 1777 /tmp-root \
+    && chown -R nonroot:nonroot /workspace /tmp-root
 
 # Create venv with copied Python (not symlinked; distroless has no system Python)
 RUN python -m venv --copies /workspace/app/.venv
@@ -128,6 +129,7 @@ FROM ${RUN_IMAGE} AS runtime
 ARG LITESTAR_APP="app.server.asgi:create_app"
 
 ENV PATH="/workspace/app/.venv/bin:/usr/local/bin:$PATH" \
+    TMPDIR=/tmp \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONFAULTHANDLER=1 \
@@ -135,6 +137,9 @@ ENV PATH="/workspace/app/.venv/bin:/usr/local/bin:$PATH" \
     LANG=C.UTF-8 \
     LC_ALL=C.UTF-8 \
     LITESTAR_APP="${LITESTAR_APP}"
+
+# Writable /tmp owned by nonroot (65532:65532) for Granian --log-config and temp files
+COPY --from=runtime-prep --chown=65532:65532 /tmp-root /tmp
 
 # Copy Python interpreter + stdlib
 COPY --from=runtime-prep /usr/local/lib/ /usr/local/lib/
@@ -201,3 +206,37 @@ These prevent the application from attempting database or Redis connections duri
 ## Railway compatibility
 
 This Dockerfile avoids `--mount=type=cache` (Railway's builder does not support BuildKit cache mounts). All `apt-get` and `uv` operations run without cache mounts.
+
+## Pre-Extracted PyApp in Distroless
+
+When deploying an offline PyApp onefile binary into `gcr.io/distroless/cc-debian13:nonroot`, pre-extract the runtime during the builder stage so container cold-starts skip extraction and avoid read-only filesystem failures:
+
+```dockerfile
+FROM debian:trixie-slim AS pyapp-extract
+RUN apt-get update && apt-get install -y --no-install-recommends tini ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 65532 nonroot \
+    && useradd --no-create-home --system --uid 65532 --gid 65532 nonroot \
+    && mkdir -p /app /tmp-root && chmod 1777 /tmp-root && chown -R 65532:65532 /app /tmp-root
+
+COPY dist/app /usr/local/bin/app
+RUN HOME=/app /usr/local/bin/app --help \
+    && chown -R 65532:65532 /app
+
+FROM gcr.io/distroless/cc-debian13:nonroot
+ENV HOME=/app \
+    TMPDIR=/tmp \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+COPY --from=pyapp-extract /usr/bin/tini /usr/local/bin/tini
+COPY --from=pyapp-extract /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=pyapp-extract --chown=65532:65532 /tmp-root /tmp
+COPY --from=pyapp-extract --chown=65532:65532 /app /app
+
+STOPSIGNAL SIGTERM
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/tini", "--"]
+CMD ["/app/.app/runtime/bin/python", "-m", "app.cli", "run", "--host", "0.0.0.0", "--port", "8080"]
+```
+
+Invoking the extracted Python interpreter directly (`/app/.app/runtime/bin/python -m ...`) prevents `uv pip` console-script shebang mismatches when the runtime UID (`65532:65532`) differs from the builder user, while keeping `/tmp` (`65532:65532`) + `TMPDIR=/tmp` writable for Granian temporary logging configs.
