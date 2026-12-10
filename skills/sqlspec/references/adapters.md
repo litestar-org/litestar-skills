@@ -13,13 +13,16 @@
 | BigQuery | `"bigquery"` | `bigquery` | NAMED_AT (`@name`) | `helper` | No | BQ type mapping |
 | CockroachDB Asyncpg | `"cockroach_asyncpg"` | `postgres` | NUMERIC (`$1`) | `driver` | Yes | asyncpg codecs |
 | CockroachDB Psycopg | `"cockroach_psycopg"` | `postgres` | PYFORMAT (`%s`) | `helper` | Yes | psycopg adapt |
+| Databricks | `"databricks"` | `databricks` | QMARK (`?`, default) or NAMED_COLON (`:name`) | `helper` | No | Databricks Arrow-native |
 | DuckDB | `"duckdb"` | `duckdb` | QMARK (`?`) | `helper` | No | Arrow-native |
 | IBM Db2 | `"db2"` | `db2` | QMARK (`?`) | `helper` | Both | Db2 CLI / DBI |
 | MSSQL Python | `"mssql_python"` | `tsql` | QMARK (`?`) | `helper` | No | SQL Server native |
 | MysqlConnector | `"mysqlconnector"` | `mysql` | PYFORMAT (`%s`) | `helper` | Both | MySQL native |
 | OracleDB | `"oracledb"` | `oracle` | NAMED_COLON (`:name`) | `helper` | Both | Oracle DB API |
+| Pg8000 | `"pg8000"` | `postgres` | NUMERIC (`$1`) / NAMED_COLON (`:name`) / PYFORMAT (`%s`) input → PYFORMAT (`%s`) execution | `helper` | No | PostgreSQL OID/native |
 | PSQLPy | `"psqlpy"` | `postgres` | NUMERIC (`$1`) | `helper` | Yes | Rust-backed |
 | Psycopg | `"psycopg"` | `postgres` | PYFORMAT (`%s`) | `helper` | Both | psycopg adapt |
+| PyDRDA | `"pydrda"` | `db2` | QMARK (`?`) | `helper` | Both | Db2 DRDA |
 | PyMSSQL | `"pymssql"` | `tsql` | PYFORMAT (`%s`) input, positional execution | `helper` | No | SQL Server native |
 | PyMySQL | `"pymysql"` | `mysql` | PYFORMAT (`%s`) | `helper` | No | MySQL native |
 | SAP SQL Anywhere | `"sqlanywhere"` | `sqlanywhere` | QMARK (`?`) | `helper` | No | SQL Anywhere DB-API |
@@ -42,10 +45,11 @@ Check the adapter config flags before building generic tooling:
 
 | Capability | Native adapters | Caveats |
 | --- | --- | --- |
-| Native row streaming | All adapters except `duckdb` and `spanner` | `select_stream(..., native_only=True)` rejects unsupported adapters. ADBC, Arrow ODBC, `db2`, and `mssql_python` expose native stream implementations. |
-| Native Arrow export | All adapters except `db2` and `pymssql` | Availability also requires PyArrow. `supports_arrow_streaming` is a separate capability and is not implied by native table export. For native columnar Arrow reads from Db2, use `arrow_odbc` with the IBM CLI/ODBC driver. |
-| Native Arrow import | All adapters except `bigquery`, `db2`, and `pymssql` | Check `config.storage_capabilities()` at runtime. `load_from_records()` normalizes through Arrow. |
-| ADK session/event, memory, and artifact stores | Adapter-local `adk` packages, including PostgreSQL, CockroachDB, MySQL, SQLite, Oracle, IBM Db2, DuckDB, ADBC, Arrow ODBC, SQL Server, and Spanner families | Spanner ships concrete `SpannerSyncADKArtifactStore` and `SpannerAsyncADKArtifactStore` alongside sync/async session and memory stores. BigQuery ships `BigQueryADKStore` only as an analytics-replica/telemetry path (not for live low-latency transactional session writes or memory stores). Verify the concrete store export for the selected adapter instead of inferring it from database support. |
+| Native row streaming | All adapters except `databricks`, `duckdb`, `snowflake`, and `spanner` | `select_stream(..., native_only=True)` rejects adapters where `supports_native_row_streaming` is `False`. ADBC, Arrow ODBC, `db2`, `pydrda`, `pg8000`, and `mssql_python` declare native row streaming. |
+| Native Arrow export | All adapters except `asyncmy`, `asyncpg`, `psqlpy`, and `spanner` | Availability also requires PyArrow. `pymssql` ships `PymssqlDriver.select_to_arrow()`, disambiguating all-NULL `BINARY`/`NUMBER` columns via `sys.dm_exec_describe_first_result_set` when `arrow_schema` is omitted. |
+| Native Arrow import | All adapters except `asyncmy`, `bigquery`, `db2`, `pg8000`, `pydrda`, and `spanner` | Check `config.storage_capabilities()` at runtime. `load_from_records()` normalizes through Arrow. |
+| Arrow streaming | `adbc`, `arrow_odbc`, `bigquery`, `databricks`, `duckdb`, `mssql_python`, `oracledb`, `snowflake` | Advertised by `supports_arrow_streaming=True`; separate from native table export. |
+| ADK session/event, memory, and artifact stores | Adapter-local `adk` packages across all 27 adapter families (including `pg8000`, `pydrda`, and `databricks`) | Spanner ships concrete `SpannerSyncADKArtifactStore` and `SpannerAsyncADKArtifactStore` alongside sync/async session and memory stores. BigQuery ships `BigQueryADKStore` only as an analytics-replica/telemetry path (not for live low-latency transactional session writes or memory stores). Verify the concrete store export for the selected adapter instead of inferring it from database support. |
 | Event transports | PostgreSQL: `notify`, `notify_queue`, `poll_queue`; Oracle: `aq`, `txeventq`, `poll_queue`; others: `poll_queue` | Retired names `listen_notify`, `listen_notify_durable`, and `table_queue` raise configuration errors. |
 | Cloud job/session controls | `bigquery`, `spanner` | BigQuery controls live in `BigQueryConfig.driver_features`; Spanner controls live in `SpannerSyncConfig.driver_features` / `SpannerAsyncConfig.driver_features`, per-call kwargs, and `provide_session()` / `provide_write_session()` / `provide_replica_session()`. |
 
@@ -72,6 +76,7 @@ Check the adapter config flags before building generic tooling:
 - **asyncpg**: Best throughput, native JSON/UUID, and PostgreSQL COPY ingest. Use for high-performance async apps.
 - **psycopg**: Broadest compatibility, sync + async, PgBouncer-friendly. Use when you need sync or connection pooling.
 - **psqlpy**: Rust-backed async driver. Use when you want Rust performance with Python ergonomics.
+- **pg8000**: Pure-Python, `libpq`-free synchronous PostgreSQL adapter (`sqlspec[pg8000]`) with Cloud SQL and AlloyDB Python Connector support, `COPY` streaming, Arrow export, RLS tenant isolation, and Litestar/Events/ADK stores.
 - **cockroach_asyncpg / cockroach_psycopg**: CockroachDB-specific. Built-in retry logic for serialization conflicts (`40001`), follower reads.
 
 ### MySQL
@@ -84,6 +89,7 @@ Check the adapter config flags before building generic tooling:
 
 - **oracledb**: Thin/Thick sync + async Oracle Database adapter with native JSON/OSON, LOB materialization defaults, and AQ/TxEventQ event transports.
 - **db2**: Sync (`Db2SyncConfig`) and async (`Db2AsyncConfig`) IBM Db2 LUW 11.5+ adapter built on `ibm_db` (`ibm_db_dbi`). Pair with `arrow_odbc` when columnar Arrow reads are required.
+- **pydrda**: Pure-Python sync (`PydrdaSyncConfig`) and native async (`PydrdaAsyncConfig`, via `drda.aio`) IBM Db2 DRDA adapter (`sqlspec[pydrda]`) requiring no `ibm_db` or IBM Data Server Driver. Supports RCAC/global-variable tenant isolation, Arrow export, row streaming, and Litestar/Events/ADK stores.
 - **sybase / sqlanywhere**: Sync adapters for SAP Adaptive Server Enterprise (`SybaseSyncConfig`, `SybaseSyncDriver` in `sqlspec.adapters.sybase`) and SAP SQL Anywhere (`SqlAnywhereSyncConfig`, `SqlAnywhereSyncDriver` in `sqlspec.adapters.sqlanywhere`), paired with first-party `Sybase` and `SQLAnywhere` SQLGlot dialects (`sqlspec.dialects.sybase`) and Litestar, Events, and ADK extension stores.
 
 ### SQLite
@@ -94,6 +100,7 @@ Check the adapter config flags before building generic tooling:
 ### Cloud / Analytical
 
 - **bigquery**: Google BigQuery jobs API (requires `commit_mode="manual"` in web framework extensions). Use Storage Read API for large Arrow datasets.
+- **databricks**: `DatabricksConfig` / `DatabricksDriver` (`sqlspec[databricks]`) for Databricks SQL Warehouses with Unity Catalog reflection, Volumes Parquet staging, `catalog_schema` tenancy, Arrow/Parquet streaming, and async warehouse query methods.
 - **snowflake**: `SnowflakeConfig` / `SnowflakeDriver` (`sqlspec[snowflake]`) for Snowflake data cloud via `snowflake-connector-python`.
 - **spanner**: Google Cloud Spanner with proto-based types and native read-replica sessions (`provide_replica_session`). Globally distributed.
 - **teradata**: `TeradataConfig` / `TeradataDriver` (`sqlspec[teradata]`) for Teradata Vantage using the `vantage` SQLGlot dialect and query band helpers (`format_query_band`).
@@ -102,7 +109,7 @@ Check the adapter config flags before building generic tooling:
 
 ### Read Replicas & Pool Resilience
 
-All 24 adapters support `ReplicaGroup` / `ReplicaSpec` read-replica configurations with `provide_replica_session()`, `provide_routing_session()`, `RoutingContext`, and `SQLSpecRoutingMiddleware` (including HMAC-signed read-after-write primary pinning via `sign_primary_pin` / `verify_primary_pin`). `AsyncpgDriverFeatures` and `PyMysqlDriverFeatures` also expose transient connector retry knobs (`connector_retry_count=3`, `connector_retry_delay=0.5`, `connector_retry_max_delay=5.0`) and `reset_session_on_release`.
+All 27 adapters support `ReplicaGroup` / `ReplicaSpec` read-replica configurations with `provide_replica_session()`, `provide_routing_session()`, `RoutingContext`, and `SQLSpecRoutingMiddleware` (including HMAC-signed read-after-write primary pinning via `sign_primary_pin` / `verify_primary_pin`). `AsyncpgDriverFeatures`, `PyMysqlDriverFeatures`, and `Pg8000DriverFeatures` also expose transient connector retry knobs (`connector_retry_count=3`, `connector_retry_delay=0.5`, `connector_retry_max_delay=5.0`) and `reset_session_on_release`.
 
 ### Testing
 
@@ -123,19 +130,20 @@ All 24 adapters support `ReplicaGroup` / `ReplicaSpec` read-replica configuratio
   - **GizmoSQL (`adbc-driver-gizmosql`)**: `gizmosql://` / `gizmo://` URIs or `driver_name="gizmosql"` / `"gizmo"`, preferring `adbc_driver_gizmosql.dbapi.connect` when installed with fallback to `adbc_driver_flightsql.dbapi.connect`. Supports `auth_type="external"` (`adbc.gizmosql.auth_type`) for OAuth/SSO and `gizmosql_backend="duckdb" | "sqlite"` dialect selection.
   - **Quack (`adbc-driver-quack`)**: `quack://` / `quack+tls://` URIs or `driver_name="quack"`, resolved via `adbc_driver_quack.dbapi.connect` with `token` (`adbc.quack.token`) authentication for remote DuckDB `quack` servers.
 - FlightSQL supports TLS/mTLS, RPC timeouts, message size, cookies, and headers via connection parameters (with native `db_kwargs` taking precedence).
+- **Clone pooling (`AdbcConnectionPool`)**: supports `adbc-driver-postgresql>=1.12.0` (`reset_mode="postgres"`), plus `adbc-driver-snowflake>=1.11.0`, `adbc-driver-sqlite>=1.12.0` (skips unshared in-memory URIs), `duckdb>=1.0.0`, `adbc-driver-flightsql>=1.12.0`, `adbc-driver-oracle>=1.0.0`, and `adbc-driver-db2>=0.3.0` (`reset_mode="rollback"`). Pooled DuckDB connections call `disable_adbc_duckdb_profiling(connection)` before release.
 
 ### AsyncPG, Psycopg & PostgreSQL Extension Dialects
 
 - **AsyncPG native JSONB (`bytes` / objects vs `str`)**: With `enable_json_codecs=True` (default), pass Python `dict`/`list` objects or raw JSON `bytes` (`b'{"k":1}'`). Passing a pre-dumped JSON `str` causes `asyncpg`'s binary `jsonb` encoder to double-encode it as a JSON string literal.
 - **Psycopg `autocommit=False` & AlloyDB**: Outside framework middleware, psycopg3 defaults to `autocommit=False`, so a standalone DML statement inside `async with config.provide_session() as db:` opens an implicit transaction and rolls back on exit unless you call `await db.commit()`, wrap writes in `async with db.transaction():`, or set `connection_config={"autocommit": True}`. Passing `driver_features={"enable_alloydb": True}` to `PsycopgAsyncConfig` raises `ImproperConfigurationError` (`enable_alloydb` is sync-only on `PsycopgSyncConfig`).
-- **Modular PostgreSQL extension probing**: on first connection, PostgreSQL adapters (`asyncpg`, `psycopg`, `psqlpy`) probe `pg_extension` for enabled extensions (`enable_pgvector=True` -> `"vector"`, `enable_paradedb=True` -> `"pg_search"`, `enable_pg_textsearch=True` -> `"pg_textsearch"`) via `build_postgres_extension_probe_names()` and `resolve_postgres_extension_state()`.
+- **Modular PostgreSQL extension probing**: on first connection, PostgreSQL adapters (`asyncpg`, `psycopg`, `psqlpy`, `pg8000`) probe `pg_extension` for enabled extensions (`enable_pgvector=True` -> `"vector"`, `enable_paradedb=True` -> `"pg_search"`, `enable_pg_textsearch=True` -> `"pg_textsearch"`) via `build_postgres_extension_probe_names()` and `resolve_postgres_extension_state()`.
 - When detected, the statement dialect promotes automatically from `"postgres"` to `"paradedb"` (`ParadeDB`), `"pg_textsearch"` (`PGTextSearch`, supporting the `<@>` BM25 ranking operator and pgvector operators), or `"pgvector"` (`PGVector`). All custom dialects are exported from `sqlspec.dialects` (`DB2`, `PGTextSearch`, `PGVector`, `ParadeDB`, `SQLAnywhere`, `Spangres`, `Spanner`, `Sybase`).
 
 ### Connection Parameter Aliases & DSN Normalization
 
 Every adapter normalizes common `connection_config` parameter aliases and DSN strings (via adapter `build_connection_config` and `sqlspec.utils.config_tools` helpers `normalize_connection_config`, `parse_mysql_dsn`, and `parse_odbc_connection_string`):
 
-- **PostgreSQL / CockroachDB (`asyncpg`, `psycopg`, `psqlpy`, `cockroach_*`)**: normalizes `dsn` / `conninfo` / `url` / `connection_string`, `database` / `dbname` / `db`, and `user` / `username` into the driver's native keyword arguments.
+- **PostgreSQL / CockroachDB (`asyncpg`, `psycopg`, `psqlpy`, `pg8000`, `cockroach_*`)**: normalizes `dsn` / `conninfo` / `url` / `connection_string`, `database` / `dbname` / `db`, and `user` / `username` into the driver's native keyword arguments.
 - **SQLite / DuckDB (`sqlite`, `aiosqlite`, `duckdb`)**: normalizes `database` / `path` / `uri` / `dsn` and strips `sqlite://` or `duckdb://` URI prefixes when appropriate.
 - **MySQL (`asyncmy`, `aiomysql`, `pymysql`, `mysqlconnector`)**: parses `mysql://` DSNs (`parse_mysql_dsn`) and normalizes `user` / `username`, `password` / `passwd`, `database` / `db`.
 - **IBM Db2 (`db2`)**: `Db2ConnectionParams` (`database`, `hostname`, `port`, `protocol`, `user`, `password`, `current_schema`, `security`, `ssl_server_certificate`, `authentication`, `connect_timeout`, `autocommit`, `dsn`, `extra`) renders IBM CLI keywords (`DATABASE`, `HOSTNAME`, `PORT`, `PROTOCOL`, `UID`, `PWD`, `CURRENTSCHEMA`, `SECURITY`, `SSLSERVERCERTIFICATE`, `AUTHENTICATION`, `CONNECTTIMEOUT`) or parses `KEY=VALUE;...` strings and `db2://...` URLs via `build_connection_config`.
@@ -185,11 +193,29 @@ Every adapter normalizes common `connection_config` parameter aliases and DSN st
 ### SQL Server / Sybase / SQL Anywhere (`mssql_python`, `pymssql`, `sybase`, `sqlanywhere`)
 
 - Parameter scanning for `tsql`, `mssql`, `sqlserver`, `sybase`, `ase`, and `sqlanywhere` detects `DECLARE @var ...` declarations outside strings, comments, and quoted identifiers and preserves `@var` references instead of rewriting them as bind placeholders.
+- `sqlspec.adapters.pymssql.core` and `sqlspec.adapters.sybase.core` replace `escape_literal_percent` with `has_literal_percent`, `prepare_execution_statement`, `prepare_execute_many_statement`, and `resolve_column_types` (`pymssql.core` also exports `describe_tsql_column_types`). `PymssqlDriver.select_to_arrow()` queries `sys.dm_exec_describe_first_result_set` once when `arrow_schema` is omitted and any column has an ambiguous `BINARY`/`NUMBER` type code with all `None` values.
+
+### Pure-Python PostgreSQL (`sqlspec.adapters.pg8000`)
+
+- Requires `sqlspec[pg8000]` (`pg8000>=1.31.5`). Sync-only adapter exporting `Pg8000Config`, `Pg8000Driver`, `Pg8000ConnectionPool`, `Pg8000DataDictionary`, `Pg8000RLSStrategy`, `Pg8000TenantLease`, `Pg8000ConnectionParams`, `Pg8000PoolParams`, and `Pg8000DriverFeatures`.
+- Accepts `$1` / `:name` / `%s` input and compiles to `PYFORMAT` (`%s`) execution. Supports mutually exclusive Cloud SQL (`enable_cloud_sql`, `cloud_sql_instance`, `cloud_sql_enable_iam_auth`, `cloud_sql_ip_type`) and AlloyDB (`enable_alloydb`, `alloydb_instance_uri`, `enable_alloydb_iam_auth`, `alloydb_ip_type`, `enable_alloydb_columnar`) Python connectors with `connector_retry_count=3`, `connector_retry_delay=0.5`, and `connector_retry_max_delay=5.0`.
+- Supports `tenant_strategy="rls"` (requires `pooler_mode="session"`), `direct_dsn`, `reset_session_on_release`, `supports_native_arrow_export=True`, `supports_native_arrow_import=False`, `supports_native_row_streaming=True`, and stores `Pg8000Store`, `Pg8000EventQueueStore` (`poll_queue`), `Pg8000ADKStore`, and `Pg8000ADKMemoryStore`.
+
+### Databricks SQL Warehouse (`sqlspec.adapters.databricks`)
+
+- Requires `sqlspec[databricks]` (`databricks-sql-connector>=4.0.0`, `pyarrow>=14.0.1`). Sync-only adapter exporting `DatabricksConfig`, `DatabricksDriver`, `DatabricksConnectionPool`, `DatabricksSyncDataDictionary`, `DatabricksSyncMigrationTracker`, `DatabricksCatalogSchemaStrategy`, `DatabricksConnectionParams`, `DatabricksPoolParams`, and `DatabricksDriverFeatures`.
+- `DatabricksConfig` sets `supports_transactions=False`, `supports_transactional_ddl=False`, `supports_native_arrow_export=True`, `supports_native_arrow_import=True`, `supports_arrow_streaming=True`, `supports_native_parquet_export=True`, and `supports_native_parquet_import=True`. Supports `paramstyle="qmark"` (default) or `"named"`, `databricks://` DSNs, PAT / `databricks-oauth` / `oauth-m2m` / `credentials_provider`, `tenant_strategy="catalog_schema"`, and async warehouse calls (`execute_async_query`, `fetch_async_query_result`, `cancel_query`).
+- Unity Catalog Volumes Parquet staging is controlled by `enable_volume_staging=True`, `staging_volume_path="/Volumes/..."`, and `stage_parquet_threshold_rows=1000`. Extension stores: `DatabricksStore`, `DatabricksEventQueueStore` (`poll_queue`), `DatabricksADKStore`, and `DatabricksADKMemoryStore`.
 
 ### Snowflake & Teradata (`snowflake`, `teradata`)
 
-- `SnowflakeConfig` (`sqlspec.adapters.snowflake`) supports `SnowflakeDriverFeatures` (`enable_lowercase_column_names`, `enable_stage_parquet_load`, `stage_parquet_threshold_rows`, `enable_json_deserialization`, `enable_query_tag_correlation`, `enable_events`, `events_backend`, `tenant_strategy`) and ships `SnowflakeADKStore` / `SnowflakeADKMemoryStore` in `sqlspec.adapters.snowflake.adk`.
+- `SnowflakeConfig` (`sqlspec.adapters.snowflake`) supports `SnowflakeDriverFeatures` (`enable_lowercase_column_names`, `enable_stage_parquet_load`, `stage_parquet_threshold_rows`, `enable_json_deserialization`, `enable_query_tag_correlation`, `enable_events`, `events_backend`, `tenant_strategy`) and ships `SnowflakeADKStore` / `SnowflakeADKMemoryStore` in `sqlspec.adapters.snowflake.adk`. `sqlspec.adapters.snowflake.core` exports `escape_literal_percent` for client-side `pyformat`/`format` binding.
 - `TeradataConfig` (`sqlspec.adapters.teradata`) supports `TeradataDriverFeatures` (`arraysize`, `enable_lowercase_column_names`, `enable_fastexport`, `enable_fastload`, `query_band`, `enable_events`, `events_backend`) and ships `TeradataADKStore` / `TeradataADKMemoryStore` in `sqlspec.adapters.teradata.adk`.
+
+### IBM Db2 DRDA (`sqlspec.adapters.pydrda`)
+
+- Requires `sqlspec[pydrda]` (`pydrda>=0.6.4`). Pure-Python sync and native async (`drda.aio`) adapter using the `db2` dialect and `?` (`QMARK`) binding without `ibm_db`. Exports `PydrdaSyncConfig`, `PydrdaAsyncConfig`, `PydrdaSyncDriver`, `PydrdaAsyncDriver`, `PydrdaSyncDataDictionary`, `PydrdaAsyncDataDictionary`, `PydrdaSyncGlobalVariableStrategy`, `PydrdaAsyncGlobalVariableStrategy`, `PydrdaConnectionParams`, `PydrdaPoolParams`, `PydrdaAsyncPoolParams`, and `PydrdaDriverFeatures`.
+- Defaults `autocommit=True` and `enable_lowercase_column_names=True`, supports `tenant_strategy="rcac"` / `"global_variable"`, `supports_native_arrow_export=True`, `supports_native_arrow_import=False`, `supports_native_row_streaming=True`, and stores `PydrdaSyncStore`/`PydrdaAsyncStore`, `PydrdaSyncEventQueueStore`/`PydrdaAsyncEventQueueStore`, `PydrdaSyncADKStore`/`PydrdaAsyncADKStore`, and `PydrdaSyncADKMemoryStore`/`PydrdaAsyncADKMemoryStore`.
 
 ### IBM Db2 (`sqlspec.adapters.db2` & `sqlspec.dialects.db2`)
 

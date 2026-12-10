@@ -24,6 +24,7 @@ from advanced_alchemy.base import (
 )
 from advanced_alchemy.mixins import (
     AuditColumns,
+    AuditColumnsIndexed,
     BigIntPrimaryKey,
     IdentityPrimaryKey,
     NanoIDPrimaryKey,
@@ -250,6 +251,25 @@ class ExternalRecord(DefaultBase, AuditColumns):
 
 - `created_at`: set automatically on insert
 - `updated_at`: set automatically on insert and every update
+
+### AuditColumnsIndexed
+
+Subclass of `AuditColumns` (`advanced_alchemy.mixins` and `advanced_alchemy.extensions.litestar.mixins`) that adds `index=True` on both `created_at` and `updated_at` for tables queried or sorted by audit timestamps.
+
+```python
+from advanced_alchemy.base import UUIDBase
+from advanced_alchemy.mixins import AuditColumnsIndexed
+from sqlalchemy.orm import Mapped, mapped_column
+
+
+class AuditEvent(UUIDBase, AuditColumnsIndexed):
+    """Event model with indexed created_at and updated_at columns."""
+
+    __tablename__ = "audit_event"
+    action: Mapped[str] = mapped_column()
+```
+
+Note: `SentinelKwargs` in `advanced_alchemy.mixins.sentinel` is deprecated in `1.13.0` (removed in `2.0.0`).
 
 ### SlugKey
 

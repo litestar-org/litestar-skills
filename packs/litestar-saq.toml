@@ -1,0 +1,9 @@
+[pack]
+name = "litestar-saq"
+detect_dependencies = ["litestar-saq"]
+languages = ["python"]
+
+[rules]
+runtime-imports-testing = "required"
+per-call-awaitable-branch = "required"
+no-future-annotations = "advisory"

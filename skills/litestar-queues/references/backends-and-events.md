@@ -35,33 +35,81 @@ queue_config = QueueConfig(
 )
 ```
 
-`task_dependency_provider` enters an async context manager for each attempt, merges the yielded mapping into task keyword arguments, and guarantees clean exit on success, error, timeout, or cancellation.
+`task_dependency_provider` enters an async context manager for each attempt, merges the yielded mapping into task keyword arguments, and guarantees clean exit on success, error, timeout, or cancellation. Explicit positional and keyword arguments passed to `enqueue()` take precedence over provider and resolver keys, while `_task_context` remains authoritative over positional collisions. Providers may implement `dependency_parameter_names(task)` to exclude attempt-injected parameters from stored payloads and `unique_by="arguments"` identity; passing those declared parameters explicitly to `enqueue()` raises `TypeError`.
 
-When the application uses **Dishka**, task handlers can either receive dependencies from `task_dependency_provider` or resolve an async `Scope.REQUEST` container that reuses an active in-process request container (`request_container_var.get()`) when running inline and opens a fresh worker scope when running in an external worker:
+When the application uses **Dishka**, install `litestar-queues[dishka]` (`dishka>=1.10.1,<2`) and use the first-party integration in `litestar_queues.integrations.dishka`:
 
 ```python
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from dishka import AsyncContainer, Scope
+from dishka import FromDishka, Provider, Scope, make_async_container
+from dishka.integrations.litestar import inject, setup_dishka
+from litestar import Litestar, post
+from litestar.params import FromPath
 
-from app.config.ioc import get_worker_container, request_container_var
+from litestar_queues import QueueConfig, QueuePlugin, QueueService, WorkerConfig, task
+from litestar_queues.integrations.dishka import (
+    DishkaTaskDependencyProvider,
+    QueueServiceProvider,
+    get_current_app_container,
+    get_current_task_container,
+)
 
 
-@asynccontextmanager
-async def resolve_task_container() -> AsyncIterator[AsyncContainer]:
-    active = request_container_var.get()
-    if active is not None:
-        yield active
-        return
-    container = get_worker_container()
-    async with container(scope=Scope.REQUEST) as request_container:
-        token = request_container_var.set(request_container)
+class GreetingService:
+    """Application service resolved per task attempt."""
+
+    def format(self, name: str) -> str:
+        return f"Hello, {name}"
+
+
+@task("greetings.send")
+async def send_greeting(name: str, *, service: FromDishka[GreetingService]) -> str:
+    """Resolve FromDishka parameters in a fresh attempt scope."""
+    _ = (get_current_task_container(), get_current_app_container())
+    return service.format(name)
+
+
+@post("/greet/{name:str}")
+@inject
+async def enqueue_greeting(name: FromPath[str], queue: FromDishka[QueueService]) -> dict[str, str]:
+    """Enqueue a task using the Dishka-provided QueueService."""
+    result = await queue.enqueue(send_greeting, name)
+    return {"task_id": str(result.id)}
+
+
+def build_dishka_app() -> Litestar:
+    dependencies = DishkaTaskDependencyProvider(scope=Scope.REQUEST)
+    queue_plugin = QueuePlugin(
+        QueueConfig(
+            queue_backend="memory",
+            worker=WorkerConfig(placement="asgi"),
+            task_dependency_provider=dependencies,
+        )
+    )
+    services = Provider()
+    services.provide(GreetingService, scope=Scope.APP)
+    container = make_async_container(services, QueueServiceProvider(queue_plugin))
+
+    @asynccontextmanager
+    async def dishka_lifespan(_app: Litestar) -> AsyncIterator[None]:
         try:
-            yield request_container
+            yield
         finally:
-            request_container_var.reset(token)
+            await container.close()
+
+    app = Litestar(route_handlers=[enqueue_greeting], plugins=[queue_plugin], lifespan=[dishka_lifespan])
+    setup_dishka(container, app)
+    dependencies.bind(container)
+    return app
 ```
+
+- `DishkaTaskDependencyProvider(scope=Scope.REQUEST, container_factory=None)` opens a fresh child container per attempt, invalidates the active `ContextVar` containers during teardown, and reuses `dishka.integrations.base.default_parse_dependency` (matching standard and deprecated Dishka markers).
+- It resolves quoted inner forward references (such as `FromDishka["Service"]` and `FromDishka[list["Service"]]`) and class-callable `__init__` globals while skipping `Literal[...]` string arguments; unresolved references raise `QueueConfigurationError`.
+- For standalone workers (`placement="server"` or `"external"`), pass `container_factory=make_container`: the factory runs lazily on the first task attempt in the worker process and closes on queue shutdown. A root supplied through `bind(container)` remains caller-owned.
+- `QueueServiceProvider(queue_plugin, scope=Scope.REQUEST)` exposes `QueueService` and `QueueEventProducer` via `queue_plugin.get_running_service()` and raises `RuntimeError` outside the running lifecycle. Helpers can call `get_current_task_container()` and `get_current_app_container()` inside an attempt.
+- The `litestar-autowire` `queues` integration discovers task modules while `QueuePlugin` owns `task_dependency_provider`.
 
 `error_sanitizer` converts a raw exception into the task's persisted error string. `stale_requeue_priority` controls priority on stale task recovery (`"preserve"`, an `int`, or a `Callable[[int], int]`).
 
@@ -74,7 +122,12 @@ async def resolve_task_container() -> AsyncIterator[AsyncContainer]:
 - `terminal_retention=None` / `terminal_check_interval=300.0`: worker-side terminal record cleanup age (inherits `SQLSpecBackendConfig.terminal_ttl` when `None`).
 - `run_app_lifespan=True`: controls whether `QueuePlugin.open_worker_service(app)` and `QueuePlugin.standalone_app_lifespan(app)` enter `app.lifespan()` for standalone workers, consumers, and maintenance runners.
 
-When mounting live task events with `QueueEventsConfig`, register `ChannelsPlugin(backend=..., arbitrary_channels_allowed=True)` **before** `QueuePlugin` in `Litestar(plugins=[...])` so lifespan shutdown exits in valid LIFO order.
+When mounting live task events with `QueueEventsConfig`, register `ChannelsPlugin(backend=..., arbitrary_channels_allowed=True)` **before** `QueuePlugin` in `Litestar(plugins=[...])` so lifespan shutdown exits in valid LIFO order:
+
+- A registered `ChannelsPlugin` in `app.plugins` **and any backend instance wrapped by it** remain owned by Litestar (no duplicate startup/shutdown; misordered registration fails fast under `placement="asgi"`).
+- A bare Channels backend (such as `MemoryChannelsBackend(history=100)`) or an unregistered `ChannelsPlugin` passed via `QueueEventsConfig(channels=...)` is started and stopped by `QueuePlugin`.
+- An unwrapped `MemoryChannelsBackend` passed to `QueueEventsConfig(channels=...)` under `placement="server"` is rejected at startup with `QueueConfigurationError`.
+- `QueuePlugin` publishes the running service and `observability_runtime` state only after `QueueService.open()` completes, clears plugin references upfront during teardown, cancels the worker task if `Worker.stop()` raises, closes `QueueService`, and clears the global default service only when it still matches the closing instance.
 
 ```python
 from typing import Any, Literal
@@ -167,7 +220,7 @@ def build_web_app(sqlspec_config: Any) -> Litestar:
     return Litestar(plugins=[channels, queue_plugin])
 ```
 
-Use `async with queue_plugin.open_worker_service(app) as service:` (or `standalone_app_lifespan`) when running custom worker loops or maintenance scripts that depend on Litestar lifespan resources.
+Use `async with queue_plugin.open_worker_service(app) as service:` (or `standalone_app_lifespan`) when running custom worker loops or maintenance scripts that depend on Litestar lifespan resources. Check `queue_plugin.get_running_service()` (or `service.is_open`) when integrating external DI providers against the active worker or application service.
 
 ## SQLSpec Backend
 
@@ -234,7 +287,7 @@ redis_queue = QueueConfig(
 )
 ```
 
-Compose `QueueTaskModelMixin`, `QueueEventHistoryModelMixin`, `QueueMaintenanceModelMixin`, and `QueueTaskReservationModelMixin` (`litestar_queues.backends.advanced_alchemy`) for custom ORM models. Use `ValkeyBackendConfig` (`litestar_queues.backends.valkey`) for Valkey; call `await backend.rebuild_maintenance_indexes()` after key backfill.
+Compose `QueueTaskModelMixin`, `QueueEventHistoryModelMixin`, `QueueMaintenanceModelMixin`, and `QueueTaskReservationModelMixin` (`litestar_queues.backends.advanced_alchemy`; requires `advanced-alchemy>=1.13.0b2` and `sqlalchemy>=2.0.41`) for custom ORM models. Use `ValkeyBackendConfig` (`litestar_queues.backends.valkey`) for Valkey; call `await backend.rebuild_maintenance_indexes()` after key backfill.
 
 ## Events, Logging, Progress, and Event History Queries
 

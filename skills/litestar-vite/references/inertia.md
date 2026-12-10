@@ -49,7 +49,7 @@ Inertia bridges server-side routing with client-side rendering:
 
 ## Python Backend Setup
 
-`ViteConfig(inertia=True)` enables `InertiaConfig()` with defaults. Pass an `InertiaConfig` instance to customize shared props, redirects, script-element bootstrap, Precognition, TypeGen, or SSR. Register one `VitePlugin` — do not register a standalone `InertiaPlugin` alongside `VitePlugin`.
+`ViteConfig(inertia=True)` enables `InertiaConfig()` with defaults. Pass an `InertiaConfig` instance to customize shared props, redirects, script-element bootstrap, Precognition, TypeGen, or SSR. Register one `VitePlugin` — do not register a standalone `InertiaPlugin` alongside `VitePlugin`. In `0.36.0+` (`litestar>=2.25.0`), `InertiaMiddleware` subclasses `litestar.middleware.ASGIMiddleware` (`scopes = (ScopeType.HTTP,)`); when wiring it manually, pass `InertiaMiddleware()` directly instead of `DefineMiddleware` or the bare class. Schema-hidden Inertia pages (`include_in_schema=False`) can opt into inline prop-type export via handler-level `opt={"litestar_vite_route": "<handler-name>"}` matching `name=` (`0.35.0+`).
 
 ```python
 from litestar import Litestar

@@ -26,9 +26,11 @@ In dev mode:
 7. The browser opens the HMR WebSocket against Litestar; Litestar proxies it
    to Vite.
 
-This single-port ASGI contract (`ViteProxyMiddleware` + `/static/vite-hmr`, implemented with AnyIO byte-streaming and `httpx2` in `0.32.0+`/`0.33.0+`) is the supported development path across `spa`, `hybrid`, and `template` modes. Legacy
-`VITE_PROXY_MODE=direct` warns and becomes `"vite"`; `"direct"` is not a valid
-`RuntimeConfig.proxy_mode`. When splitting HMR ports in framework mode, `create_hmr_target_getter` checks the `<hotfile>.hmr` sibling file (e.g. `hot.hmr`) before falling back to the main hotfile. `ViteProxyMiddleware` also passes through `node_modules/.pnpm`, `node_modules/.vite`, and `.yarn` requests while blocking `.litestar.json`, `.env*`, `.git`, and dot-prefixed final segments.
+This single-port ASGI contract (`ViteProxyMiddleware` + `/static/vite-hmr`, implemented with AnyIO byte-streaming and `httpx2` in `0.32.0+`/`0.33.0+`) is the supported development path across `spa`, `hybrid`, and `template` modes. In `0.36.0+` (`litestar>=2.25.0`), `ViteProxyMiddleware`, `SSRProxyMiddleware`, and `ProxyHeadersMiddleware` subclass `litestar.middleware.ASGIMiddleware` (scopes include `ScopeType.HTTP` and `ScopeType.ASGI`, plus `ScopeType.WEBSOCKET` on `ProxyHeadersMiddleware`); pass configured instances directly instead of `DefineMiddleware` or bare classes when wiring manually. `ViteProxyMiddleware`, `SSRProxyMiddleware`, and `create_ssr_http_proxy_handler()` forward request bodies for HTTP `QUERY` (RFC 10008), registering `HttpMethod.QUERY` on `create_ssr_http_proxy_handler()` when exposed by the installed Litestar version.
+
+Legacy `VITE_PROXY_MODE=direct` warns and becomes `"vite"`; `"direct"` is not a valid `RuntimeConfig.proxy_mode`. When splitting HMR ports in framework mode, `create_hmr_target_getter` checks the `<hotfile>.hmr` sibling file (e.g. `hot.hmr`) before falling back to the main hotfile. `ViteProxyMiddleware` also passes through `node_modules/.pnpm`, `node_modules/.vite`, and `.yarn` requests while blocking `.litestar.json`, `.env*`, `.git`, and dot-prefixed final segments.
+
+In `0.35.1+`, `litestar assets serve` restores `debug=True` auto-`dev_mode` (checking `ViteConfig.is_dev_mode` so `debug=True`, `RuntimeConfig(dev_mode=True)`, and `VITE_DEV_MODE=true` all launch the Vite dev server), preserves declared `runtime.host`/`runtime.port`, and clears ambient `LITESTAR_VITE_TAURI` for web runs.
 
 For secondary HTML documents opened outside the application origin and resolved via `ViteAssetLoader.resolve_html_entry(...)`, pass `absolute_dev_asset_urls=True` (`0.30.0+`).
 

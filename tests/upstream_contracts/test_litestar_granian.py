@@ -1,9 +1,14 @@
 import logging
+import logging.config
+import os
+import signal
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from importlib.metadata import version
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast, get_args
 
 import pytest
@@ -17,11 +22,12 @@ from granian.utils import proxies
 from litestar import Litestar, Request, get
 from litestar.cli._utils import LitestarEnv
 from litestar.logging import LoggingConfig
-from litestar.plugins import CLIPluginProtocol, InitPlugin
+from litestar.plugins import CLIPlugin, CLIPluginProtocol, InitPlugin
 from litestar.testing import TestClient
 from litestar_granian import GranianPlugin, __project__, __version__
 from litestar_granian import command as granian_command
 from litestar_granian import static as granian_static
+from litestar_granian import supervisor as granian_supervisor
 from litestar_granian._runner import main as runner_main
 from litestar_granian.cli import run_command
 from litestar_granian.logging import build_logging_config, load_serialized_formatter
@@ -60,20 +66,22 @@ class _DummyStaticProvider(InitPlugin):
 
 def test_litestar_granian_and_granian_versions() -> None:
     """Verify exact audited upstream versions for litestar-granian and granian."""
-    assert version("litestar-granian") == "0.17.0"
-    assert __version__ == "0.17.0"
+    assert version("litestar-granian") == "0.17.1"
+    assert __version__ == "0.17.1"
     assert __project__ == "litestar-granian"
     assert version("granian") == "2.8.10"
 
 
 def test_granian_plugin_contract() -> None:
-    """Verify GranianPlugin initialization, protocols, and static option validation."""
+    """Verify GranianPlugin initialization, base classes, and static option validation."""
     assert set(get_args(StaticMode)) == {"off", "auto"}
     assert callable(runner_main)
+    assert CLIPlugin in GranianPlugin.__bases__
+    assert CLIPluginProtocol not in GranianPlugin.__bases__
 
     plugin_default = GranianPlugin()
     assert plugin_default.static == "off"
-    assert isinstance(plugin_default, (InitPlugin, CLIPluginProtocol))
+    assert isinstance(plugin_default, (InitPlugin, CLIPlugin, CLIPluginProtocol))
 
     plugin_auto = GranianPlugin(static="auto")
     assert plugin_auto.static == "auto"
@@ -205,11 +213,13 @@ def test_litestar_granian_017_cli_contract() -> None:
     assert params_by_name["port"].envvar == ["LITESTAR_PORT", "GRANIAN_PORT"]
     assert params_by_name["wc"].envvar == ["LITESTAR_WEB_CONCURRENCY", "WEB_CONCURRENCY", "GRANIAN_WORKERS"]
     assert params_by_name["uds"].envvar == ["LITESTAR_UNIX_DOMAIN_SOCKET", "GRANIAN_UDS"]
-    assert params_by_name["fd"].envvar == ["LITESTAR_FILE_DESCRIPTOR", "GRANIAN_FILE_DESCRIPTOR"]
+    assert params_by_name["fd"].envvar == "LITESTAR_FILE_DESCRIPTOR"
     assert params_by_name["reload"].envvar == ["LITESTAR_RELOAD", "GRANIAN_RELOAD"]
     assert params_by_name["reload_paths"].envvar == ["LITESTAR_RELOAD_DIRS", "GRANIAN_RELOAD_PATHS"]
-    assert params_by_name["reload_include"].envvar == ["LITESTAR_RELOAD_INCLUDES", "GRANIAN_RELOAD_INCLUDE"]
-    assert params_by_name["reload_exclude"].envvar == ["LITESTAR_RELOAD_EXCLUDES", "GRANIAN_RELOAD_EXCLUDE"]
+    assert params_by_name["reload_include"].envvar == "LITESTAR_RELOAD_INCLUDES"
+    assert params_by_name["reload_exclude"].envvar == "LITESTAR_RELOAD_EXCLUDES"
+    assert params_by_name["in_subprocess"].envvar == "LITESTAR_GRANIAN_IN_SUBPROCESS"
+    assert params_by_name["use_litestar_logger"].envvar == "LITESTAR_GRANIAN_USE_LITESTAR_LOGGER"
     assert params_by_name["ssl_certificate"].envvar == ["LITESTAR_SSL_CERT_PATH", "GRANIAN_SSL_CERTIFICATE"]
     assert params_by_name["ssl_keyfile"].envvar == ["LITESTAR_SSL_KEY_PATH", "GRANIAN_SSL_KEYFILE"]
     assert params_by_name["ssl_client_verify"].envvar == ["LITESTAR_SSL_CLIENT_VERIFY", "GRANIAN_SSL_CLIENT_VERIFY"]
@@ -229,8 +239,9 @@ def test_litestar_granian_017_cli_contract() -> None:
     assert retired_flags.isdisjoint(options)
 
 
-def test_build_granian_command_runner_dispatch(tmp_path: Path) -> None:
-    """Verify _build_granian_command uses granian by default and _runner for compatibility options."""
+def test_build_granian_command_runner_dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify _build_granian_command uses granian by default, filters empty globs, and forwards app_dir."""
+    monkeypatch.delenv("PYTHONPATH", raising=False)
     command_mod: Any = granian_command
     build_cmd = cast("Callable[..., Any]", command_mod._build_granian_command)
     app = Litestar(route_handlers=[])
@@ -239,10 +250,27 @@ def test_build_granian_command_runner_dispatch(tmp_path: Path) -> None:
     default_cmd = build_cmd(env, {})
     try:
         assert default_cmd.argv[1:3] == ["-m", "granian"]
+        assert f"--working-dir={tmp_path.resolve()}" in default_cmd.argv
         assert default_cmd.environment == {}
         assert default_cmd.pass_fds == ()
     finally:
         default_cmd.cleanup()
+
+    empty_glob_cmd = build_cmd(env, {"reload_include": ("",), "reload_exclude": ("",)})
+    try:
+        assert empty_glob_cmd.argv[1:3] == ["-m", "granian"]
+        assert empty_glob_cmd.environment == {}
+    finally:
+        empty_glob_cmd.cleanup()
+
+    other_dir = tmp_path / "run_cwd"
+    other_dir.mkdir()
+    split_dir_cmd = build_cmd(env, {"working_dir": other_dir})
+    try:
+        assert f"--working-dir={other_dir.resolve()}" in split_dir_cmd.argv
+        assert split_dir_cmd.environment == {"PYTHONPATH": str(tmp_path.resolve())}
+    finally:
+        split_dir_cmd.cleanup()
 
     fd_cmd = build_cmd(env, {"fd": 7})
     try:
@@ -462,3 +490,102 @@ def test_static_provider_discovery_contract(tmp_path: Path) -> None:
     )
     app_asgi = Litestar(route_handlers=[], plugins=[GranianPlugin(static="auto"), asgi_provider])
     assert resolve_static_mounts(app_asgi, static_mode="auto") is None
+
+
+@pytest.mark.parametrize("bad_index", [".", "..", "sub/index.html", "sub\\index.html"])
+def test_static_provider_rejects_invalid_directory_index(tmp_path: Path, bad_index: str) -> None:
+    """Verify static provider validation rejects dot and path-separated directory_index values."""
+    static_mod: Any = granian_static
+    resolve_static_mounts = cast("Callable[..., Any]", static_mod._resolve_static_mounts)
+    static_dir = tmp_path / "dist"
+    static_dir.mkdir()
+    (static_dir / "index.html").write_text("ok", encoding="utf-8")
+
+    provider = _DummyStaticProvider(
+        _DummyStaticConfig(
+            mounts=(_DummyStaticMount(route="/static", directory=static_dir, directory_index=bad_index),),
+            placement="native",
+        )
+    )
+    app = Litestar(route_handlers=[], plugins=[GranianPlugin(static="auto"), provider])
+    assert resolve_static_mounts(app, static_mode="auto") is None
+
+
+class _MetadataFormatter(logging.Formatter):
+    """Stub formatter storing dict, list, and tuple kwargs configured via dictConfig."""
+
+    def __init__(self, *, metadata: dict[Any, Any], tags: list[Any], pair: tuple[Any, ...]) -> None:
+        super().__init__()
+        self.metadata = metadata
+        self.tags = tags
+        self.pair = pair
+
+    def format(self, record: logging.LogRecord) -> str:
+        return (
+            f"{self.metadata['env']}::{','.join(self.tags)}::{':'.join(self.pair)}"
+            f"::{record.levelname}: {record.getMessage()}"
+        )
+
+
+def test_logging_bridge_detaches_converting_containers_and_respects_propagate() -> None:
+    """Verify build_logging_config detaches Converting* containers and honors propagate=False."""
+    isolated_logger = logging.getLogger("test_litestar_granian_converting")
+    isolated_logger.propagate = False
+    handler = logging.StreamHandler()
+    handler.setFormatter(
+        _MetadataFormatter(
+            metadata=logging.config.ConvertingDict({"env": "prod"}),
+            tags=logging.config.ConvertingList(["api", "edge"]),
+            pair=logging.config.ConvertingTuple(("v1", "http")),
+        )
+    )
+    isolated_logger.addHandler(handler)
+    try:
+        config = build_logging_config(None, logger=isolated_logger)
+        assert config is not None
+        reconstructed = cast(
+            "_MetadataFormatter",
+            load_serialized_formatter(config["formatters"]["generic"]["payload"]),
+        )
+        record = logging.LogRecord("test", logging.INFO, __file__, 1, "hello", (), None)
+        assert reconstructed.format(record) == "prod::api,edge::v1:http::INFO: hello"
+        assert type(reconstructed.metadata) is dict
+        assert type(reconstructed.tags) is list
+        assert type(reconstructed.pair) is tuple
+    finally:
+        isolated_logger.removeHandler(handler)
+
+    no_propagate = LoggingConfig(
+        formatters={"root_fmt": {"format": "ROOT: %(message)s"}},
+        handlers={"root_handler": {"class": "logging.StreamHandler", "formatter": "root_fmt"}},
+        loggers={"litestar": {"handlers": [], "level": "INFO", "propagate": False}},
+        root={"handlers": ["root_handler"], "level": "INFO"},
+    )
+    assert build_logging_config(no_propagate, logger=isolated_logger) is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal semantics")
+def test_supervisor_forwards_to_pid_and_kills_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify POSIX supervisor sends graceful signals via os.kill and escalates via os.killpg."""
+    sent_pid: list[tuple[int, int]] = []
+    sent_group: list[tuple[int, int]] = []
+
+    def _record_pid(pid: int, sig: int) -> None:
+        sent_pid.append((pid, sig))
+
+    def _record_group(pgid: int, sig: int) -> None:
+        sent_group.append((pgid, sig))
+
+    monkeypatch.setattr(os, "kill", _record_pid)
+    monkeypatch.setattr(os, "killpg", _record_group)
+
+    supervisor_mod: Any = granian_supervisor
+    sup = supervisor_mod._GranianSupervisor(["granian"], kill_timeout=5.0, platform="linux")
+    sup._process = SimpleNamespace(pid=4242, poll=lambda: None)
+
+    sup.forward(signal.SIGHUP)
+    sup.forward(signal.SIGTERM)
+    sup.forward(signal.SIGTERM)
+
+    assert sent_pid == [(4242, signal.SIGHUP), (4242, signal.SIGTERM)]
+    assert sent_group == [(4242, signal.SIGKILL)]

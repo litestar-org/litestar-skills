@@ -296,11 +296,18 @@ The Litestar plugin automatically manages sessions:
 
 Do not close request sessions manually. Commit explicitly when using the
 default close-only handler; let an autocommit handler own the transaction when
-one is configured.
+one is configured. Autocommit handlers propagate `session.commit()` failures
+(logging at `ERROR`, rolling back, closing, and re-raising) via shared
+finalization helpers in `advanced_alchemy.utils.dependencies`.
+
+Deprecated short filter aliases (`BeforeAfter`, `OnBeforeAfter`,
+`CollectionFilter`, `LimitOffset`, `OrderBy`) in
+`advanced_alchemy.extensions.litestar.filters` emit `DeprecationWarning`
+(`stacklevel=3`) on every access and are not cached in module globals.
 
 ## Exception Handling & Status-Code Key Gotcha
 
-By default (`set_default_exception_handler=True`), `SQLAlchemyInitPlugin` maps `RepositoryError` to `exception_to_http_response` (`NotFoundError` → `404 NotFoundException`, `DuplicateKeyError` / `IntegrityError` / `ForeignKeyError` → `409 ConflictError`, other `RepositoryError` subclasses → `500 InternalServerException`).
+By default (`set_default_exception_handler=True`), `SQLAlchemyInitPlugin` maps `RepositoryError` to `exception_to_http_response` (`NotFoundError` → `404 NotFoundException`, `DuplicateKeyError` / `IntegrityError` / `ForeignKeyError` → `409 ConflictError`, other `RepositoryError` subclasses → `500 InternalServerException`). Non-integrity `StatementError` subclasses (`OperationalError`, `ProgrammingError`, `DataError`, `InterfaceError`) raise `RepositoryError` and map to HTTP 500 rather than 409.
 
 In 1.13+, `SQLAlchemyInitPlugin.on_app_init` registers `{RepositoryError: exception_to_http_response}` whenever no `RepositoryError` subclass handler is already present, even if `Litestar(exception_handlers={...})` defines integer status-code keys (`500`, `404`). Pass `set_default_exception_handler=False` on the config or register a custom `RepositoryError` handler when you want to override it. (On 1.12 and earlier, integer status-code keys suppressed the default `RepositoryError` registration.)
 

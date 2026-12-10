@@ -30,7 +30,7 @@ wheels = [
 
 [[package]]
 name = "advanced-alchemy"
-version = "1.13.0b4"
+version = "1.13.0b5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "alembic" },
@@ -38,9 +38,9 @@ dependencies = [
     { name = "sqlalchemy" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a3/5e/2796f0412c49467aaae72a31be356796a9d7332ffef78c1855b204c61262/advanced_alchemy-1.13.0b4.tar.gz", hash = "sha256:6e678072e32cdd2668bb677db05583eb0d6ee498876f35b4efe8cdf779756551", size = 2229805, upload-time = "2026-11-25T18:41:54.492Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c8/6c/46d2cdb31c9d0f26d6099fae995e2b4c6a8911321759301ea29664659f11/advanced_alchemy-1.13.0b5.tar.gz", hash = "sha256:ef978234bcd3b4f42ac122d441fded484fd95c0852f7e33530b9fd1d3e581cfe", size = 2279825, upload-time = "2026-12-07T02:05:29.909Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/df/ea/0ba21cd39401de06bcca4917a9ce09a2fa24dc696a97f303f8486c4894ab/advanced_alchemy-1.13.0b4-py3-none-any.whl", hash = "sha256:264cc5845b1bb48c951125195bd9382b9f9e085a3c23f77bf7189e0edbf8905b", size = 447760, upload-time = "2026-11-25T18:41:52.196Z" },
+    { url = "https://files.pythonhosted.org/packages/dd/1d/1b6a36bdc2a48b9d196eeb790b14eed287cc0e7034fec23409a78a413b99/advanced_alchemy-1.13.0b5-py3-none-any.whl", hash = "sha256:ae5a0da8ce0698a7aa1375838dcbb479d96c3560e09da26f429dc59211bcbb4f", size = 464178, upload-time = "2026-12-07T02:05:28.242Z" },
 ]
 
 [package.optional-dependencies]
@@ -1777,28 +1777,27 @@ wheels = [
 
 [[package]]
 name = "litestar-email"
-version = "0.4.0"
+version = "0.5.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "litestar" },
-    { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7b/73/b07fbe4eb1a88443d33d4a31f75c8f31b4dce706a9df5f67d1a6c0e298cb/litestar_email-0.4.0.tar.gz", hash = "sha256:942c101f1afb3c9d5c3fe528023cbba5657d5b7ad2ee7e1a699d6da0ba8c7670", size = 244961, upload-time = "2026-05-03T16:59:03.716Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/44/7f/12c8bc60b87feea0af66c3e760f017dce1c108f2254f0f41573aa3fa1ca0/litestar_email-0.5.1.tar.gz", hash = "sha256:a4a42ee7c5e15b06e451720b7ac0103f99802bb8afeb22d14caf914a3ae11942", size = 299194, upload-time = "2026-12-08T15:14:42.624Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c7/dd/66846552f682441702c556ce2353d27890cd04bb4027d1bcce8f5ee40c5a/litestar_email-0.4.0-py3-none-any.whl", hash = "sha256:de79248036647d6a7008bbe9505ff58fa994797eb82e0f71378e02661fbe02ec", size = 45365, upload-time = "2026-05-03T16:59:02.553Z" },
+    { url = "https://files.pythonhosted.org/packages/dd/f1/4832509980440da216247e2a4aef874fbeed427389eb1ab6250214a1ce42/litestar_email-0.5.1-py3-none-any.whl", hash = "sha256:3fb96cf6e9524f91de142eb47d433e9ffeb7c6d0341d9bca87cee777b6b819cd", size = 61776, upload-time = "2026-12-08T15:14:41.283Z" },
 ]
 
 [[package]]
 name = "litestar-granian"
-version = "0.17.0"
+version = "0.17.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "granian", extra = ["all"] },
     { name = "litestar" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/af/5e/9d2a75445ab6dd3fd5ac604493d4b1a30e2644f7f24951e2c1bed9318144/litestar_granian-0.17.0.tar.gz", hash = "sha256:defe84a7f4cf993d639ff931d221e313477a700ac7d6bd30ac38dd1578cc3f78", size = 257768, upload-time = "2026-11-02T02:21:16.769Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c8/9a/e3daa0f87396056bf27fd978bd924ba95c05bea68eb309f7cff7085b8311/litestar_granian-0.17.1.tar.gz", hash = "sha256:2c743a1f74bebf0174bffebcde618530367646f4bdd2d3d263c7a2d6a20f9f23", size = 264301, upload-time = "2026-12-08T17:57:16.947Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ab/8b/a3a875aa3ecb8c53b1560dfa54a63c6d2124395c15e624f09b11c2e5e287/litestar_granian-0.17.0-py3-none-any.whl", hash = "sha256:51770c6ebc18a2a1bade69507628369d2c58f10b6fc957902974f99b02d9cced", size = 24677, upload-time = "2026-11-02T02:21:15.554Z" },
+    { url = "https://files.pythonhosted.org/packages/a8/80/7b6826cccb3389ea39633bfa3677a706ce31b893b81c4c92fdbd640e9901/litestar_granian-0.17.1-py3-none-any.whl", hash = "sha256:f7fe5d65073791242ed0867ec885576d75e6cb4aae62810d45397023d33a0897", size = 25596, upload-time = "2026-12-08T17:57:15.516Z" },
 ]
 
 [[package]]
@@ -1812,7 +1811,7 @@ wheels = [
 
 [[package]]
 name = "litestar-mcp"
-version = "0.21.0"
+version = "0.22.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -1821,9 +1820,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/1b/a7/1d9ad0516b7eb7eafbd7356d13c6851a8885a5633eeba1d5be2f03b0e0c4/litestar_mcp-0.21.0.tar.gz", hash = "sha256:3ec4574eb5de96e960dac8f086886245ff05f3c9e6fba7fb09991db27329baba", size = 1238785, upload-time = "2026-12-05T22:49:32.578Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/29/a8/7a1da5705d06a73a726f016b35877d416893a0dab2e142718201eb6b5396/litestar_mcp-0.22.3.tar.gz", hash = "sha256:2d108edcd78f272f4e810fef4d024b6c837a3bd64563dd89233ed173d28031c8", size = 1274411, upload-time = "2026-12-09T22:13:51.005Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d8/e4/7ec42785c9700412e0ef82648a9b23b0b407f8d6ee4f4fba3bd4dad9e639/litestar_mcp-0.21.0-py3-none-any.whl", hash = "sha256:2ec720d359dd15b9813c478fb0ec1cedb85c2ef0c14cddba2ccaa76cd1f32188", size = 313111, upload-time = "2026-12-05T22:49:31.235Z" },
+    { url = "https://files.pythonhosted.org/packages/4a/03/6f0fbd16ba3f43adf034606753e267b161ccf6f63fb7e0d9e9446d4b36d3/litestar_mcp-0.22.3-py3-none-any.whl", hash = "sha256:61a01c311f6ec67b3149755130b56c0606e64d26535e1a933bd85cdfb0ef215c", size = 324986, upload-time = "2026-12-09T22:13:49.513Z" },
 ]
 
 [package.optional-dependencies]
@@ -1834,15 +1833,15 @@ a2a = [
 
 [[package]]
 name = "litestar-queues"
-version = "0.15.1"
+version = "0.16.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "litestar" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ad/01/9b376151bc56cbb7435b0d2273d9ca24086429c7c18ffaddf94f43db9cb7/litestar_queues-0.15.1.tar.gz", hash = "sha256:86977c574f9bbbc80bf980d0bada818197fafdd8de02abe4bd889f19688f1349", size = 1334042, upload-time = "2026-11-28T23:30:11.597Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e9/e7/c6eccdb169bf98025e62c4e38b1ed24a56d81159b617d7f1034c342bcb29/litestar_queues-0.16.2.tar.gz", hash = "sha256:42aff1e63479d69f2530746d1fc951134bb7fadde544f1160c76695dac5cab5a", size = 1344536, upload-time = "2026-12-08T15:41:47.616Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/bd/f4/7ee62ae4bfc4e1656f0c79445aef2f2a700daad0b4a547882cb7c443340d/litestar_queues-0.15.1-py3-none-any.whl", hash = "sha256:1996cc62034611c8b81226fced1a0134b5b27a71693afb25f6d4d3d905ba9a70", size = 436029, upload-time = "2026-11-28T23:30:10.134Z" },
+    { url = "https://files.pythonhosted.org/packages/41/a9/663e66261f8c3c38000f95626bd6bac223bbbcf840e904fad8605e8e3cf4/litestar_queues-0.16.2-py3-none-any.whl", hash = "sha256:d2d1d07b6fe80dc5ac41a6f51df5e104614476562f7dc49e2232f507e8654338", size = 440696, upload-time = "2026-12-08T15:41:46.209Z" },
 ]
 
 [package.optional-dependencies]
@@ -1850,21 +1849,24 @@ advanced-alchemy = [
     { name = "advanced-alchemy" },
     { name = "sqlalchemy" },
 ]
+dishka = [
+    { name = "dishka" },
+]
 sqlspec = [
     { name = "sqlspec" },
 ]
 
 [[package]]
 name = "litestar-saq"
-version = "0.8.0"
+version = "0.9.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "litestar" },
     { name = "saq" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/be/80/054b7b73f384c0a5ea555130e0f18233e98d3341a7b8fadcf42f1968b75f/litestar_saq-0.8.0.tar.gz", hash = "sha256:4d6b6bd6e8c76a6dbf8537f51f71180a78ff7ba4a09294fbb62965653bb04a31", size = 286634, upload-time = "2026-06-03T21:07:52.184Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7d/a5/cf52d6912908ba03876fd7a0b2f20d4b2b4f7d7a01948ffa3b2a460b2af7/litestar_saq-0.9.1.tar.gz", hash = "sha256:4bffb04d5e71eb914204db8ccc7e490c8976f9c1fe8961d3ecbfccc2c76aa1a4", size = 37197, upload-time = "2026-12-08T15:58:58.057Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4a/e7/205c29fa6c60fb6d841f8cb3880147963a4f26efa6f3f4815edb189082f8/litestar_saq-0.8.0-py3-none-any.whl", hash = "sha256:0a47fd054aef997c9870f821638af4dfb2804bfb4652549c96689d81d8f99a92", size = 39793, upload-time = "2026-06-03T21:07:50.989Z" },
+    { url = "https://files.pythonhosted.org/packages/1c/a6/d82cbbccfc5d8f8e078d42f2a960906a026681b9499bf009f585decc3337/litestar_saq-0.9.1-py3-none-any.whl", hash = "sha256:5fc400e7788d1487798b82f21be05f4d83614c8610db7561637a76c3ed0fdbea", size = 35088, upload-time = "2026-12-08T15:58:56.944Z" },
 ]
 
 [package.optional-dependencies]
@@ -1874,16 +1876,16 @@ psycopg = [
 
 [[package]]
 name = "litestar-security"
-version = "0.9.5"
+version = "0.10.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
     { name = "litestar" },
     { name = "pyjwt", extra = ["crypto"] },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/50/d1/3e631d9eb46706caa90818d9a1e56cfa22524e5ff6ab28161e64f95860fd/litestar_security-0.9.5.tar.gz", hash = "sha256:bd9a2d3f0e15e508dbe948790d6523a43784901da6565f84aa5f4b33a9e32e3b", size = 987350, upload-time = "2026-12-05T19:19:33.97Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6a/a7/406e67fa99d0f135c419bc6b04698e953a3eda6723a8ec7448bf6a1edc15/litestar_security-0.10.2.tar.gz", hash = "sha256:f5dabcd720da28d48e753c08b2c227cc7de0b443e491da7b2e9d3a504b58d1c5", size = 1000465, upload-time = "2026-12-08T15:53:51.375Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/39/00/707f61be3bea599954de5b33699a3a2d2b349ca2561e67c72e75d49ed4cb/litestar_security-0.9.5-py3-none-any.whl", hash = "sha256:1c6b8ca21308c9d09e272cbe4c5293ad49417d08cd7ccde14aaae625f4d5488a", size = 399525, upload-time = "2026-12-05T19:19:32.614Z" },
+    { url = "https://files.pythonhosted.org/packages/f7/6c/ac90279823b8f0936b013dfba300a6a842daa827da8c3c0354bcd33ccb7a/litestar_security-0.10.2-py3-none-any.whl", hash = "sha256:51104ddedcb7c3135ecaabe3acfde7497d388429ba2a4d3baf4b88f45e77c400", size = 403514, upload-time = "2026-12-08T15:53:50.047Z" },
 ]
 
 [[package]]
@@ -1904,7 +1906,7 @@ dev = [
     { name = "litestar-granian" },
     { name = "litestar-htmx" },
     { name = "litestar-mcp", extra = ["a2a"] },
-    { name = "litestar-queues", extra = ["advanced-alchemy", "sqlspec"] },
+    { name = "litestar-queues", extra = ["advanced-alchemy", "dishka", "sqlspec"] },
     { name = "litestar-saq", extra = ["psycopg"] },
     { name = "litestar-security" },
     { name = "litestar-vite" },
@@ -1933,7 +1935,7 @@ validation = [
     { name = "litestar-granian" },
     { name = "litestar-htmx" },
     { name = "litestar-mcp", extra = ["a2a"] },
-    { name = "litestar-queues", extra = ["advanced-alchemy", "sqlspec"] },
+    { name = "litestar-queues", extra = ["advanced-alchemy", "dishka", "sqlspec"] },
     { name = "litestar-saq", extra = ["psycopg"] },
     { name = "litestar-security" },
     { name = "litestar-vite" },
@@ -1947,41 +1949,41 @@ validation = [
 
 [package.metadata]
 requires-dist = [
-    { name = "advanced-alchemy", extras = ["cli", "cryptography", "fsspec", "obstore"], marker = "extra == 'validation'", specifier = ">=1.13.0b4" },
+    { name = "advanced-alchemy", extras = ["cli", "cryptography", "fsspec", "obstore"], marker = "extra == 'validation'", specifier = ">=1.13.0b5" },
     { name = "argon2-cffi", marker = "extra == 'validation'", specifier = ">=23.1" },
     { name = "bump-my-version", marker = "extra == 'dev'", specifier = ">=0.28" },
-    { name = "dishka", marker = "extra == 'validation'", specifier = ">=1.4" },
+    { name = "dishka", marker = "extra == 'validation'", specifier = ">=1.10.1,<2" },
     { name = "flask", marker = "extra == 'validation'", specifier = ">=3.0" },
     { name = "litestar", extras = ["jinja", "jwt"], marker = "extra == 'validation'", specifier = ">=2.25.0" },
     { name = "litestar-autowire", marker = "extra == 'validation'", specifier = ">=0.2.0" },
-    { name = "litestar-email", marker = "extra == 'validation'", specifier = ">=0.4.0" },
-    { name = "litestar-granian", marker = "extra == 'validation'", specifier = ">=0.17.0" },
+    { name = "litestar-email", marker = "extra == 'validation'", specifier = ">=0.5.1" },
+    { name = "litestar-granian", marker = "extra == 'validation'", specifier = ">=0.17.1" },
     { name = "litestar-htmx", marker = "extra == 'validation'", specifier = ">=0.5.0" },
-    { name = "litestar-mcp", extras = ["a2a"], marker = "extra == 'validation'", specifier = ">=0.21.0" },
-    { name = "litestar-queues", extras = ["advanced-alchemy", "sqlspec"], marker = "extra == 'validation'", specifier = ">=0.15.1" },
-    { name = "litestar-saq", extras = ["psycopg"], marker = "extra == 'validation'", specifier = ">=0.8.0" },
-    { name = "litestar-security", marker = "extra == 'validation'", specifier = ">=0.9.5" },
+    { name = "litestar-mcp", extras = ["a2a"], marker = "extra == 'validation'", specifier = ">=0.22.3" },
+    { name = "litestar-queues", extras = ["advanced-alchemy", "dishka", "sqlspec"], marker = "extra == 'validation'", specifier = ">=0.16.2" },
+    { name = "litestar-saq", extras = ["psycopg"], marker = "extra == 'validation'", specifier = ">=0.9.1" },
+    { name = "litestar-security", marker = "extra == 'validation'", specifier = ">=0.10.2" },
     { name = "litestar-skills", extras = ["validation"], marker = "extra == 'dev'" },
-    { name = "litestar-vite", marker = "extra == 'validation'", specifier = ">=0.34.0" },
+    { name = "litestar-vite", marker = "extra == 'validation'", specifier = ">=0.36.0" },
     { name = "msgspec", marker = "extra == 'validation'", specifier = ">=0.23.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.11" },
     { name = "polyfactory", extras = ["beanie", "sqlalchemy"], marker = "extra == 'validation'", specifier = ">=3.5.0" },
     { name = "pyright", marker = "extra == 'dev'", specifier = ">=1.1.380" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
-    { name = "pytest-databases", marker = "extra == 'validation'", specifier = ">=0.20.0b3" },
+    { name = "pytest-databases", marker = "extra == 'validation'", specifier = ">=0.21.0" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.7" },
     { name = "sanic", extras = ["ext"], marker = "extra == 'validation'", specifier = ">=24.6" },
     { name = "sqlmodel", marker = "extra == 'validation'", specifier = ">=0.0.27" },
-    { name = "sqlspec", extras = ["adk", "asyncpg", "duckdb", "oracledb", "performance", "psycopg"], marker = "extra == 'validation'", specifier = ">=0.74.3" },
+    { name = "sqlspec", extras = ["adk", "asyncpg", "duckdb", "oracledb", "performance", "psycopg"], marker = "extra == 'validation'", specifier = ">=0.75.2" },
     { name = "types-pyyaml", marker = "extra == 'dev'", specifier = ">=6.0" },
 ]
 provides-extras = ["dev", "validation"]
 
 [[package]]
 name = "litestar-vite"
-version = "0.34.0"
+version = "0.36.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx2" },
@@ -1990,9 +1992,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/93/db/4607114a880893a69bd94bda852c82a4b94947a8b0c8cb071309177c8b24/litestar_vite-0.34.0.tar.gz", hash = "sha256:af1b618bc4d054e7bc3686634a2e2bb4faddcc5a4b1aa1c84fb1a2a3a93d0310", size = 827284, upload-time = "2026-11-19T22:08:17.042Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4f/7b/a74f3a302fa84f3aacd14c9b9fe2d5106f55e9e6630f9513b640c4bb9b1b/litestar_vite-0.36.0.tar.gz", hash = "sha256:bd07a5bac062dca71fb3130463470260a1bcda5ac58514178bd9e4048ec7e13f", size = 847781, upload-time = "2026-12-08T15:41:18.125Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/54/07/9e74bffdd1b1c8cf4be3cdbb14a04f04debbeab65a22b6fd106648bbf79a/litestar_vite-0.34.0-py3-none-any.whl", hash = "sha256:e9aa7cb8953a10ef613bf2bc4e2e246188b9abf9404cd2a9bb64f8f7d9398ad1", size = 344146, upload-time = "2026-11-19T22:08:15.496Z" },
+    { url = "https://files.pythonhosted.org/packages/4d/ac/b453de7621b0761633b89a5c39dbb5df4adb40dc8f7e7107075a9d5c048c/litestar_vite-0.36.0-py3-none-any.whl", hash = "sha256:6a0069c0ed2190c7b2e4cf7c06ad3ddd30e4b904c15dd19001e1f2442e0513cf", size = 349760, upload-time = "2026-12-08T15:41:16.794Z" },
 ]
 
 [[package]]
@@ -3189,16 +3191,16 @@ wheels = [
 
 [[package]]
 name = "pytest-databases"
-version = "0.20.0b3"
+version = "0.21.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "docker" },
     { name = "filelock" },
     { name = "pytest" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/2e/a7/58d0570b618b83d58cd8800d8aca7be7ef8b8f7e33adfabfc048d390d3da/pytest_databases-0.20.0b3.tar.gz", hash = "sha256:31be0433b904dd0b4c31e28ad63d7e0a56e95622a5f9d9ab167be804c4ffa6b7", size = 623733, upload-time = "2026-11-12T19:18:20.29Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9f/49/9daece8bfaa0276670ec80c7f1b268805165fd4a3a233bbd96b7366eea62/pytest_databases-0.21.0.tar.gz", hash = "sha256:868fe2d238ee11e9d3aa1d0448250889c60333226cd1894f84b869e1b19ad402", size = 691128, upload-time = "2026-12-08T22:27:03.645Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c1/77/fca15e5e4f50b97a945cd15beef5ec0bfdc64d3966c429229fe2a56cf648/pytest_databases-0.20.0b3-py3-none-any.whl", hash = "sha256:567dcfc95d79d824131ccea5b9d86f7d226c1438bca2c4a1b7e17dc09bef3c1b", size = 201822, upload-time = "2026-11-12T19:18:18.782Z" },
+    { url = "https://files.pythonhosted.org/packages/fd/a5/36273f58dc9907d1407218982e0d1a2153e8c947fb87193017ff9f6b25fc/pytest_databases-0.21.0-py3-none-any.whl", hash = "sha256:521e9edf79311890ba6861fc0c10c8431d76ca575914b8d329fb88bcb16b6582", size = 223048, upload-time = "2026-12-08T22:27:02.29Z" },
 ]
 
 [[package]]
@@ -3844,7 +3846,7 @@ wheels = [
 
 [[package]]
 name = "sqlspec"
-version = "0.74.3"
+version = "0.75.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "mypy-extensions" },
@@ -3852,29 +3854,29 @@ dependencies = [
     { name = "sqlglot" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/55/61/3bc9f1769a79e227df1b3549c8fcf081848c14e9f45190b2ee339db6fa19/sqlspec-0.74.3.tar.gz", hash = "sha256:137b006647617ce01d0747076128c153b9f1bb961cd4387985061962335cbfdf", size = 2975815, upload-time = "2026-12-03T02:45:32.229Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b6/a2/29f795e056bcd7d21a027453e6e90eb483ad42843b6bbb35fb1241d19440/sqlspec-0.75.2.tar.gz", hash = "sha256:ae90d903cb3ee1b9c8d5c521bb60e95ac8191c65a4e31d9d091875abbc1be2e5", size = 3154664, upload-time = "2026-12-08T23:07:33.366Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b7/76/796de17f777204ea2a465cd4d8a1ce24165b1d9dc252430f57936ff3014e/sqlspec-0.74.3-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:27198051fc17dd655f47a9572785585792754a6fa45adfb9710fd7f3e7bd4021", size = 18755858, upload-time = "2026-12-03T02:44:23.579Z" },
-    { url = "https://files.pythonhosted.org/packages/d3/a4/3426e07cd9209958d8cacda3aeee0604f5f941efef16bab5890852aacd0e/sqlspec-0.74.3-cp311-cp311-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:f1d197bdc891d9e3dcf7fba4feb22596ade5ffb07d117976957658f6aa12b344", size = 20113606, upload-time = "2026-12-03T02:44:28.069Z" },
-    { url = "https://files.pythonhosted.org/packages/4f/b4/7244096b529e4d4c975f93629c2ec6c9d204550abbfa0621b952360e077e/sqlspec-0.74.3-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:1a6eae5187ee868932c1ce9d508d51b4f3c92cba93c4434a5477fbb4ddd26fe0", size = 18827088, upload-time = "2026-12-03T02:44:31.424Z" },
-    { url = "https://files.pythonhosted.org/packages/12/b6/c82bce81b577d39d24c68e706636b180d85248120b9271c7c12193a43904/sqlspec-0.74.3-cp311-cp311-win_amd64.whl", hash = "sha256:5c995ee1bff4cf28179c80e127d67214bea6c3e4b02ad55ca9f0981ff5e63f39", size = 15546087, upload-time = "2026-12-03T02:44:34.704Z" },
-    { url = "https://files.pythonhosted.org/packages/91/55/9fc8121a4480118a4c8fead0897ffcfe256f745c44483e06b2b6bdf8d3cf/sqlspec-0.74.3-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:4694a7b6bf8158cf5a23a0928c0f38039324ed2762fc36ab35b494034b8b59e5", size = 18925524, upload-time = "2026-12-03T02:44:38.283Z" },
-    { url = "https://files.pythonhosted.org/packages/22/21/328a0e8dbb6144bb74f2b73b79a790ce98eb7ddc7408fc7fdb7fb00c4ece/sqlspec-0.74.3-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:9127fa77b57e8957fe02f95ad64fe719c6330babc2bf304225809f4abca199a3", size = 20535525, upload-time = "2026-12-03T02:44:41.753Z" },
-    { url = "https://files.pythonhosted.org/packages/46/9c/8d0758b0f205221dfc86c6dfda9943af44735bd3505c286e3bbbf897d8bd/sqlspec-0.74.3-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:087e89345ba5de906c304c2846ceca024514bc50a8ae72ee9983d85ad148eb02", size = 19030218, upload-time = "2026-12-03T02:44:44.908Z" },
-    { url = "https://files.pythonhosted.org/packages/ac/54/d398d8d44e00c643f43e11bbd72517d0508a5888b16c7a21d5490640d4c2/sqlspec-0.74.3-cp312-cp312-win_amd64.whl", hash = "sha256:57b77770d48404c5dabfcf8a886d1501fc379b34be3fc831ff9edc5f272da4af", size = 15709035, upload-time = "2026-12-03T02:44:48.178Z" },
-    { url = "https://files.pythonhosted.org/packages/32/29/1abc83b027b0e18414a6169013d4913c4d2af39798518952fc334b75696d/sqlspec-0.74.3-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:36f11b6df85cd7e35c40fda9f1966523c9ab88ba5e6294eace97dd8a56ddeb3a", size = 18916917, upload-time = "2026-12-03T02:44:51.775Z" },
-    { url = "https://files.pythonhosted.org/packages/a5/bd/bbd0bb4cc6bd7c89518feeeb70af5307fb1a6dc340b28c530a195e3c7664/sqlspec-0.74.3-cp313-cp313-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:52c182ee5e18bc8185a87966179a4cc093b4c5643fe2da678f70ecfd2d719d1b", size = 20526424, upload-time = "2026-12-03T02:44:55.256Z" },
-    { url = "https://files.pythonhosted.org/packages/4c/6c/3eb0f6ec90f561ff5f9fe0d7228f5b52203cbc44ede819353ee3e9053dda/sqlspec-0.74.3-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:fd1d5a298239256f871cf82cf7b4c46982c92b8593a6167af38c376b11bd4607", size = 19028926, upload-time = "2026-12-03T02:44:58.739Z" },
-    { url = "https://files.pythonhosted.org/packages/2f/81/33695c18190098eab4ae953c5947cfbb85d09a57ade799a2c068c2168436/sqlspec-0.74.3-cp313-cp313-win_amd64.whl", hash = "sha256:4dfd8d7b2092c01bfb00346b0d3eb50891b5a3dfa38cdc6537d14a7aaa8205f2", size = 15702951, upload-time = "2026-12-03T02:45:02.283Z" },
-    { url = "https://files.pythonhosted.org/packages/d2/6c/a122829635c2259c10dc0c64b63b8d0aeee0abd5f5da4de1eb15bb04a716/sqlspec-0.74.3-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:b2b5292adbe6c120a4512c1a44616e1650a610ef17d3353f14c359c8ae53c54d", size = 18877216, upload-time = "2026-12-03T02:45:05.627Z" },
-    { url = "https://files.pythonhosted.org/packages/37/29/0f4203d9a1a55486e41213c76ce4735b4208d233bb3414728bb8e9318141/sqlspec-0.74.3-cp314-cp314-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:5f5ca713ed102b582d1a791d7c81174ec0190792235d3788965fef8a7507b0ef", size = 20438969, upload-time = "2026-12-03T02:45:08.807Z" },
-    { url = "https://files.pythonhosted.org/packages/72/ea/29fb95132c0caae9d12050627849012b1b93f27feba6b19eecfccbaefacd/sqlspec-0.74.3-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:48da4f4458f6a98a3ee62929352d3fce7b896c92e5e42ef531e9c41230747d1b", size = 19070310, upload-time = "2026-12-03T02:45:12.039Z" },
-    { url = "https://files.pythonhosted.org/packages/1e/25/ed08f1cc0b199be9b40f5302cf2bb07dbae630c6ce0fa08458ed7fc5cb88/sqlspec-0.74.3-cp314-cp314-win_amd64.whl", hash = "sha256:4f7233357a5e7c6a2203d3ad3369dffca39062e96d9df3ef05d3784b40e04d2e", size = 16009351, upload-time = "2026-12-03T02:45:15.13Z" },
-    { url = "https://files.pythonhosted.org/packages/47/ed/02769799aa96f462ad8a2f9ad841c96b5580c196676c3c114dd987e1546c/sqlspec-0.74.3-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:d770bdf65e02c48aa54c5d1c41ba13f751c12c64b62ade491ef91b5c156beeba", size = 18855862, upload-time = "2026-12-03T02:45:18.486Z" },
-    { url = "https://files.pythonhosted.org/packages/10/9e/7c19b9bc2f9fb6b956f0ee28023de130bacf815def0ebca2be752bdd2fc9/sqlspec-0.74.3-cp315-cp315-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:eed8c84a51af361d3f7758bc9fc078a5846a870832423e8eae301944c2eb2cf0", size = 20443002, upload-time = "2026-12-03T02:45:21.815Z" },
-    { url = "https://files.pythonhosted.org/packages/27/90/3bcacc488cfbbc455d12421e5d92a1771048c0ba1b0e7153f343adbd3291/sqlspec-0.74.3-cp315-cp315-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:e4e6a662fa7cb93c5cbd221e5c7199e1dfd563daf4230a1cc606e6621b502dcb", size = 19071523, upload-time = "2026-12-03T02:45:24.853Z" },
-    { url = "https://files.pythonhosted.org/packages/00/7a/328b938cab35b8e7b1b1da605f6f09d93a33eddbb7468968254177b96659/sqlspec-0.74.3-cp315-cp315-win_amd64.whl", hash = "sha256:4614c089c58dc9bda9c9866ea08dbcb0d8b3e0625a8009101f9d9f324bbd9c35", size = 16011581, upload-time = "2026-12-03T02:45:27.89Z" },
-    { url = "https://files.pythonhosted.org/packages/59/d9/6baa778df32c9090c28cfaf34639a3333f500ddd490c3c6bb95086050eb0/sqlspec-0.74.3-py3-none-any.whl", hash = "sha256:0dd30b449b961cb318f4728bec906814f44d218b3fd03d46fc76d1d81fb8b13c", size = 2807723, upload-time = "2026-12-03T02:45:30.288Z" },
+    { url = "https://files.pythonhosted.org/packages/63/9f/98dec958444883cec060990ac54bd1fb34866943697d7ed68f8601c83f9b/sqlspec-0.75.2-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:26d4b9ccfebeff4fc64452b47574d7c63bfbdf1658901d9a85c285af7d40bf85", size = 18793023, upload-time = "2026-12-08T23:06:34.391Z" },
+    { url = "https://files.pythonhosted.org/packages/a6/60/7d063350fcb4809c0522a013a3cdc9c612dc279573360f74ffe81510a995/sqlspec-0.75.2-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:6b3d3f7c2a512df06f3caee178e53721044c4de1afde2f80f58dd80ebc97c4bf", size = 25699318, upload-time = "2026-12-08T23:06:37.497Z" },
+    { url = "https://files.pythonhosted.org/packages/61/25/706d1d2ea4380b6868f717c7743ceab4418335681cf0ff9747743e5ffc46/sqlspec-0.75.2-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:3a8a7a837e64702a7ecd2c380805b7c7a6da85d5c4d56bbdac3baa1b7b84ece4", size = 26852940, upload-time = "2026-12-08T23:06:40.347Z" },
+    { url = "https://files.pythonhosted.org/packages/47/bc/5af295909430487bc12ccc1105e19f0a59f60bd90fc3078d87455c177d4d/sqlspec-0.75.2-cp311-cp311-win_amd64.whl", hash = "sha256:096c45f405f3beb503d604e5f0bc9f90d9c4f58219c36e66d9554b7df13fcec6", size = 16890282, upload-time = "2026-12-08T23:06:43.691Z" },
+    { url = "https://files.pythonhosted.org/packages/b1/a4/fa4dc594832c9f9fcbf72ff9b027139cf16e454d0d43428fcd1b9f6a9437/sqlspec-0.75.2-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:10e59bba0c1264510077547c278389af4dd0be73fb30ee4e3d9bbfd14dbe804a", size = 19005907, upload-time = "2026-12-08T23:06:45.89Z" },
+    { url = "https://files.pythonhosted.org/packages/f5/3c/fa5af5b00da2acadd1e7a77ac3176104ad4fef589846ee22e5cfcd3f1d34/sqlspec-0.75.2-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:64e966b76adf6ff11681ebaf0445136a16821ac4258c4c72c772e2f49e00d821", size = 26292592, upload-time = "2026-12-08T23:06:48.521Z" },
+    { url = "https://files.pythonhosted.org/packages/9d/3d/5a78b565453f158d7a70dadfabae0d4a89af59240a36400f7ed7b6573f69/sqlspec-0.75.2-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:e7075085053ea2bc4e9d7948aafc7db3f4cb267553e49ed864bc78bad311c758", size = 27902970, upload-time = "2026-12-08T23:06:51.344Z" },
+    { url = "https://files.pythonhosted.org/packages/24/ab/c2703ac0b22423975a360851e19ef410cb92870f3e472603c2c9c39ef5b9/sqlspec-0.75.2-cp312-cp312-win_amd64.whl", hash = "sha256:8ebe1ce7849da6ebbea25b77b501a8b13fe0654458345a6341279d4ae509a4d1", size = 17073646, upload-time = "2026-12-08T23:06:54.192Z" },
+    { url = "https://files.pythonhosted.org/packages/93/f2/e96a7e1e0e4e61e2bf5965ae969a94d00bb50c541e96c7eac3db7b21d372/sqlspec-0.75.2-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:ef335ec9a426a6357e62188a826ebcedd6f2e65406db73ea05f7ed5de04643f5", size = 18851431, upload-time = "2026-12-08T23:06:56.502Z" },
+    { url = "https://files.pythonhosted.org/packages/69/69/d9a0695286c3759d898a0dfdedce1efde15da798c1dbfabd17db72f0dad3/sqlspec-0.75.2-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:837952368c679572a8006cd9ee7c5b6befd8d249c50223a99fb375ff7cb05a33", size = 26088550, upload-time = "2026-12-08T23:07:04.001Z" },
+    { url = "https://files.pythonhosted.org/packages/7d/33/68af377c92ba432b8c7ddf3f3d34093b465300ffe7ab5f94e574eda27e9a/sqlspec-0.75.2-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:5eef6152e77e95c23368cb234691c2adad584000959f6d57b8a16a72c3dec997", size = 27583226, upload-time = "2026-12-08T23:07:06.433Z" },
+    { url = "https://files.pythonhosted.org/packages/5e/da/1d987a9b32f53dfb8d7968437c01938f976e1f1ab81db8115efc561a4485/sqlspec-0.75.2-cp313-cp313-win_amd64.whl", hash = "sha256:6b77b04288dd91507fd05df774fb9c5b523f83c8e313d141ae7c4aa7ceae2a0a", size = 17071049, upload-time = "2026-12-08T23:07:08.883Z" },
+    { url = "https://files.pythonhosted.org/packages/41/79/9f538c6a1ee8586b31dc5f8abaf1eaaeab2209cf2dce310137cd3487e341/sqlspec-0.75.2-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:bd754a9a873c70d923ce8e7efdd30e27318b458cb633c189cc47aeb88093072f", size = 18853709, upload-time = "2026-12-08T23:07:11.199Z" },
+    { url = "https://files.pythonhosted.org/packages/98/0d/83eb5a838c428216bd441492d91c3be0e4b120e5b85fb5607c9e4c94a1ee/sqlspec-0.75.2-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:2d1c8440780a91011373ba9dcb15593426d427636e277f703a6c31ad3dad812c", size = 26254193, upload-time = "2026-12-08T23:07:13.629Z" },
+    { url = "https://files.pythonhosted.org/packages/b6/b5/73e2ac9f91c34f114e4f056305ade0a3870a9207452e99166f6c9dae8edd/sqlspec-0.75.2-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:267a7486c7ae6a6c05cab278f872bee80277748aa0e9796f99b778657fa37929", size = 27519691, upload-time = "2026-12-08T23:07:16.316Z" },
+    { url = "https://files.pythonhosted.org/packages/73/22/15b2b454f29077f533f9561d9b442bde7a65a1a068a5cc3474a2722369e5/sqlspec-0.75.2-cp314-cp314-win_amd64.whl", hash = "sha256:70a0c4329ce99a2610e56209fd4d40222e6d08e6ac9b61e2ba482bd0ac867288", size = 17409859, upload-time = "2026-12-08T23:07:19.195Z" },
+    { url = "https://files.pythonhosted.org/packages/3e/d8/bd3add79141d88f1a79a582b84ccc2c4a48b2c2efd4096143eb4248db894/sqlspec-0.75.2-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:b6cd38debabb21f0c978c9f14d5150a36b583e24a5bc99c0edc3e5a3807edcfb", size = 18855089, upload-time = "2026-12-08T23:07:21.698Z" },
+    { url = "https://files.pythonhosted.org/packages/f7/01/4ea1c3d6125623a8a8a1d27fde067f357edc66ac99f963b2b1edd85ca22a/sqlspec-0.75.2-cp315-cp315-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:00179246a1af50b99539dc2bf4483f2345be733e64091569fca4d8fcf3df881a", size = 26258969, upload-time = "2026-12-08T23:07:24.213Z" },
+    { url = "https://files.pythonhosted.org/packages/35/11/1af1c9653be6c18ad881e42c0adbd1e063c1dd8962488ac2ea55288302f9/sqlspec-0.75.2-cp315-cp315-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:8526522292ec5a03fdbe18a13f4beb2b7eaf8cfdaa17b04396f7df46def0a70b", size = 27519557, upload-time = "2026-12-08T23:07:26.628Z" },
+    { url = "https://files.pythonhosted.org/packages/5e/9a/9b82f08280d5421a95f965d100f4b8684b5a5c5e037dae159477fcd9835d/sqlspec-0.75.2-cp315-cp315-win_amd64.whl", hash = "sha256:5e397bf6f0342cbac8416477354e29f159efddcc125ed01648da1f0f250e46ee", size = 17412600, upload-time = "2026-12-08T23:07:29.241Z" },
+    { url = "https://files.pythonhosted.org/packages/78/ac/74b68aa2869a5a7c9ba6838a30ef1c96dea6ef2f3c2fe0456fd769903740/sqlspec-0.75.2-py3-none-any.whl", hash = "sha256:d60fc441a195b418b29e1fc571e0ce89adb72d6b54f70a178694ddf7afdb0b46", size = 3023166, upload-time = "2026-12-08T23:07:31.573Z" },
 ]
 
 [package.optional-dependencies]

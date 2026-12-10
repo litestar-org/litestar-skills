@@ -10,6 +10,7 @@ from litestar_vite import (
     InertiaConfig,
     PathConfig,
     RuntimeConfig,
+    TauriConfig,
     TypeGenConfig,
     ViteConfig,
 )
@@ -32,6 +33,7 @@ ViteConfig(
     exclude_static_from_auth=True,
     spa_path=None,
     include_root_spa_paths=False,
+    tauri=None,
 )
 ```
 
@@ -55,6 +57,7 @@ ViteConfig(
 | `exclude_static_from_auth` | `True` | Sets `opt={"exclude_from_auth": True}` directly on static asset route handlers (`0.30.1+`) |
 | `spa_path` | `None` (`"/"`) | Path prefix where the SPA catch-all handler is mounted |
 | `include_root_spa_paths` | `False` | Also register root `/` catch-all routes when `spa_path` is a non-root prefix |
+| `tauri` | `None` | Opt-in `TauriConfig(...)` for the isolated Tauri v2 SPA build and dev targets (`0.35.0+`) |
 
 The canonical modes are `spa`, `template`, `hybrid`, and `framework`.
 Aliases normalize immediately: `htmx` to `template`, `inertia` to `hybrid`,
@@ -63,6 +66,21 @@ and additionally requires `runtime.external_dev_server`. All five aliases are
 permanent and normalize silently.
 
 `PaginationContainer` (`from litestar_vite.config import PaginationContainer`) is the runtime-checkable protocol (`items` + pagination metadata) recognized by Inertia pagination and scroll-props extraction.
+
+## TauriConfig (`0.35.0+`)
+
+Import `TauriConfig` from `litestar_vite` or `litestar_vite.config` (frozen dataclass).
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `conf_path` | `"src-tauri/tauri.conf.json"` | Path to the Tauri v2 JSON configuration (parsed strictly as RFC 8259 JSON via `litestar.serialization.decode_json`) |
+| `frontend_dist` | `"native-dist"` | Dedicated build output directory matching Tauri's relative `build.frontendDist` |
+| `public_dir` | `None` | Optional dedicated directory of static files copied into the packaged native app |
+
+- Requires `mode="spa"` without Inertia or an active `ExternalDevServer`.
+- All Tauri paths must stay inside `paths.root` without symlinks and remain separate from `bundle_dir`, `resource_dir`, `static_dir`, `ssr_output_dir`, `.git`, `node_modules`, and TypeGen output paths.
+- `litestar assets serve --target tauri` checks `build.devUrl` against `runtime.protocol`, `runtime.host`, and `runtime.port` (strict port; rejects path prefixes, queries, fragments, credentials, whitespace, and unspecified IPs).
+- `litestar assets build --target tauri` and `litestar assets serve --target tauri` pass validated context via `LITESTAR_VITE_TAURI` and define `import.meta.env.LITESTAR_TARGET === "tauri"`. Web `assets build`, `assets serve`, and `assets deploy` runs clear ambient `LITESTAR_VITE_TAURI` (`0.35.1+`).
 
 ## VitePlugin & Static Server Contract (`0.30.1+`)
 
@@ -85,6 +103,7 @@ static_cfg: StaticServerConfig = plugin.get_static_server_config()
 
 - `static_files_config`: Optional `StaticFilesConfig` dataclass (`from litestar_vite.plugin import StaticFilesConfig`) configuring Litestar's `create_static_files_router` kwargs (`after_request`, `after_response`, `before_request`, `cache_control`, `exception_handlers`, `guards`, `middleware`, `opt`, `security`, `tags`).
 - `plugin.get_static_server_config()` returns `StaticServerConfig(placement=StaticPlacement.NATIVE | StaticPlacement.ASGI, mounts=(StaticServerMount(...),), reason=...)` for Granian native static file serving eligibility without requiring `exclude_static_from_auth`.
+- In `0.36.0+` (`litestar>=2.25.0`), `InertiaMiddleware`, `ProxyHeadersMiddleware`, `ViteProxyMiddleware`, and `SSRProxyMiddleware` subclass `litestar.middleware.ASGIMiddleware`. Their constructors no longer accept `app`, and `VitePlugin` / `InertiaPlugin` register configured instances directly rather than `DefineMiddleware` or bare classes. `ViteProxyMiddleware`, `SSRProxyMiddleware`, and `create_ssr_http_proxy_handler()` forward request bodies for HTTP `QUERY` (RFC 10008), and `create_ssr_http_proxy_handler()` registers `HttpMethod.QUERY` when exposed by the installed Litestar version.
 
 ## PathConfig
 
@@ -218,7 +237,7 @@ Import `InertiaConfig` and `InertiaSSRConfig` from `litestar_vite` or
 | `circuit_breaker_failure_threshold` | `3` | Consecutive failures before opening the SSR circuit (`0.32.0+`) |
 | `circuit_breaker_reset_timeout` | `30.0` | Seconds before transitioning an open circuit to `HALF_OPEN` (`0.32.0+`) |
 
-In `0.33.0+`, `litestar_vite.ipc` exports `BaseIPCTransport`, `StdioIPCTransport`, `TCPStreamIPCTransport`, `WasmIPCTransport`, `is_wasm_available`, `resolve_ssr_transport`, `SSRCircuitBreaker`, `CircuitState`, `IPCError`, `IPCRequest`, `IPCResponse`, `IPCTimeoutError`, `IPCWorkerCrashError`, and `CircuitBreakerOpenError`. Configure WASM safety bounds via `RuntimeConfig(wasm_memory_limit=..., wasm_max_stack_size=..., wasm_time_limit=...)` (`0.34.0+`).
+In `0.33.0+`, `litestar_vite.ipc` exports `BaseIPCTransport`, `StdioIPCTransport`, `TCPStreamIPCTransport`, `WasmIPCTransport`, `is_wasm_available`, `resolve_ssr_transport`, `SSRCircuitBreaker`, `CircuitState`, `IPCError`, `IPCRequest`, `IPCResponse`, `IPCTimeoutError`, `IPCWorkerCrashError`, and `CircuitBreakerOpenError`. Configure WASM safety bounds via `RuntimeConfig(wasm_memory_limit=..., wasm_max_stack_size=..., wasm_time_limit=...)` (`0.34.0+`). In `0.35.1+`, `WasmIPCTransport` raises `IPCWorkerCrashError` when an async SSR Promise does not settle or hits a resource limit.
 
 ## LoggingConfig
 
@@ -333,6 +352,7 @@ When Vitest shares `vite.config.ts`, guard `litestar(...)` (and `litestarViteSsr
 | `VITE_PROXY_DEBUG` | Enable verbose proxy debug logging (`1` / `true` / `yes`) |
 | `VITE_HEALTH_CHECK` | Enable dev server startup health check |
 | `VITE_ALLOW_REMOTE` | Preserve non-loopback `VITE_HOST` in `proxy_mode="vite"` (otherwise normalized to `127.0.0.1`) |
+| `LITESTAR_VITE_TAURI` | Scoped Tauri target JSON passed by `assets build --target tauri` / `assets serve --target tauri` (cleared on web runs in `0.35.1+`) |
 | `LITESTAR_TRUSTED_PROXIES` | Trusted proxy hosts/CIDRs for `ProxyHeadersMiddleware` |
 | `LITESTAR_VITE_LOG_LEVEL` | `quiet`, `normal`, or `verbose` |
 | `VITE_DEPLOY_STORAGE` | fsspec destination for `assets deploy` |

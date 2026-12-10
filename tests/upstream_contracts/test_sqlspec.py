@@ -1,3 +1,4 @@
+import ast
 import asyncio
 import importlib
 import importlib.util
@@ -44,9 +45,15 @@ from sqlspec.adapters.aiosqlite import (
     AiosqliteDriver,
     AiosqliteDriverFeatures,
 )
+from sqlspec.adapters.databricks import DatabricksConfig
+from sqlspec.adapters.databricks.adk import DatabricksADKMemoryStore, DatabricksADKStore
+from sqlspec.adapters.databricks.events import DatabricksEventQueueStore
+from sqlspec.adapters.databricks.litestar import DatabricksStore
+from sqlspec.adapters.databricks.migrations import DatabricksSyncMigrationTracker
 from sqlspec.adapters.psycopg import PsycopgAsyncConfig
 from sqlspec.adapters.snowflake import SnowflakeConfig, SnowflakeDriverFeatures
 from sqlspec.adapters.snowflake.adk import SnowflakeADKMemoryStore, SnowflakeADKStore
+from sqlspec.adapters.snowflake.core import escape_literal_percent as snowflake_escape_literal_percent
 from sqlspec.adapters.sqlite import SqliteConfig, SqliteDriver, SqliteDriverFeatures
 from sqlspec.adapters.teradata import TeradataConfig, TeradataDriverFeatures
 from sqlspec.adapters.teradata.adk import TeradataADKMemoryStore, TeradataADKStore
@@ -127,6 +134,7 @@ from sqlspec.exceptions import (
     FileExistsInStorageError,
     ImproperConfigurationError,
     SQLBuilderError,
+    SQLParsingError,
 )
 from sqlspec.extensions.adk import (
     PruneReport,
@@ -140,6 +148,8 @@ from sqlspec.extensions.adk import (
     prune_sessions,
     prune_user_state,
 )
+from sqlspec.extensions.adk.memory.store import BaseSyncADKMemoryStore
+from sqlspec.extensions.adk.store import BaseSyncADKStore
 from sqlspec.extensions.events import (
     EventRuntimeHints,
     claim_verified,
@@ -147,6 +157,7 @@ from sqlspec.extensions.events import (
     row_limit_clause,
     select_limit_prefix,
 )
+from sqlspec.extensions.events._store import BaseEventQueueStore
 from sqlspec.extensions.litestar import SQLSpecPlugin
 from sqlspec.extensions.litestar.channels import SQLSpecChannelsBackend
 from sqlspec.extensions.litestar.providers import (
@@ -155,6 +166,7 @@ from sqlspec.extensions.litestar.providers import (
     FilterConfig,
     create_filter_dependencies,
 )
+from sqlspec.extensions.litestar.store import BaseSQLSpecStore
 from sqlspec.extensions.starlette import SQLSpecTransactionMiddleware
 from sqlspec.loader import SlotDeclaration
 from sqlspec.migrations.tracker import AsyncMigrationTracker, SyncMigrationTracker
@@ -207,8 +219,8 @@ class UserRow:
 
 
 def test_sqlspec_067_contract() -> None:
-    """Validate sqlspec 0.74.3 core contracts and exported API surface."""
-    assert version("sqlspec") == "0.74.3"
+    """Validate sqlspec 0.75.2 core contracts and exported API surface."""
+    assert version("sqlspec") == "0.75.2"
 
     assert "sqlspec" in inspect.signature(SQLSpecPlugin).parameters
     spec = SQLSpec()
@@ -761,14 +773,24 @@ def test_sqlspec_065_vector_expression_contract() -> None:
     assert "<=>" in query.build(dialect="postgres").sql
 
 
-def test_sqlspec_065_adk_retention_contract() -> None:
-    """Verify the public retention helpers and their distinct day parameters."""
+@pytest.mark.parametrize(
+    ("helper", "valid_kwargs"),
+    [
+        (prune_sessions, {"target": object(), "idle_days": 30, "app_name": "app"}),
+        (prune_events, {"target": object(), "older_than_days": 90, "app_name": "app"}),
+        (prune_memory, {"target": object(), "older_than_days": 90, "app_name": "app", "scope": "user"}),
+        (prune_artifacts, {"target": object(), "older_than_days": 90, "app_name": "app"}),
+        (prune_user_state, {"target": object(), "idle_days": 180, "app_name": "app"}),
+    ],
+)
+def test_sqlspec_065_adk_retention_contract(helper: Any, valid_kwargs: dict[str, Any]) -> None:
+    """Verify the public retention helpers accept their documented keyword parameters under mypyc."""
     assert set(PruneReport.__annotations__) == {"deleted_count", "elapsed_ms", "table"}
-    assert {"target", "idle_days", "app_name"}.issubset(inspect.signature(prune_sessions).parameters)
-    assert {"target", "older_than_days", "app_name"}.issubset(inspect.signature(prune_events).parameters)
-    assert {"target", "older_than_days", "app_name", "scope"}.issubset(inspect.signature(prune_memory).parameters)
-    assert {"target", "older_than_days", "app_name"}.issubset(inspect.signature(prune_artifacts).parameters)
-    assert {"target", "idle_days", "app_name"}.issubset(inspect.signature(prune_user_state).parameters)
+    pending = helper(**valid_kwargs)
+    if hasattr(pending, "close"):
+        pending.close()
+    with pytest.raises(TypeError):
+        helper(target=object(), unsupported_option=1)
 
 
 def test_sqlspec_065_adk_bounded_session_contract() -> None:
@@ -1142,7 +1164,8 @@ def test_sqlspec_074_contracts(tmp_path: Path) -> None:
     arrow_result = ArrowResult(statement=SQL("SELECT 1"), data=reader)
     raw_reader = arrow_result.get_data()
     assert raw_reader.read_all().num_rows == 2
-    assert len(arrow_result) == 0
+    with pytest.raises(ValueError, match="already handed out"):
+        len(arrow_result)
 
     pv = ParameterValidator()
     tsql_params = pv.extract_parameters(
@@ -1211,6 +1234,85 @@ def test_sqlspec_074_contracts(tmp_path: Path) -> None:
     assert converted.child.first_name == "Ada"
     with pytest.raises(msgspec.ValidationError):
         to_schema({"child": {"first_name": "Ada"}}, schema_type=NestedParent)
+
+
+def test_sqlspec_075_contracts() -> None:
+    """Verify sqlspec 0.74.4-0.75.2 Arrow reader reuse, ORDER BY parsing, Databricks, and Snowflake contracts."""
+    pa: Any = importlib.import_module("pyarrow")
+    batch = pa.record_batch({"id": [1, 2], "name": ["Ada", "Lin"]})
+    reader = pa.RecordBatchReader.from_batches(batch.schema, [batch])
+    arrow_result = ArrowResult(statement=SQL("SELECT 1"), data=reader)
+    assert len(arrow_result) == 2
+    fresh_reader = arrow_result.get_data()
+    assert fresh_reader.read_all().num_rows == 2
+
+    with pytest.raises(SQLBuilderError):
+        sql.select("id").from_("users").order_by(cast("Any", ["name"]))
+
+    with pytest.raises(SQLParsingError):
+        SQL("SELECT id FROM users").order_by(cast("Any", 123))
+
+    inline_asc = SQL("SELECT id FROM users", statement_config=StatementConfig(enable_parsing=False)).order_by("id ASC")
+    assert "ASC" in inline_asc.sql.upper()
+
+    sysdate_select = sql.select("sysdate", dialect="oracle").build(dialect="oracle").sql
+    assert "SYSDATE" in sysdate_select.upper()
+    assert '"SYSDATE"' not in sysdate_select.upper()
+
+    sysdate_order = sql.select("id", dialect="oracle").from_("t").order_by("sysdate desc").build(dialect="oracle").sql
+    assert "SYSDATE DESC" in sysdate_order.upper()
+
+    assert DatabricksConfig.adapter_name == "databricks"
+    assert DatabricksConfig.supports_transactions is False
+    assert DatabricksConfig.supports_native_arrow_export is True
+    assert DatabricksConfig.supports_native_arrow_import is True
+    assert DatabricksConfig.supports_arrow_streaming is True
+    assert issubclass(DatabricksADKStore, BaseSyncADKStore)
+    assert issubclass(DatabricksADKMemoryStore, BaseSyncADKMemoryStore)
+    assert issubclass(DatabricksEventQueueStore, BaseEventQueueStore)
+    assert issubclass(DatabricksStore, BaseSQLSpecStore)
+    assert issubclass(DatabricksSyncMigrationTracker, SyncMigrationTracker)
+    assert callable(DatabricksSyncMigrationTracker.catalog_schema_name)
+
+    assert callable(snowflake_escape_literal_percent)
+    assert importlib.util.find_spec("sqlspec.adapters.pg8000") is not None
+    assert importlib.util.find_spec("sqlspec.adapters.pydrda") is not None
+    assert importlib.util.find_spec("sqlspec.adapters.databricks") is not None
+
+
+@pytest.mark.parametrize(
+    ("adapter_name", "expected_export", "expected_import"),
+    [
+        ("pg8000", True, False),
+        ("pydrda", True, False),
+        ("databricks", True, True),
+        ("pymssql", True, True),
+        ("db2", True, False),
+    ],
+)
+def test_sqlspec_075_adapter_arrow_capability_flags(
+    adapter_name: str,
+    expected_export: bool,
+    expected_import: bool,
+) -> None:
+    """Verify adapter config Arrow export/import capability flags without importing optional drivers."""
+    config_path = Path(inspect.getfile(sqlspec_pkg)).resolve().parent / "adapters" / adapter_name / "config.py"
+    tree = ast.parse(config_path.read_text(encoding="utf-8"))
+    found_export: list[bool] = []
+    found_import: list[bool] = []
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name.endswith("Config"):
+            for item in node.body:
+                if not isinstance(item, ast.AnnAssign) or not isinstance(item.target, ast.Name):
+                    continue
+                if not isinstance(item.value, ast.Constant):
+                    continue
+                if item.target.id == "supports_native_arrow_export":
+                    found_export.append(bool(item.value.value))
+                elif item.target.id == "supports_native_arrow_import":
+                    found_import.append(bool(item.value.value))
+    assert found_export and all(flag is expected_export for flag in found_export)
+    assert found_import and all(flag is expected_import for flag in found_import)
 
 
 def _load_adapter_core_module(monkeypatch: pytest.MonkeyPatch, adapter_name: str) -> Any:

@@ -1,15 +1,21 @@
+import importlib
 import inspect
 from importlib.metadata import version
 from pathlib import Path
+from typing import Any
 
 import litestar_vite
 import litestar_vite.codegen
+import litestar_vite.config
 import litestar_vite.fragments
 import litestar_vite.inertia
 import litestar_vite.ipc
 import litestar_vite.plugin
+import pytest
 from litestar import Litestar, get
 from litestar.config.csrf import CSRFConfig
+from litestar.enums import HttpMethod, ScopeType
+from litestar.middleware import ASGIMiddleware, DefineMiddleware
 from litestar.testing import RequestFactory
 from litestar_vite import (
     ComponentResponse,
@@ -24,6 +30,7 @@ from litestar_vite import (
     StaticPlacement,
     StaticServerConfig,
     StaticServerMount,
+    TauriConfig,
     TypeGenConfig,
     ViteAssetLoader,
     ViteConfig,
@@ -32,6 +39,7 @@ from litestar_vite import (
 )
 from litestar_vite.cli import vite_group
 from litestar_vite.codegen import (
+    RouteNameCollisionError,
     export_asyncapi,
     find_asyncapi_plugin,
     generate_routes_json,
@@ -40,11 +48,13 @@ from litestar_vite.codegen import (
     resolve_asyncapi_document,
 )
 from litestar_vite.config import InertiaTypeGenConfig, LoggingConfig, PaginationContainer, SPAConfig
+from litestar_vite.doctor import ViteDoctor
 from litestar_vite.fragments import vite_fragment
 from litestar_vite.html_transform import escape_json_for_html, inject_inertia_ssr_tags
 from litestar_vite.inertia import (
     InertiaBack,
     InertiaExternalRedirect,
+    InertiaMiddleware,
     InertiaRedirect,
     InertiaRequest,
     InertiaResponse,
@@ -77,6 +87,7 @@ from litestar_vite.plugin import (
     SSRProxyMiddleware,
     StaticFilesConfig,
     ViteProxyMiddleware,
+    create_ssr_http_proxy_handler,
     create_vite_hmr_handler,
 )
 from litestar_vite.plugin._static import BLOCKED_STATIC_METADATA_FILES, is_blocked_static_metadata_path
@@ -85,8 +96,8 @@ from litestar_vite.scaffolding.templates import FrameworkType, get_template
 
 
 def test_litestar_vite_032_config_contract() -> None:
-    """Verify litestar-vite 0.34.0 version and config contracts."""
-    assert version("litestar-vite") == "0.34.0"
+    """Verify litestar-vite 0.36.0 version and config contracts."""
+    assert version("litestar-vite") == "0.36.0"
     config = ViteConfig()
     assert config.mode == "template"
     assert config.enabled is None
@@ -94,6 +105,12 @@ def test_litestar_vite_032_config_contract() -> None:
     assert config.dev_mode is False
     assert config.exclude_static_from_auth is True
     assert config.include_root_spa_paths is False
+    assert config.tauri is None
+
+    tauri_cfg = TauriConfig()
+    assert tauri_cfg.conf_path == "src-tauri/tauri.conf.json"
+    assert tauri_cfg.frontend_dist == "native-dist"
+    assert tauri_cfg.public_dir is None
 
     path_cfg = PathConfig()
     assert path_cfg.bundle_dir == Path("public")
@@ -152,6 +169,7 @@ def test_litestar_vite_032_config_contract() -> None:
         "exclude_static_from_auth",
         "spa_path",
         "include_root_spa_paths",
+        "tauri",
     }
     assert expected_params.issubset(sig_params)
 
@@ -222,6 +240,7 @@ def test_litestar_vite_032_exports_and_classes() -> None:
         "StaticPlacement",
         "StaticServerConfig",
         "StaticServerMount",
+        "TauriConfig",
         "TypeGenConfig",
         "ViteAssetLoader",
         "ViteConfig",
@@ -230,6 +249,9 @@ def test_litestar_vite_032_exports_and_classes() -> None:
         "render_fragment",
     }
     assert expected_top_exports.issubset(set(litestar_vite.__all__))
+    assert "TauriConfig" in litestar_vite.config.__all__
+    assert "RouteNameCollisionError" in litestar_vite.codegen.__all__
+    assert issubclass(RouteNameCollisionError, ValueError)
 
 
 def test_litestar_vite_032_inertia_exports() -> None:
@@ -600,3 +622,101 @@ def test_litestar_vite_032_ssr_slots_island_and_scaffolding_contract(tmp_path: P
     assert isinstance(react_inertia_tpl, FrameworkTemplate)
     assert inspect.isclass(TemplateContext)
     assert callable(generate_project)
+
+
+@pytest.mark.parametrize(
+    ("middleware_cls", "expected_scopes"),
+    [
+        (InertiaMiddleware, (ScopeType.HTTP,)),
+        (ProxyHeadersMiddleware, (ScopeType.HTTP, ScopeType.WEBSOCKET, ScopeType.ASGI)),
+        (ViteProxyMiddleware, (ScopeType.HTTP, ScopeType.ASGI)),
+        (SSRProxyMiddleware, (ScopeType.HTTP, ScopeType.ASGI)),
+    ],
+)
+def test_litestar_vite_036_asgi_middleware_contract(
+    middleware_cls: type[ASGIMiddleware],
+    expected_scopes: tuple[ScopeType, ...],
+) -> None:
+    """Verify litestar-vite 0.36.0 middlewares subclass ASGIMiddleware without an app init param."""
+    assert issubclass(middleware_cls, ASGIMiddleware)
+    assert middleware_cls.scopes == expected_scopes
+    assert "app" not in inspect.signature(middleware_cls.__init__).parameters
+
+
+def test_litestar_vite_036_plugin_registers_middleware_instances_and_query_proxy(tmp_path: Path) -> None:
+    """Verify VitePlugin registers middleware instances directly and proxies HTTP QUERY bodies."""
+    vite_cfg = ViteConfig(
+        mode="spa",
+        dev_mode=True,
+        paths=PathConfig(root=tmp_path, bundle_dir=tmp_path / "public"),
+        runtime=RuntimeConfig(trusted_proxies="127.0.0.1"),
+        inertia=InertiaConfig(),
+    )
+    app = Litestar(route_handlers=[], plugins=[VitePlugin(config=vite_cfg)])
+    assert any(isinstance(mw, ProxyHeadersMiddleware) for mw in app.middleware)
+    assert any(isinstance(mw, ViteProxyMiddleware) for mw in app.middleware)
+    assert any(isinstance(mw, InertiaMiddleware) for mw in app.middleware)
+    assert not any(isinstance(mw, DefineMiddleware) for mw in app.middleware)
+    proxy_mod = importlib.import_module("litestar_vite.plugin._proxy")
+    body_methods: frozenset[str] = vars(proxy_mod)["_BODY_METHODS"]
+    assert "QUERY" in body_methods
+
+    ssr_handler = create_ssr_http_proxy_handler(target="http://127.0.0.1:4321")
+    query_method = getattr(HttpMethod, "QUERY", None)
+    if query_method is not None:
+        assert query_method in ssr_handler.http_methods
+
+
+def test_litestar_vite_035_route_collisions_hidden_opt_in_and_create_routes() -> None:
+    """Verify RouteNameCollisionError, litestar_vite_route opt-in, /schemas preservation, and createRoutes."""
+
+    def make_first() -> Any:
+        @get("/first")
+        async def shared() -> dict[str, str]:
+            return {"ok": "1"}
+
+        return shared
+
+    def make_second() -> Any:
+        @get("/second")
+        async def shared() -> dict[str, str]:
+            return {"ok": "2"}
+
+        return shared
+
+    dup_app = Litestar(route_handlers=[make_first(), make_second()])
+    with pytest.raises(RouteNameCollisionError):
+        generate_routes_json(dup_app)
+
+    @get("/schemas", name="schemas:list")
+    async def list_schemas() -> dict[str, str]:
+        return {"ok": "schemas"}
+
+    @get("/hidden-skip", name="hidden:skip", include_in_schema=False)
+    async def hidden_skip() -> dict[str, str]:
+        return {"ok": "skip"}
+
+    @get("/hidden-opt", name="hidden_opt", include_in_schema=False, opt={"litestar_vite_route": "hidden_opt"})
+    async def hidden_opt() -> dict[str, str]:
+        return {"ok": "opt"}
+
+    app = Litestar(route_handlers=[list_schemas, hidden_skip, hidden_opt])
+    routes_json = generate_routes_json(app)
+    assert "schemas:list" in routes_json["routes"]
+    assert "hidden:skip" not in routes_json["routes"]
+    assert routes_json["routes"]["hidden_opt"]["openapi"] is False
+
+    routes_ts = generate_routes_ts(app)
+    assert "export interface RouteClientOptions" in routes_ts
+    assert "export function createRoutes(" in routes_ts
+
+
+@pytest.mark.parametrize("command_name", ["build", "serve"])
+def test_litestar_vite_035_tauri_cli_target_and_doctor_check(command_name: str) -> None:
+    """Verify --target web|tauri option on CLI commands and tauri_target doctor check."""
+    commands_dict: dict[str, Any] = getattr(vite_group, "commands", {})
+    command = commands_dict[command_name]
+    target_param = next(param for param in command.params if param.name == "target")
+    assert tuple(target_param.type.choices) == ("web", "tauri")
+    assert target_param.default == "web"
+    assert hasattr(ViteDoctor, "_check_tauri_target")

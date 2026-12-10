@@ -69,21 +69,23 @@ Memory and artifact modules ship their own converter helpers (`sqlspec.extension
 
 ## Per-Adapter Store Implementations
 
-Production adapters ship concrete session/event and memory stores from their `sqlspec.adapters.<adapter>.adk` package: `asyncpg`, `psycopg`, `psqlpy`, `cockroach_asyncpg`, `cockroach_psycopg`, `oracledb`, `db2`, `sqlite`, `aiosqlite`, `duckdb`, `aiomysql`, `asyncmy`, `pymysql`, `mysqlconnector`, `mssql_python`, `pymssql`, `snowflake`, `spanner`, `teradata`, `adbc`, and `arrow_odbc`. Each contains both `<Adapter>ADKStore` (session/event) and `<Adapter>ADKMemoryStore` (memory) (with sync/async pairs such as `Db2SyncADKStore` / `Db2AsyncADKStore`, `SpannerSyncADKStore` / `SpannerAsyncADKStore`, and `SpannerSyncADKMemoryStore` / `SpannerAsyncADKMemoryStore` for dual-mode adapters; `sqlspec.adapters.spanner.adk` also ships `SpannerSyncADKArtifactStore`, `SpannerAsyncADKArtifactStore`, `SpannerADKConfig`, and `SpannerADKRetentionConfig`).
+Production adapters ship concrete session/event and memory stores from their `sqlspec.adapters.<adapter>.adk` package: `asyncpg`, `psycopg`, `psqlpy`, `pg8000`, `cockroach_asyncpg`, `cockroach_psycopg`, `oracledb`, `db2`, `pydrda`, `sqlite`, `aiosqlite`, `duckdb`, `aiomysql`, `asyncmy`, `pymysql`, `mysqlconnector`, `mssql_python`, `pymssql`, `snowflake`, `databricks`, `spanner`, `teradata`, `adbc`, and `arrow_odbc`. Each contains both `<Adapter>ADKStore` (session/event) and `<Adapter>ADKMemoryStore` (memory) (with sync/async pairs such as `Db2SyncADKStore` / `Db2AsyncADKStore`, `PydrdaSyncADKStore` / `PydrdaAsyncADKStore`, `SpannerSyncADKStore` / `SpannerAsyncADKStore`, and `SpannerSyncADKMemoryStore` / `SpannerAsyncADKMemoryStore` for dual-mode adapters; `sqlspec.adapters.spanner.adk` also ships `SpannerSyncADKArtifactStore`, `SpannerAsyncADKArtifactStore`, `SpannerADKConfig`, and `SpannerADKRetentionConfig`).
 
 Representative storage strategies:
 
 | Adapter | JSON column type | Notable features |
 | --- | --- | --- |
-| `asyncpg` / `psycopg` | `JSONB` | GIN index on state, `FILLFACTOR 80` for HOT updates, FK cascade delete |
+| `asyncpg` / `psycopg` / `pg8000` | `JSONB` | GIN index on state, `FILLFACTOR 80` for HOT updates, FK cascade delete (`pg8000` binds `%s::jsonb` and exports `Pg8000ADKConfig`) |
 | `cockroach_asyncpg` / `cockroach_psycopg` | `JSONB` | Same surface as Postgres; tuned for Cockroach's MVCC |
 | `oracledb` | `JSON` native (21c+), `BLOB` + `IS JSON` check (12c–20c), raw `BLOB` otherwise | Version-aware; `JSONStorageType` enum in the Oracle ADK package |
 | `db2` | `CLOB` (`IS JSON`) | Sync (`Db2SyncADKStore`, `Db2SyncADKMemoryStore`) and async (`Db2AsyncADKStore`, `Db2AsyncADKMemoryStore`) stores with UTC timestamps |
+| `pydrda` | `CLOB(1M)` | Pure-Python sync (`PydrdaSyncADKStore`, `PydrdaSyncADKMemoryStore`) and async (`PydrdaAsyncADKStore`, `PydrdaAsyncADKMemoryStore`) DRDA stores |
 | `spanner` | JSON (`param_types.JSON`) or STRING fallback | Sync & async session/memory/artifact stores (`SpannerSync*` / `SpannerAsync*`), `embedding ARRAY<FLOAT32>`, ScaNN `CREATE VECTOR INDEX`, `SCORE(content_tokens, @query)` FTS, 4-mode Hybrid RRF (`enable_hybrid_search`) + Vector + FTS + Simple `search_entries`, optional `CREATE OR REPLACE PROPERTY GRAPH` (`enable_memory_graph`), and per-table `ROW DELETION POLICY` (`SpannerADKRetentionConfig`) |
 | `duckdb` | `JSON` | Single-file analytics; syncs via sync driver |
 | `sqlite` / `aiosqlite` | `TEXT` with JSON1 functions | Local dev; small footprint |
 | `asyncmy` / `pymysql` / `mysqlconnector` | `JSON` | Uses MySQL's native JSON type |
 | `snowflake` | `VARIANT` | `SnowflakeADKStore` / `SnowflakeADKMemoryStore` with Snowflake query-tag and stage-load support |
+| `databricks` | `STRING` | `DatabricksADKStore` / `DatabricksADKMemoryStore` with Delta compare-and-swap state merges |
 | `teradata` | `JSON` / `CLOB` | `TeradataADKStore` / `TeradataADKMemoryStore` with Teradata `vantage` SQL dialect |
 
 BigQuery ships `BigQueryADKStore` only as an analytics-replica/telemetry replay path (not for low-latency transactional live agent state or memory stores), because its batch-oriented job model does not provide cross-statement OLTP transactions. Use Spanner for a Google-managed operational backend or an OLTP backend such as PostgreSQL, MySQL, Oracle, IBM Db2, SQLite, or CockroachDB.

@@ -5,7 +5,7 @@ description: "Use when working with litestar_queues, QueuePlugin, QueueConfig, W
 
 # litestar-queues
 
-`litestar-queues` 0.15.1 is the first-party Litestar worker and task-queue runtime for durable task state, worker lifecycles, schedules, uniqueness, bounded maintenance, external execution dispatch, and live task events.
+`litestar-queues` 0.16.2 is the first-party Litestar worker and task-queue runtime (`litestar>=2.25.0`) for durable task state, worker lifecycles, schedules, uniqueness, bounded maintenance, external execution dispatch, and live task events.
 
 Keep persistence and placement separate:
 
@@ -16,8 +16,8 @@ Keep persistence and placement separate:
 ## Code Style Rules
 
 - Wire lifecycle, DI, task discovery, schedules, workers, and CLI commands through `QueuePlugin(QueueConfig(...))`.
-- Put worker settings under `QueueConfig(worker=WorkerConfig(...))`; inject `NamedDependency[QueueService]` in handlers instead of module globals.
-- Import core types (`QueuePlugin`, `QueueConfig`, `WorkerConfig`, `QueueService`, `TaskListPage`, `QueueMaintenanceConfig`, `build_maintenance_route`, `task`) from `litestar_queues`; import backend configs from `.sqlspec`, `.advanced_alchemy`, `.redis`, or `.valkey`.
+- Put worker settings under `QueueConfig(worker=WorkerConfig(...))`; inject `NamedDependency[QueueService]` in handlers (or `QueueServiceProvider` when using Dishka) instead of module globals.
+- Import core types (`QueuePlugin`, `QueueConfig`, `WorkerConfig`, `QueueService`, `TaskListPage`, `QueueMaintenanceConfig`, `build_maintenance_route`, `task`) from `litestar_queues`; import backend configs from `.sqlspec`, `.advanced_alchemy`, `.redis`, or `.valkey`, and Dishka providers from `litestar_queues.integrations.dishka`.
 - Keep persisted task arguments and metadata JSON-serializable; pass stable entity IDs rather than large payloads.
 
 ## Quick Reference
@@ -79,14 +79,15 @@ async def queue_report(queue_service: QueueService, report_id: str) -> str:
 - Identity precedence: explicit enqueue `key` > `@task(key=...)` > `unique_by="task"` > `unique_by="arguments"` > none. Do not combine `key` with `unique_by`, or set `unique_until="forever"` without an identity; bound argument hashing with `QueueConfig(max_argument_identity_bytes=...)`. Release forever reservations via `await queue_service.reset_task_identity(effective_key)`.
 - Catch `QueueDispatchError` on external execution backends; when `exc.committed is True`, the record (`exc.task_id`) is already committed in SQL for maintenance repair.
 - Use `non_retryable("...")` / `NonRetryableError` to skip retries, `job_cancelled("...")` / `JobCancelledError` for cooperative cancellation, and `await queue_service.cancel_task(task_id, include_running=True)` to cancel active remote executions first.
+- Explicit positional and keyword `enqueue()` arguments take precedence over `task_dependency_resolver` and `task_dependency_provider` keys, while `_task_context` stays authoritative. Parameters declared by `dependency_parameter_names(task)` (such as `FromDishka[...]`) are excluded from stored payloads and `unique_by="arguments"` identity and raise `TypeError` if passed to `enqueue()`.
 - Discover task modules before string enqueueing or schedule sync via `task_modules=(...)`, `discover_tasks(...)`, or `AutowirePlugin`.
 
 ### Worker Placement, Lifespans, DI, and CLI
 
-- **Placement (`WorkerConfig.placement`)**: `"server"` (CLI server lifespan), `"asgi"` (each ASGI worker), `"external"` (`litestar queues run` / `run-consumer` / push consumers).
-- **`WorkerConfig` (`0.15.1`)**: `cancel_on_claim_loss=True`, `expiry_check_interval=60.0`, `terminal_retention=None` (inherits backend `terminal_ttl`), `terminal_check_interval=300.0`, `run_app_lifespan=True`.
-- **Standalone lifespans**: `QueuePlugin.open_worker_service(app)` and `QueuePlugin.standalone_app_lifespan(app)` wrap standalone workers, consumers, and maintenance runners in `app.lifespan()`.
-- **DI, error sanitization & role factories**: See [Backends, Worker Configuration, Events, and Maintenance](references/backends-and-events.md) for `task_dependency_provider`, Dishka `Scope.REQUEST` scoping, `error_sanitizer`, `stale_requeue_priority`, and role-split factories (`"web"`, `"worker"`, `"cli"`).
+- **Placement (`WorkerConfig.placement`)**: `"server"` (CLI server lifespan; requires concrete `CLIPlugin` inheritance), `"asgi"` (each ASGI worker), `"external"` (`litestar queues run` / `run-consumer` / push consumers).
+- **`WorkerConfig`**: `cancel_on_claim_loss=True`, `expiry_check_interval=60.0`, `terminal_retention=None` (inherits backend `terminal_ttl`), `terminal_check_interval=300.0`, `run_app_lifespan=True`.
+- **Standalone lifespans & runtime checks**: `QueuePlugin.open_worker_service(app)` and `QueuePlugin.standalone_app_lifespan(app)` wrap standalone workers, consumers, and maintenance runners in `app.lifespan()`. `QueuePlugin.get_running_service()` returns the active worker or app service (raising `RuntimeError` outside its running lifecycle), and `QueueService.is_open` reports whether startup finished.
+- **DI, error sanitization & role factories**: Install `litestar-queues[dishka]` (`dishka>=1.10.1,<2`) for first-party `DishkaTaskDependencyProvider` and `QueueServiceProvider`. See [Backends, Worker Configuration, Events, and Maintenance](references/backends-and-events.md) for Dishka attempt scoping, `task_dependency_provider`, `error_sanitizer`, `stale_requeue_priority`, and role-split factories (`"web"`, `"worker"`, `"cli"`).
 
 ```bash
 LITESTAR_APP=app:app litestar queues run --queue default --max-concurrency 4 --drain-timeout 60
@@ -112,9 +113,9 @@ Execution backends (`QueueConfig.execution_backend`): `"local"` (default), `"imm
 
 - **SQLSpec (`SQLSpecBackendConfig`)**: Validates primary read-write pools via `validate_queue_sqlspec_config` on `sqlspec=`, `sqlspec_config=`, and `heartbeat_pool_config=` (rejects `is_replica=True` and `driver_features["tenant_strategy"]`). Supports `terminal_ttl` (CockroachDB / Cloud Spanner), `migration_mode="reconcile"`, and `worker_wakeups=None` for Cloud Tasks.
 - **Advanced Alchemy / Redis / Valkey**: See [Backends, Worker Configuration, Events, and Maintenance](references/backends-and-events.md) for `SQLAlchemyBackendConfig` mixins, `RedisBackendConfig`, and `ValkeyBackendConfig`.
-- **Live SSE/WS Events**: Register `ChannelsPlugin(backend=..., arbitrary_channels_allowed=True)` **before** `QueuePlugin` in `Litestar(plugins=[...])` when wiring `QueueEventsConfig(stream=EventStreamConfig(...))` so lifespan exits in valid LIFO order.
+- **Live SSE/WS Events & Channels ownership**: Register `ChannelsPlugin(backend=..., arbitrary_channels_allowed=True)` **before** `QueuePlugin` in `Litestar(plugins=[...])` when wiring `QueueEventsConfig(stream=EventStreamConfig(...))` so lifespan exits in valid LIFO order. A registered `ChannelsPlugin` (and any backend instance wrapped by it) stays owned by Litestar; bare backends or unregistered `ChannelsPlugin` instances passed via `QueueEventsConfig(channels=...)` are started and stopped by `QueuePlugin`. Unwrapped `MemoryChannelsBackend` instances are rejected under `placement="server"`.
 - **Pagination (`TaskListPage`)**: `await queue_service.list_tasks(...) -> TaskListPage` exposes `items`, `limit`, `offset`, `total`, and `has_more` (`(offset + len(items)) < total`).
-- **Cloud Tasks & HTTP Maintenance (`0.15.1`)**: Set `CloudTasksExecutionConfig(mount_route=False)` on producer-only `web` services and `verify_oidc=True` (or `trust_platform_auth=True`) on private consumers. `QueueMaintenanceConfig` adds `mount_route=False`, `route_path="/_litestar-queues/maintenance"`, `guards=()`, `trust_platform_auth=False`, `verify_oidc=False`, `oidc_service_account_email=None`, and `oidc_audience=None` (`build_maintenance_route(queue_config)` builds the `POST` route).
+- **Cloud Tasks & HTTP Maintenance**: Set `CloudTasksExecutionConfig(mount_route=False)` on producer-only `web` services and `verify_oidc=True` (or `trust_platform_auth=True`) on private consumers; `build_cloud_tasks_route()` parses deliveries via `JSONBody[CloudTasksDelivery]`. `QueueMaintenanceConfig` exposes `mount_route=False`, `route_path="/_litestar-queues/maintenance"`, `guards=()`, `trust_platform_auth=False`, `verify_oidc=False`, `oidc_service_account_email=None`, and `oidc_audience=None` (`build_maintenance_route(queue_config)` builds the `POST` route).
 - **One-shot & background**: `litestar queues run-task` runs one persisted record (Cloud Run Jobs); `QueuedBackgroundTask(...)` enqueues after an HTTP `Response`.
 
 <workflow>
@@ -133,9 +134,10 @@ Execution backends (`QueueConfig.execution_backend`): `"local"` (default), `"imm
 
 ## Guardrails
 
-- **Import backend configs from submodules** — `.sqlspec`, `.advanced_alchemy` (`SQLAlchemyBackendConfig`), `.redis`, or `.valkey`.
-- **Use current symbol names** — `CloudRunExecutionConfig`, `TaskStatus`, `RetryBackoff`, `ScheduleConfig`, `QueueEventsConfig`, and `queue_table_name` (never removed legacy names or `MemoryBackendConfig`).
-- **Register `ChannelsPlugin` before `QueuePlugin`** with `arbitrary_channels_allowed=True` when live event streaming is enabled.
+- **Import backend and integration configs from submodules** — `.sqlspec`, `.advanced_alchemy` (`SQLAlchemyBackendConfig`), `.redis`, `.valkey`, and `litestar_queues.integrations.dishka`.
+- **Use current symbol names** — `CloudRunExecutionConfig`, `TaskStatus`, `RetryBackoff`, `ScheduleConfig`, `QueueEventsConfig`, and `queue_table_name` (never removed legacy names).
+- **Register `ChannelsPlugin` before `QueuePlugin`** with `arbitrary_channels_allowed=True` when live event streaming is enabled; never pass an unwrapped `MemoryChannelsBackend` to `QueueEventsConfig(channels=...)` under `placement="server"`.
+- **Keep attempt-injected dependency parameters out of `enqueue()`** — parameters declared by `dependency_parameter_names(task)` (such as `FromDishka[...]`) raise `TypeError` when passed explicitly.
 - **Keep SQLSpec queue pools unscoped** — never pass `is_replica=True` or `tenant_strategy` configs to `sqlspec=`, `sqlspec_config=`, or `heartbeat_pool_config=`.
 - **Protect Cloud Tasks and HTTP maintenance routes** — set `mount_route=False` on producers, or `verify_oidc=True` (with `oidc_audience` for maintenance), `trust_platform_auth=True`, or `guards`.
 - **Separate wakeups from events and retention** — leave `stale_after`, `terminal_retention`, and `event_retention_rules` as `None`/empty until an explicit policy exists; never drop `queue_task_reservation`.
@@ -147,9 +149,9 @@ Execution backends (`QueueConfig.execution_backend`): `"local"` (default), `"imm
 
 ## Validation Checkpoint
 
-- [ ] `litestar-queues>=0.15.1` installed; `QueuePlugin` receives one `QueueConfig` with `WorkerConfig` under `QueueConfig.worker`
-- [ ] Primary non-replica, non-tenant SQLSpec configs wired; `ChannelsPlugin(..., arbitrary_channels_allowed=True)` registered before `QueuePlugin` when streaming
-- [ ] `task_modules` or `discover_tasks()` loaded before string enqueueing or schedule sync; handlers inject `NamedDependency[QueueService]`
+- [ ] `litestar-queues>=0.16.2` and `litestar>=2.25.0` installed; `QueuePlugin` receives one `QueueConfig` with `WorkerConfig` under `QueueConfig.worker`
+- [ ] Primary non-replica, non-tenant SQLSpec configs wired; `ChannelsPlugin(..., arbitrary_channels_allowed=True)` registered before `QueuePlugin` when streaming (and no bare `MemoryChannelsBackend` under `placement="server"`)
+- [ ] `task_modules` or `discover_tasks()` loaded before string enqueueing or schedule sync; handlers inject `NamedDependency[QueueService]` (or `QueueServiceProvider` with Dishka) and annotate path/query params with `FromPath`/`FromQuery`
 - [ ] Cloud Tasks / HTTP maintenance routes use `mount_route=False` on producers or `verify_oidc=True` / `trust_platform_auth=True` / `guards` on consumers
 - [ ] Uniqueness uses one identity (`key` or `unique_by`), `max_argument_identity_bytes` bounds inputs, and maintenance runs on a bounded schedule
 
@@ -164,6 +166,7 @@ Execution backends (`QueueConfig.execution_backend`): `"local"` (default), `"imm
 ```python
 from litestar import Litestar, get, post
 from litestar.di import NamedDependency
+from litestar.params import FromPath, FromQuery
 from sqlspec.adapters.aiosqlite import AiosqliteConfig
 
 from litestar_queues import (
@@ -184,14 +187,16 @@ async def render_report(report_id: str) -> dict[str, str]:
 
 
 @post("/reports/{report_id:str}/render")
-async def enqueue_report(report_id: str, queue_service: NamedDependency[QueueService]) -> dict[str, str]:
+async def enqueue_report(report_id: FromPath[str], queue_service: NamedDependency[QueueService]) -> dict[str, str]:
     """Enqueue a deduplicated report rendering task."""
     result = await queue_service.enqueue(render_report, report_id)
     return {"task_id": str(result.id), "status": result.status or "queued"}
 
 
 @get("/reports/jobs")
-async def list_report_jobs(queue_service: NamedDependency[QueueService], offset: int = 0) -> dict[str, object]:
+async def list_report_jobs(
+    queue_service: NamedDependency[QueueService], offset: FromQuery[int] = 0
+) -> dict[str, object]:
     """Return paginated report tasks with has_more cursor hint."""
     page = await queue_service.list_tasks(queue="reports", limit=25, offset=offset)
     return {"total": page.total, "has_more": page.has_more, "count": len(page.items)}
@@ -222,7 +227,7 @@ app = Litestar(route_handlers=[enqueue_report, list_report_jobs], plugins=[Queue
 
 ## References Index
 
-- **[Backends, Worker Configuration, Events, and Maintenance](references/backends-and-events.md)** — `task_dependency_provider`, Dishka scopes, role-aware factories, SQLSpec/Advanced Alchemy/Redis/Valkey setup, `ChannelsPlugin` ordering, `QueuePlugin.open_worker_service`, `QueueEventsConfig`, and `QueueMaintenanceConfig` HTTP routes.
+- **[Backends, Worker Configuration, Events, and Maintenance](references/backends-and-events.md)** — `task_dependency_provider`, `DishkaTaskDependencyProvider`, `QueueServiceProvider`, role-aware factories, SQLSpec/Advanced Alchemy/Redis/Valkey setup, `ChannelsPlugin` ownership and ordering, `QueuePlugin.get_running_service` / `open_worker_service`, `QueueEventsConfig`, and `QueueMaintenanceConfig` HTTP routes.
 - **[Execution Backends](references/execution-backends.md)** — local, immediate, Cloud Run, serverless hybrid Cloud Tasks (`204`/`503`, `mount_route=False`, `verify_oidc=True`, short DB scopes, deferred Cloud Run Jobs), Kafka, Pub/Sub, RabbitMQ, SQS, and delivery fencing.
 - **[Namespacing and Expiry](references/namespacing.md)** — `namespace=`, `expires_in`/`expires_at`, and `EventStreamConfig`.
 

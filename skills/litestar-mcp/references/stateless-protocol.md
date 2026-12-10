@@ -21,15 +21,17 @@
 
 In `2026-07-28` mode, `/mcp` accepts only `POST` (and `OPTIONS`) — `GET` and `DELETE` are reserved for `2025-*` sessions (`enable_get_sse=True`).
 
-## Host Validation, Numeric Bounds, and `structuredContent`
+## Host Validation, CSRF, Numeric Bounds, and `structuredContent`
 
 - **`allowed_hosts` (`list[str] | None = None`)**: Validates incoming `Host` headers on MCP routes and rejects missing or disallowed hosts with HTTP `403 Forbidden` (guards against DNS rebinding).
-- **Numeric and timeout validation**: `MCPConfig.__post_init__` rejects `bool` values (`isinstance(..., bool)`), non-finite floats (`nan`/`inf`), and non-positive values on `session_ttl_seconds`, `subscription_keepalive_seconds`, `stream_cleanup_timeout`, `list_page_size`, `subscription_max_streams`, `max_subscriptions_per_session`, `stream_queue_capacity`, and description length caps (`max_blob_bytes` and `cache_ttl_ms` require `>= 0`).
-- **Automatic `structuredContent` (`0.20.2+`)**: Successful non-error tool calls returning a plain `dict` (that is not a content-block result) emit both JSON-serialized `content` and `structuredContent` in the JSON-RPC result automatically.
+- **Session owner isolation (`404 Not Found`)**: Unknown, expired, and cross-principal `Mcp-Session-Id` values all return `404 Not Found` so session existence is not leaked across callers.
+- **CSRF & auth precedence**: MCP (`POST`/`GET`/`DELETE`) and A2A routes inherit Litestar's CSRF policy instead of forcing `exclude_from_csrf=True`. `MCPConfig.auth` overrides `route_opt["auth"]` on the mounted MCP router.
+- **Numeric and timeout validation**: `MCPConfig.__post_init__` rejects `bool` values (`isinstance(..., bool)`), non-finite floats (`nan`/`inf`), and non-positive values on `session_ttl_seconds`, `subscription_keepalive_seconds`, `stream_cleanup_timeout`, `list_page_size`, `subscription_max_streams`, `max_subscriptions_per_session`, `stream_queue_capacity`, and description length caps (`max_blob_bytes` and `cache_ttl_ms` require `>= 0`). `MCPTaskConfig` rejects `executor=True` and unrecognized strings (only `None`, `False`, `"in_process"`, or `MCPTaskExecutor`).
+- **Automatic `structuredContent` and `QUERY` annotations**: Successful non-error tool calls returning a plain `dict` (that is not a content-block result) emit both JSON-serialized `content` and `structuredContent` automatically. `infer_http_method_annotations()` maps `GET`, `HEAD`, and RFC 10008 `QUERY` routes (and combinations of them) to `readOnlyHint: True`, `destructiveHint: False`, and `idempotentHint: True`; mixed safe/unsafe methods remain uninferred.
 
 ## Request Metadata And `MCPStreamableHTTPClient`
 
-Every request supplies the protocol version, JSON-RPC method, and client capabilities in both `params._meta` and matching HTTP headers. Calls that address a tool, resource, prompt, skill, directory, or task also supply a matching `Mcp-Name` header (`tools/call` -> `params.name`, `resources/read` -> `params.uri`, `prompts/get` -> `params.name`, `tasks/*` -> `params.taskId`, `skills/get` -> `params.uri`, `resources/directory/read` -> `params.uri`). Tool schemas declaring `x-mcp-header` properties require matching `Mcp-Param-<Header>` headers when non-null.
+Every request supplies the protocol version, JSON-RPC method, and client capabilities in both `params._meta` and matching HTTP headers. Calls that address a tool, resource, prompt, skill, directory, or task also supply a matching `Mcp-Name` header (`tools/call` -> `params.name`, `resources/read` -> `params.uri`, `prompts/get` -> `params.name`, `tasks/*` -> `params.taskId`, `skills/get` -> `params.uri`, `resources/directory/read` -> `params.uri`). Tool schemas declaring `x-mcp-header` properties require matching `Mcp-Param-<Header>` headers when non-null (checked across wire-name aliases, `_mcp_param_*` reserved aliases, and flattened `data` body fields). `prepare_mcp_request` leaves non-mapping `params` or `params._meta` (including explicit `null`) untouched so the server returns JSON-RPC `-32602`, and `2025-*` requests with non-object `params._meta` echo the client's `MCP-Protocol-Version` header. `MCPRequestContext.meta` exposes a deeply frozen (`MappingProxyType` / `tuple`) read-only snapshot of `params._meta` on `tools/call` (`None` on distributed `QueueTaskExecutor` workers).
 
 | Surface | Key / Header | Purpose |
 | --- | --- | --- |
@@ -84,17 +86,18 @@ async def call_remote_mcp() -> object:
 | `list_page_size` / `max_blob_bytes` | `100` / `25 * 1024 * 1024` | Pagination cursor page size and inline base64 blob limit (`None` disables) |
 | `logging` / `default_log_level` | `True` / `"info"` | Enable `capabilities.logging`, `logging/setLevel`, initial RFC 5424 level |
 | `cache_ttl_ms` / `cache_scope` | `0` / `"private"` | Response cache lifetime (ms) and caller sharing scope (`"private"` vs `"public"`) |
+| `tool_request_state` | `None` | `MCPRequestStateConfig` enabling expiring, single-use continuation handles |
 
 Cacheable methods are `server/discover`, `tools/list`, `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list`, `skills/list`, and `skills/get`. Never set `cache_scope="public"` on responses derived from `request.user` or `request.auth`.
 
 ## Tasks Extension & Skills Extension
 
-- **Tasks (`MCPTaskConfig`)**: `MCPConfig(tasks=MCPTaskConfig())` (or `tasks=True`) enables `io.modelcontextprotocol/tasks` backed by a Litestar `Store` and auto-uses `QueueTaskExecutor` when `QueuePlugin` is registered unless `tasks=False`.
+- **Tasks (`MCPTaskConfig`)**: `MCPConfig(tasks=MCPTaskConfig())` (or `tasks=True`) enables `io.modelcontextprotocol/tasks` backed by a Litestar `Store`. When `QueuePlugin` has no `task_dependency_provider`, `QueueTaskExecutor` is auto-wired unless `tasks=False` or `executor="in_process"` / `False`. If `QueuePlugin` configures `task_dependency_provider`, implicit `tasks=None` stays disabled with a warning, and explicit `tasks=True` / `MCPTaskConfig()` raises `ImproperlyConfiguredException`.
 - **Skills (`MCPSkillsConfig`, `SkillSource`, `FilesystemSkillSource`, `Skill.build`, `Skill.from_content`)**: `SkillCatalog.from_config` composes `paths` first (via `FilesystemSkillSource`) followed by async request-aware `sources`, advertising `capabilities.extensions["io.modelcontextprotocol/skills"]` in `server/discover` and verifying SHA-256 digests on `resources/read`.
 
 ## Multi-Round-Trip Results & Migrating a Client
 
-Tools, resources, and prompts can return `MCPInputRequiredResult` to request additional input mid-call instead of failing.
+Tools, resources, and prompts can return `MCPInputRequiredResult` to request additional input mid-call instead of failing. With `MCPConfig(tool_request_state=MCPRequestStateConfig())`, inline tool continuations store state server-side behind single-use opaque handles bound to owner, tool name, and canonicalized arguments (`RedisRequestStateStore` shares handles across workers), and `confirm_tool_call(message, confirmation_id=...)` collects explicit form-elicitation approval. Without `tool_request_state` (and on prompt/resource continuations), `requestState` is raw untrusted client input.
 
 To migrate legacy `2025-*` clients to `2026-07-28`:
 

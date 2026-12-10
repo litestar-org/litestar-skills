@@ -122,6 +122,92 @@ function buildReviewerPermissions() {
   return rules;
 }
 
+function stripTomlComment(line) {
+  let quote = "";
+  let escaped = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quote) {
+      if (quote === '"' && escaped) escaped = false;
+      else if (quote === '"' && ch === "\\") escaped = true;
+      else if (ch === quote) quote = "";
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "#") {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+function bracketDelta(line) {
+  let delta = 0;
+  let quote = "";
+  let escaped = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quote) {
+      if (quote === '"' && escaped) escaped = false;
+      else if (quote === '"' && ch === "\\") escaped = true;
+      else if (ch === quote) quote = "";
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "[") {
+      delta += 1;
+    } else if (ch === "]") {
+      delta -= 1;
+    }
+  }
+  return delta;
+}
+
+function extractDependencyText(content) {
+  const out = [];
+  let inProject = false;
+  let inDepSection = false;
+  let inDepsArray = false;
+  let depsDepth = 0;
+  for (const rawLine of content.split(/\r?\n/)) {
+    const headerMatch = rawLine.match(/^\s*\[+([^\]]+)\]+/);
+    if (headerMatch) {
+      const header = headerMatch[1].replace(/\s+/g, "");
+      inProject = header === "project";
+      inDepSection =
+        header === "project.optional-dependencies" ||
+        header === "dependency-groups" ||
+        header === "build-system" ||
+        /^tool\.poetry\.(dependencies|dev-dependencies|group\..*dependencies)$/.test(header) ||
+        /^tool\.uv\.(dev-dependencies|sources|override-dependencies|constraint-dependencies)$/.test(header) ||
+        /^tool\.(pytest|zensical|mkdocstrings)/.test(header);
+      inDepsArray = false;
+      depsDepth = 0;
+      continue;
+    }
+    const cleanLine = stripTomlComment(rawLine);
+    if (inDepSection) {
+      out.push(cleanLine);
+      continue;
+    }
+    if (inProject) {
+      if (/^\s*dependencies\s*=/.test(cleanLine)) {
+        out.push(cleanLine);
+        depsDepth = bracketDelta(cleanLine);
+        if (depsDepth > 0) inDepsArray = true;
+        continue;
+      }
+      if (inDepsArray) {
+        out.push(cleanLine);
+        depsDepth += bracketDelta(cleanLine);
+        if (depsDepth <= 0) {
+          inDepsArray = false;
+          depsDepth = 0;
+        }
+      }
+    }
+  }
+  return out.join("\n");
+}
+
 function detectWorkspace(projectDir) {
   const skills = [];
   const add = (name) => {
@@ -146,76 +232,77 @@ function detectWorkspace(projectDir) {
         isUpstream = true;
         hasCore = true;
       }
-      if (/litestar/i.test(content)) {
+      const depText = extractDependencyText(content);
+      if (/(^|[^a-z0-9_-])litestar([^a-z0-9_-]|$)/i.test(depText)) {
         hasCore = true;
         if (ownPkg !== "litestar") add("litestar");
       }
-      if (/advanced[-_]alchemy/i.test(content)) {
+      if (/advanced[-_]alchemy/i.test(depText)) {
         hasCore = true;
         if (ownPkg !== "advanced-alchemy") add("advanced-alchemy");
       }
-      if (/sqlspec/i.test(content)) {
+      if (/sqlspec/i.test(depText)) {
         hasCore = true;
         if (ownPkg !== "sqlspec") add("sqlspec");
       }
-      if (/msgspec/i.test(content)) {
+      if (/msgspec/i.test(depText)) {
         hasCore = true;
         if (ownPkg !== "msgspec") add("msgspec");
       }
-      if (/litestar[-_]granian/i.test(content)) {
+      if (/litestar[-_]granian/i.test(depText)) {
         hasCore = true;
         if (ownPkg !== "litestar-granian") add("litestar-granian");
       }
-      if (/litestar[-_]saq/i.test(content)) {
+      if (/litestar[-_]saq/i.test(depText)) {
         hasCore = true;
         if (ownPkg !== "litestar-saq") add("litestar-saq");
       }
-      if (/litestar[-_]queues/i.test(content)) {
+      if (/litestar[-_]queues/i.test(depText)) {
         hasCore = true;
         if (ownPkg !== "litestar-queues") add("litestar-queues");
       }
-      if (/litestar[-_]security/i.test(content)) {
+      if (/litestar[-_]security/i.test(depText)) {
         hasCore = true;
         if (ownPkg !== "litestar-security") add("litestar-security");
       }
-      if (/litestar[-_]autowire/i.test(content)) {
+      if (/litestar[-_]autowire/i.test(depText)) {
         hasCore = true;
         if (ownPkg !== "litestar-autowire") add("litestar-autowire");
       }
-      if (/litestar[-_]vite/i.test(content)) {
+      if (/litestar[-_]vite/i.test(depText)) {
         hasCore = true;
         if (ownPkg !== "litestar-vite") add("litestar-vite");
       }
-      if (/litestar[-_]htmx/i.test(content)) {
+      if (/litestar[-_]htmx/i.test(depText)) {
         hasCore = true;
         if (ownPkg !== "litestar-htmx") add("litestar-htmx");
       }
-      if (/litestar[-_]mcp/i.test(content)) {
+      if (/litestar[-_]mcp/i.test(depText)) {
         hasCore = true;
         if (ownPkg !== "litestar-mcp") add("litestar-mcp");
       }
-      if (/litestar[-_]email/i.test(content)) {
+      if (/litestar[-_]email/i.test(depText)) {
         hasCore = true;
         if (ownPkg !== "litestar-email") add("litestar-email");
       }
-      if (/pytest[-_]databases/i.test(content)) {
+      if (/pytest[-_]databases/i.test(depText)) {
         hasCore = true;
         if (ownPkg !== "pytest-databases") add("pytest-databases");
       }
-      if (/polyfactory/i.test(content)) {
+      if (/polyfactory/i.test(depText)) {
         hasCore = true;
         if (ownPkg !== "polyfactory") add("polyfactory");
       }
-      if (/litestar[-_]sphinx[-_]theme/i.test(content)) {
+      if (/litestar[-_]sphinx[-_]theme/i.test(depText)) {
         hasCore = true;
         add("litestar-docs");
       }
 
       if (hasCore) {
-        if (/granian/i.test(content) && ownPkg !== "litestar-granian") add("litestar-granian");
-        if (/google[-_]adk|google[-_]genai/i.test(content) && ownPkg !== "litestar-mcp") add("litestar-mcp");
-        if (/pytest/i.test(content)) add("litestar-testing");
-        if (/zensical|mkdocstrings|shibuya/i.test(content)) add("litestar-docs");
+        if (/granian/i.test(depText) && ownPkg !== "litestar-granian") add("litestar-granian");
+        if (/google[-_]adk|google[-_]genai/i.test(depText) && ownPkg !== "litestar-mcp") add("litestar-mcp");
+        if (/pytest/i.test(depText)) add("litestar-testing");
+        if (/zensical|mkdocstrings|shibuya/i.test(depText)) add("litestar-docs");
       }
     }
   }
@@ -282,6 +369,20 @@ const litestarPlugin = {
           if (!editor.get(skill.id)) editor.add(skill);
         }
       });
+      if (typeof ctx?.command?.transform === "function") {
+        await ctx.command.transform((editor) => {
+          for (const skill of skills) {
+            if (!editor.get(skill.id)) {
+              editor.add({
+                id: skill.id,
+                name: skill.name,
+                description: skill.description,
+                template: `Use the ${skill.name} skill. $ARGUMENTS`,
+              });
+            }
+          }
+        });
+      }
     }
 
     if (agents.length > 0 && ctx?.agent?.transform) {
@@ -320,6 +421,7 @@ export {
   buildContext,
   buildReviewerPermissions,
   detectWorkspace,
+  extractDependencyText,
   litestarPlugin,
   loadSkills,
   loadSubagents,

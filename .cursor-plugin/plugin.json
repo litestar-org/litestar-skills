@@ -2,7 +2,7 @@
   "name": "litestar",
   "displayName": "Litestar",
   "description": "Opinionated first-party agent skills, plugins, subagents, and MCP servers for the Litestar framework ecosystem",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "author": {
     "name": "Cody Fincher",
     "email": "cofin@litestar.dev"
@@ -10,6 +10,7 @@
   "homepage": "https://github.com/litestar-org/litestar-skills",
   "repository": "https://github.com/litestar-org/litestar-skills",
   "license": "MIT",
+  "logo": "assets/logo.svg",
   "keywords": ["litestar", "skills", "agent", "ai", "sqlspec", "advanced-alchemy"],
   "hooks": "./hooks/hooks-cursor.json",
   "interface": {

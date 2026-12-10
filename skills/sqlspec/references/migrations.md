@@ -105,7 +105,7 @@ The runner stores applied versions in a tracking table (default name `ddl_migrat
 
 ## Per-Adapter & External Extension Migrations
 
-Some adapters ship dialect-specific migration helpers (e.g. Oracle needs different DDL for JSON columns depending on server version). `sqlspec/adapters/oracledb/migrations.py` is one such module — the runner automatically picks up adapter migration hooks when the config's module matches.
+Some adapters ship dialect-specific migration trackers and helpers (for example, `sqlspec/adapters/oracledb/migrations.py` for version-dependent JSON DDL, `DatabricksSyncMigrationTracker` for 1-/2-/3-part Unity Catalog Delta tables with `catalog_schema_name()`, and `Db2*MigrationTracker` / `Pydrda*MigrationTracker` using `VARCHAR(2000)` / `VARCHAR(1000)` for `description` / `replaces` and exposing `catalog_schema_name()`). The runner automatically picks up adapter migration hooks when the config's module matches.
 
 Extensions that bundle their own migrations are opt-in via `migration_config["include_extensions"]`. Shipped first-party extensions with migrations:
 

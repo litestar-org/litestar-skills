@@ -39,6 +39,44 @@ Manifest resolution checks `<bundle_dir>/<manifest_name>` first and then
 `<bundle_dir>/.vite/<manifest_name>`. Keep the manifest beside the Litestar
 runtime even when a CDN serves the hashed assets.
 
+## Tauri v2 SPA Target (`0.35.0+`)
+
+Share one SPA source tree between web and Tauri v2 builds using `TauriConfig`:
+
+```python
+from litestar_vite import RuntimeConfig, TauriConfig, ViteConfig
+
+vite_config = ViteConfig(
+    mode="spa",
+    runtime=RuntimeConfig(host="127.0.0.1", port=1420),
+    tauri=TauriConfig(
+        conf_path="src-tauri/tauri.conf.json",
+        frontend_dist="native-dist",
+        public_dir=None,
+    ),
+    types=True,
+)
+```
+
+Configure `build` in `src-tauri/tauri.conf.json` (`frontendDist` resolves relative to `conf_path`):
+
+```json
+{
+  "build": {
+    "beforeBuildCommand": "litestar assets build --target tauri",
+    "beforeDevCommand": "litestar assets serve --target tauri",
+    "devUrl": "http://127.0.0.1:1420",
+    "frontendDist": "../native-dist"
+  }
+}
+```
+
+- Native builds emit relative asset URLs from a static root `index.html`, set `import.meta.env.LITESTAR_TARGET === "tauri"`, skip the web `publicDir`, manifest, `.litestar.json` bridge, and `virtual:litestar-static-props`, and track output ownership with a sibling lock/owner marker.
+- `litestar assets serve --target tauri` requires a fixed Vite port (`strictPort`) and exact scheme, host, and port match against `build.devUrl`. `--production` is rejected on `--target tauri`.
+- In `0.35.1+`, explicit web `assets build`, `assets serve`, and `assets deploy` invocations clear any ambient `LITESTAR_VITE_TAURI`.
+- Bind native API calls to one validated origin via `createRoutes({ serverUrl, allowInsecureLoopback })` from generated `routes.ts` (HTTPS only unless `allowInsecureLoopback: true` for `localhost`, `127.0.0.1`, or `[::1]`). Use bearer tokens with `credentials: "omit"` and `redirect: "error"` on native clients rather than web cookies/CSRF.
+- Run `litestar assets doctor --check` to verify the `tauri_target` check against declared settings.
+
 ## Static Hosting Options
 
 ### Litestar serves static (small/medium apps) or Granian native static (`0.30.1+`)

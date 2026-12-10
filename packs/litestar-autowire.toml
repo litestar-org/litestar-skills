@@ -1,0 +1,11 @@
+retired_symbols = [
+  "AutowireConfig(extensions=",
+]
+
+[pack]
+name = "litestar-autowire"
+detect_dependencies = ["litestar-autowire"]
+languages = ["python"]
+
+[rules]
+retired-symbol = "required"

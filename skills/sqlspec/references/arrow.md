@@ -35,10 +35,10 @@ Use `batch_size=` for batch and reader shapes. Use `arrow_schema=` to cast or st
 
 ### Single-Pass `return_format="reader"` Semantics
 
-When `return_format="reader"`, `arrow_result.get_data()` returns a `pyarrow.RecordBatchReader` backed by a single-pass stream:
+When `return_format="reader"`, `arrow_result.get_data()` returns a `pyarrow.RecordBatchReader` backed by a single-pass stream (same for C streams and batch iterators):
 
-- Draining the reader directly (`reader = arrow_result.get_data(); reader.read_all()`) consumes the stream; subsequent calls to `len(arrow_result)`, `list(arrow_result)`, `to_pandas()`, or `to_polars()` will see 0 rows.
-- Calling `len(arrow_result)`, `list(arrow_result)`, `to_pandas()`, or `to_polars()` first drains the reader into an internal `_cached_table` so repeated reads on `arrow_result` reuse the cached `pyarrow.Table`.
+- Calling `get_data()`, `coerce_arrow_table()`, `coerce_arrow_batches()`, or `write_to_storage_*()` first hands out the live stream; subsequent calls to row helpers (`len()`, `iter()`, `column_names`, `num_rows`, `num_columns`, `to_dict()`, `to_pandas()`, `to_polars()`) raise `ValueError` instead of reporting 0 rows.
+- Calling a row helper first drains the stream into an internal `_cached_table` so repeated helper reads reuse the cached `pyarrow.Table`, and subsequent `get_data()` calls return a new `pyarrow.RecordBatchReader` over the materialized rows.
 
 ### Native Export Paths
 
@@ -48,8 +48,10 @@ When `return_format="reader"`, `arrow_result.get_data()` returns a `pyarrow.Reco
 | `arrow_odbc` | ODBC Arrow batch reader path |
 | `duckdb` | DuckDB native Arrow result path |
 | `bigquery` | BigQuery native Arrow result path with configured job controls |
+| `databricks` | Cloud Fetch native Arrow batch reader path |
 | `spanner` | Spanner native Arrow conversion path |
 | `mssql_python` | SQL Server native Arrow/bulk-copy integration |
+| `pymssql` | `PymssqlDriver.select_to_arrow()` with `sys.dm_exec_describe_first_result_set` disambiguation for all-NULL `BINARY`/`NUMBER` columns when `arrow_schema` is omitted |
 | `oracledb` | Oracle Arrow export path |
 | Other adapters | Dict rows converted to Arrow unless `native_only=True` |
 

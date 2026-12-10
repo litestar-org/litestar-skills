@@ -4,28 +4,12 @@
     "displayName": "Litestar",
     "shortDescription": "First-party Litestar framework skills: handlers, DTOs, DI, plugins, MCP, SAQ, Granian, SQLSpec, Advanced Alchemy"
   },
-  "metadata": {
-    "description": "The Litestar Marketplace — opinionated first-party skills, plugins, subagents, and MCP servers for Litestar and its ecosystem"
-  },
-  "owner": {
-    "name": "litestar-org",
-    "url": "https://github.com/litestar-org"
-  },
   "plugins": [
     {
       "name": "litestar",
-      "version": "0.16.0",
-      "description": "Opinionated first-party agent skills, plugins, subagents, and MCP servers for the Litestar framework ecosystem",
       "source": { "source": "local", "path": "./" },
       "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
-      "category": "Development",
-      "author": {
-        "name": "Cody Fincher",
-        "email": "cofin@litestar.dev"
-      },
-      "homepage": "https://github.com/litestar-org/litestar-skills",
-      "license": "MIT",
-      "keywords": ["litestar", "skills", "sqlspec", "advanced-alchemy", "msgspec", "dishka", "granian", "saq", "vite", "mcp"]
+      "category": "Development"
     }
   ]
 }

@@ -1,0 +1,17 @@
+[pack]
+name = "polyfactory"
+detect_dependencies = ["polyfactory"]
+languages = ["python"]
+
+[rules]
+official-fake-bypass = "scored"
+
+[fakes."pydantic.BaseModel"]
+fake = "polyfactory.factories.pydantic_factory.ModelFactory"
+note = "Generate realistic Pydantic fixtures with ModelFactory instead of hand-built dicts."
+language = "python"
+
+[fakes."dataclasses.dataclass"]
+fake = "polyfactory.factories.dataclass_factory.DataclassFactory"
+note = "Generate dataclass fixtures with DataclassFactory instead of repetitive fixture builders."
+language = "python"

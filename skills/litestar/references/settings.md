@@ -243,8 +243,6 @@ class Settings:
         if env_file.is_file():
             load_dotenv(env_file, override=True)
         os.environ.setdefault("LITESTAR_WARN_IMPLICIT_SYNC_TO_THREAD", "0")
-        os.environ.setdefault("LITESTAR_GRANIAN_IN_SUBPROCESS", "false")
-        os.environ.setdefault("LITESTAR_GRANIAN_USE_LITESTAR_LOGGER", "true")
         settings = cls()
         if "LITESTAR_APP" not in os.environ:
             os.environ["LITESTAR_APP"] = settings.server.APP_LOC
@@ -325,8 +323,6 @@ Litestar's CLI (`litestar run`, `litestar routes`, `litestar database`, `litesta
 | `LITESTAR_APP_NAME` | `"My App"` | Displayed in CLI banner and OpenAPI metadata |
 | `LITESTAR_HOST` / `LITESTAR_PORT` | `"0.0.0.0"` / `"8000"` | Bind address and port for `litestar run` |
 | `LITESTAR_RELOAD` | `"false"` (`"true"` in dev) | Enable hot reload during local development |
-| `LITESTAR_GRANIAN_IN_SUBPROCESS` | `"false"` | Run Granian in-process when managed by containers/systemd |
-| `LITESTAR_GRANIAN_USE_LITESTAR_LOGGER` | `"true"` | Route Granian worker logs through Litestar's structured logger |
 | `LITESTAR_WARN_IMPLICIT_SYNC_TO_THREAD` | `"0"` | Suppress sync-to-thread warnings when sync providers are intentional |
 
 ## Wiring Settings into `app.state` and Dependency Injection

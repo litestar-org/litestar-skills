@@ -33,3 +33,6 @@ jobs:
 
       - name: Run lint
         run: make lint
+
+      - name: Run type-check
+        run: make type-check

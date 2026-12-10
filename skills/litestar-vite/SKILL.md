@@ -5,7 +5,7 @@ description: "Use when working with litestar_vite, VitePlugin, ViteConfig, PathC
 
 # litestar-vite
 
-`litestar-vite` connects a [Vite](https://vite.dev/) frontend pipeline to Litestar (`litestar-vite` `0.34.0` + [`litestar-vite-plugin`](https://www.npmjs.com/package/litestar-vite-plugin)): dev proxying, HMR, production manifest resolution, SSR/fragments, and OpenAPI/AsyncAPI TypeScript generation.
+`litestar-vite` connects a [Vite](https://vite.dev/) frontend pipeline to Litestar (`litestar-vite` `0.36.0`, `litestar>=2.25.0`, [`litestar-vite-plugin`](https://www.npmjs.com/package/litestar-vite-plugin)): dev proxying, HMR, production manifest resolution, SSR/fragments, Tauri v2 SPA builds, and OpenAPI/AsyncAPI TypeScript generation.
 
 Canonical modes are `spa`, `template`, `hybrid`, and `framework`. Aliases `htmx` (`template`), `inertia` (`hybrid`), `ssr`/`ssg` (`framework`), and `external` (`framework` + `ExternalDevServer`) normalize at `ViteConfig` construction. `ViteConfig` is the source of truth: Python writes `.litestar.json` so `vite.config.ts` normally needs only `litestar({ input: [...] })`. See [Release Updates](references/release-updates.md).
 
@@ -56,17 +56,18 @@ export default defineConfig({
 
 See [Modes Reference](references/modes.md) for the full 21-template `assets init --template` registry, secondary HTML entries (`resolve_html_entry`), and server-rendered `<litestar-island>` / `ComponentResponse` fragments.
 
-### Runtime, Bridge, and 0.34.0 Contracts
+### Runtime, Bridge, and 0.36.0 Contracts
 
 - **Auto-detection**: Omit `RuntimeConfig.executor` to auto-detect `bun`/`deno`/`pnpm`/`yarn`/`npm` from lockfiles (`detect_runtime`; override with `LITESTAR_VITE_RUNTIME`/`VITE_EXECUTOR`). `ViteConfig` auto-enables `runtime.is_react=True` from `package.json` (`@vitejs/plugin-react`) or `deno.json*`.
-- **Single-port dev proxy**: `ViteProxyMiddleware` proxies assets over `httpx2` (`trust_env=False`), passes through `node_modules/.pnpm`, `node_modules/.vite`, and `.yarn` while blocking `.litestar.json`, `.env*`, `.git`, and dot-prefixed final segments, and reads `<hotfile>.hmr` (`hot.hmr`) before `hot`.
-- **Bridge & `enabled`**: `enabled=None` skips non-serving `litestar assets ...` CLI contexts; `enabled=False` disables routes/lifespans. `write_runtime_config_file` writes `.litestar.json` atomically at `0o600` and skips rewrites/`chmod` when content matches (read-only container safe).
+- **Single-port dev proxy & `ASGIMiddleware`**: `InertiaMiddleware`, `ProxyHeadersMiddleware`, `ViteProxyMiddleware`, and `SSRProxyMiddleware` subclass `litestar.middleware.ASGIMiddleware` (`0.36.0+`); register configured instances directly rather than `DefineMiddleware` or bare classes. `ViteProxyMiddleware` proxies assets over `httpx2` (`trust_env=False`), forwards request bodies for HTTP `QUERY` (RFC 10008; `create_ssr_http_proxy_handler()` registers `HttpMethod.QUERY` when exposed by Litestar), passes through `node_modules/.pnpm`, `node_modules/.vite`, and `.yarn` while blocking `.litestar.json`, `.env*`, `.git`, and dot-prefixed final segments, and reads `<hotfile>.hmr` (`hot.hmr`) before `hot`.
+- **Bridge & `enabled`**: `enabled=None` skips non-serving `litestar assets ...` CLI contexts (`assets serve` included in `0.35.1+`); `enabled=False` disables routes/lifespans. `write_runtime_config_file` writes `.litestar.json` atomically at `0o600` and skips rewrites/`chmod` when content matches (read-only container safe).
 - **Prod headers & static**: `RuntimeConfig` defaults enable `link_preload_headers=True` and `immutable_cache_headers=True` (`early_hints=True` for ASGI `103 Early Hints`). `VitePlugin.get_static_server_config()` narrows `StaticPlacement.NATIVE` to `<asset_url>/assets` when metadata exists.
-- **WASM SSR & Rolldown**: `RuntimeConfig` sets `ssr_transport` (`"auto" | "stdio" | "wasm"`) and QuickJS caps (`wasm_memory_limit=134217728`, `wasm_max_stack_size=1048576`, `wasm_time_limit=None`). Vite 8+ builds use `build.rolldownOptions.output.manualChunks` and `build.sourcemap: "hidden"` (`DeployConfig.include_sourcemaps=False`). See [Config Reference](references/config.md).
+- **WASM SSR & Rolldown**: `RuntimeConfig` sets `ssr_transport` (`"auto" | "stdio" | "wasm"`) and QuickJS caps (`wasm_memory_limit=134217728`, `wasm_max_stack_size=1048576`, `wasm_time_limit=None`; unsettled async promises raise `IPCWorkerCrashError` in `0.35.1+`). Vite 8+ builds use `build.rolldownOptions.output.manualChunks` and `build.sourcemap: "hidden"` (`DeployConfig.include_sourcemaps=False`).
+- **Tauri v2 SPA target (`0.35.0+`)**: Configure `ViteConfig(mode="spa", tauri=TauriConfig(...))` and run `litestar assets build --target tauri` / `litestar assets serve --target tauri`. Native bundles receive `import.meta.env.LITESTAR_TARGET === "tauri"`, skip the web manifest/bridge/`publicDir`, and use `createRoutes({ serverUrl })` from `routes.ts`. Web `assets build`/`serve`/`deploy` clear ambient `LITESTAR_VITE_TAURI` (`0.35.1+`). See [Config Reference](references/config.md) and [Deployment Reference](references/deployment.md).
 
 ### Type Generation & Streams
 
-`TypeGenConfig` defaults to `generate_sdk=True`, `generate_routes=True`, `generate_schemas=True`, `generate_page_props=True` (requires `inertia` enabled; set `False` for plain SPAs), `generate_channels=True` (exports `asyncapi.json` and `channels.ts` when `AsyncAPIPlugin` is registered), `only_routes=()`, `exclude_routes=()`, and `output="src/generated"`.
+`TypeGenConfig` defaults to `generate_sdk=True`, `generate_routes=True`, `generate_schemas=True`, `generate_page_props=True` (requires `inertia` enabled; set `False` for plain SPAs), `generate_channels=True` (exports `asyncapi.json` and `channels.ts` when `AsyncAPIPlugin` is registered), `only_routes=()`, `exclude_routes=()`, and `output="src/generated"`. Ambiguous route names raise `RouteNameCollisionError` (`litestar_vite.codegen`) before modifying `.litestar.json` or artifacts (`0.35.0+`/`0.35.1+`). Opt a schema-hidden route into URL/page-prop export with handler-level `opt={"litestar_vite_route": "<name>"}` (`"openapi": false` in `routes.json`). Generated `routes.ts` compiles under `strict` + `noUncheckedIndexedAccess` and exports `createRoutes({ serverUrl, allowInsecureLoopback })`.
 
 ```ts
 import { CSRF_COOKIE_NAME, CSRF_HEADER_NAME, route } from "@/generated/routes"
@@ -98,6 +99,8 @@ litestar assets init --template react-inertia  # scaffold Vite + package.json
 litestar assets install                         # install JS deps via detected executor
 litestar assets generate-types                  # export metadata + TS types
 litestar assets build                           # production build (manifest + hashed assets)
+litestar assets build --target tauri            # isolated Tauri v2 SPA bundle
+litestar assets serve --target tauri            # Tauri v2 dev server (matching devUrl)
 litestar assets deploy --dry-run                # preview fsspec CDN sync
 litestar assets doctor --runtime-checks         # diagnose config, manifest, and runtime
 ```
@@ -124,6 +127,9 @@ litestar assets doctor --runtime-checks         # diagnose config, manifest, and
 - **Put Vite 8.1+ HMR overrides in `server.ws`** — `server.hmr.*` network keys are Vite 7 / 8.0 only.
 - **Env-toggle `dev_mode`** — never commit `dev_mode=True`; production requires `dev_mode=False`.
 - **One `VitePlugin` owns Inertia** — never register a standalone `InertiaPlugin` or `@inertiajs/vite`.
+- **Pass `ASGIMiddleware` instances directly (`0.36.0+`)** — register `InertiaMiddleware()`, `ProxyHeadersMiddleware(trusted_hosts=...)`, `ViteProxyMiddleware(...)`, and `SSRProxyMiddleware(...)` directly on `middleware=` instead of wrapping them in `DefineMiddleware` or passing bare classes.
+- **Keep generated route names unique** — assign explicit `name=` values on conflicting handlers to avoid `RouteNameCollisionError`; opt schema-hidden routes in only at handler level with `opt={"litestar_vite_route": "<name>"}`.
+- **Isolate Tauri v2 targets** — `TauriConfig` requires `mode="spa"` (no Inertia or active `ExternalDevServer`) and a dedicated `frontend_dist` separate from web outputs and sources; install `@hey-api/openapi-ts` and `typescript` locally under Bun.
 - **Wire `csrfHeaders()` and read `usePage().flash`** — `useForm` omits CSRF headers, and flash lives on top-level `usePage().flash` (`Record<string, string[]>`).
 - **Pass uninvoked callables to `defer`/`lazy`/`optional`/`once`** — e.g. `defer("stats", fetch_stats)`; do not stage async special props in `share()` before redirects.
 - **Use `InertiaExternalRedirect` for cross-origin URLs** — `InertiaRedirect`/`InertiaBack` restrict targets to relative or same-origin URLs; `csrfFetch` restricts to same-origin or `trustedOrigins`.
@@ -138,7 +144,8 @@ litestar assets doctor --runtime-checks         # diagnose config, manifest, and
 
 - [ ] Mode (`spa`/`template`/`hybrid`/`framework`) is explicit and `dev_mode` is env-toggled
 - [ ] `vite.config.ts` omits conflicting overrides and guards `litestar(...)` with `!process.env.VITEST`
-- [ ] `TypeGenConfig` sets `generate_page_props=False` when Inertia is off; generated types match CI
+- [ ] `TypeGenConfig` sets `generate_page_props=False` when Inertia is off; frontend routes have unique `name=` values; generated types match CI
+- [ ] Manual wiring of `litestar-vite` middlewares passes `ASGIMiddleware` instances directly (not `DefineMiddleware` or bare classes)
 - [ ] Templates render `vite_hmr()` before `vite(...)`; HTMX pairs `mode="template"` with `HTMXPlugin()`
 - [ ] Inertia apps use one `VitePlugin`, `csrfHeaders()`, `usePage().flash`, and session middleware for redirects/`extra_session_page_props`
 - [ ] Vite 8.1+ HMR uses `server.ws`; Rolldown uses `build.rolldownOptions.output.manualChunks`
@@ -211,17 +218,17 @@ export default defineConfig({
 
 ## References Index
 
-- **[Config](references/config.md)** — `ViteConfig`, `PathConfig`, `RuntimeConfig` (WASM caps, auto-detect), `TypeGenConfig`, `DeployConfig`, `vite.config.ts`.
+- **[Config](references/config.md)** — `ViteConfig`, `PathConfig`, `RuntimeConfig` (WASM caps, auto-detect), `TauriConfig`, `TypeGenConfig`, `DeployConfig`, `vite.config.ts`.
 - **[Modes](references/modes.md)** — Modes, 21 `assets init` templates, Jinja2 helpers, `resolve_html_entry`, `<litestar-island>`.
-- **[Inertia](references/inertia.md)** — `InertiaConfig`, `InertiaSSRConfig`, prop bags, `share()`/`flash()`, redirects, client adapters.
+- **[Inertia](references/inertia.md)** — `InertiaConfig`, `InertiaSSRConfig`, `InertiaMiddleware` (`ASGIMiddleware`), prop bags, `share()`/`flash()`, redirects, client adapters.
 - **[Inertia Deferred & Merge Props](references/inertia-deferred-and-merge-props.md)** — Partial reloads, `defer`, `lazy`, `optional`, `once`, `always`, `merge`, `scrollProps`.
 - **[Inertia Advanced Patterns](references/inertia-advanced-patterns.md)** — `@precognition`, `X-Inertia` 5xx masking, error bags, history encryption, circuit breakers.
-- **[TypeGen](references/typegen.md)** — Generated files, CSRF constants, `only_routes`/`exclude_routes`, AsyncAPI `channels.ts`.
-- **[HMR](references/hmr.md)** — Single-port proxy (`httpx2`), `.pnpm`/`.vite` pass-through, `hot.hmr`, Vite 8.1+ `server.ws`.
+- **[TypeGen](references/typegen.md)** — Generated files, `RouteNameCollisionError`, `litestar_vite_route`, `createRoutes`, CSRF constants, Bun local resolution, AsyncAPI `channels.ts`.
+- **[HMR](references/hmr.md)** — Single-port `ASGIMiddleware` proxy (`httpx2`), HTTP `QUERY` proxying, `.pnpm`/`.vite` pass-through, `hot.hmr`, Vite 8.1+ `server.ws`.
 - **[Streams](references/streams.md)** — `createEventStream`, `createTypedChannels`, `createQueueEventStream`, `<litestar-stream>`.
-- **[Deployment](references/deployment.md)** — Production build, Granian native static, CDN `DeployConfig`, preload/cache headers.
-- **[Troubleshooting](references/troubleshooting.md)** — Errors, `assets doctor`, `assets status`.
-- **[Release Updates](references/release-updates.md)** — `0.26.0` through `0.34.0` anchors.
+- **[Deployment](references/deployment.md)** — Production build, Tauri v2 SPA target, Granian native static, CDN `DeployConfig`, preload/cache headers.
+- **[Troubleshooting](references/troubleshooting.md)** — Errors, `assets doctor` (`tauri_target`), `assets status`.
+- **[Release Updates](references/release-updates.md)** — `0.26.0` through `0.36.0` anchors.
 
 ## Official References
 

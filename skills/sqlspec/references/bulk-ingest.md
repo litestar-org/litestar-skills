@@ -50,6 +50,8 @@ Records normalize to Arrow and route through the adapter's `load_from_arrow()` p
 | `bigquery` | Parquet load job; optional Storage Write API (`storage_write_stream_type="PENDING" \| "COMMITTED"`, default `"PENDING"`); `select_to_storage` via `EXPORT DATA` | `enable_storage_write_api`; `overwrite=True` uses Parquet `WRITE_TRUNCATE`; `enable_native_storage=True` (with `native_export_connection` for S3/Azure exports) |
 | `spanner` | `insert_or_update` mutations; optional Batch Write API (including from read sessions) | `enable_batch_write_api`; Batch Write commits groups independently |
 | `mssql_python` | `cursor.bulkcopy()` for Arrow tables and streams | Supports `batch_size`, `timeout`, `table_lock`, `check_constraints`, `fire_triggers`, `keep_identity`, `keep_nulls`, `use_internal_transaction`, `column_mappings` |
+| `databricks` | Unity Catalog Volumes Parquet staging (`PUT INTO` / `COPY INTO` / `REMOVE`) with batched `INSERT` fallback | Set `enable_volume_staging=True` and `staging_volume_path="/Volumes/..."` (`stage_parquet_threshold_rows=1000`) |
+| `pg8000` / `pydrda` | Export supported (`supports_native_arrow_export=True`); native Arrow import is `False` | `pg8000` supports `COPY` streaming via `Cursor.execute(..., stream=...)` |
 | `arrow_odbc` | `bulk_insert_arrow` | Driver-managed |
 
 ---

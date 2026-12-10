@@ -8,7 +8,7 @@ End-to-end type generation from the Litestar backend to TypeScript.
 | --- | --- | --- |
 | `openapi.json` | Litestar OpenAPI schema | Source of truth for SDK + schemas |
 | `routes.json` | Route metadata | JSON consumed by `litestar-vite-plugin` |
-| `routes.ts` | Route registry + `app.csrf_config` | Typed URL builder (`route("name", { params })`) + `CSRF_COOKIE_NAME` and `CSRF_HEADER_NAME` constants (`0.31.0+`) |
+| `routes.ts` | Route registry + `app.csrf_config` | Typed URL builder (`route()`, `wsRoute()`, `createRoutes()`) + `CSRF_COOKIE_NAME` and `CSRF_HEADER_NAME` constants (`0.31.0+`, `0.35.0+`) |
 | `api/` | Litestar OpenAPI schema | hey-api `types.gen.ts`, schemas, SDK functions, and fetch client |
 | `schemas.ts` | Route metadata plus hey-api types | `FormInput`, `FormResponse`, and `SuccessResponse` route helpers |
 | `inertia-pages.json` | Inertia handler metadata | JSON consumed by `litestar-vite-plugin` |
@@ -59,7 +59,16 @@ litestar assets export-routes --only users,posts --except admin
 litestar assets export-routes --typescript  # routes.ts only
 ```
 
-The Python pipeline first writes `.litestar.json`, exports metadata (`openapi.json`, `routes.json`, `routes.ts`, `inertia-pages.json`, and `asyncapi.json` when enabled), runs `extra_commands` (resolved via the configured JS executor in `node_modules/.bin` or `npx`/`bunx`/`pnpm dlx`/`yarn dlx`/`deno run`), and finally invokes `litestar-vite-typegen` directly from `node_modules/.bin` or `PATH` (in `0.34.0+`, `litestar assets generate-types` fails if the binary is absent rather than falling back to `npx`).
+The Python pipeline exports and validates metadata first (`openapi.json`, `routes.json`, `routes.ts`, `inertia-pages.json`, and `asyncapi.json` when enabled). In `0.35.1+`, `litestar assets build` and `litestar assets generate-types` validate route names before writing `.litestar.json` or removing stale AsyncAPI outputs. It then runs `extra_commands` via the configured JS executor (`node_modules/.bin`, `npx`, `bunx`, `pnpm dlx`, `yarn dlx`, or `deno run`). Finally, it invokes `litestar-vite-typegen` directly from `node_modules/.bin` or `PATH` (in `0.34.0+`, `litestar assets generate-types` fails if the binary is absent rather than falling back to `npx`).
+
+Under Bun (`0.35.0+`), SDK generation resolves `@hey-api/openapi-ts` and `zod` from project or hoisted workspace `node_modules` directly (bypassing Bun's global auto-install cache) and prints the pinned install command when missing because `bunx` cannot invoke two pinned packages at once.
+
+### Route Name Stability & Schema-Hidden Opt-In (`0.35.0+` / `0.35.1+`)
+
+- **Collision rejection**: Two distinct handlers sharing one generated route name raise `RouteNameCollisionError` (subclass of `ValueError`, re-exported from `litestar_vite.codegen` in `0.35.1+`) and preserve existing artifacts. Give conflicting handlers explicit, unique `name=` values. A single handler mounted on multiple paths keeps its generated aliases.
+- **Schema-hidden opt-in**: Routes with `include_in_schema=False` stay omitted by default. Set handler-level `opt={"litestar_vite_route": "<handler-name>"}` matching the handler's explicit `name=` (ignored if inherited from a router, controller, or app layer) to export its URL and inline Inertia page-prop types without adding private models to OpenAPI. Opted-in entries carry `"openapi": false` in `routes.json` and are excluded from SDK operation mappings in `schemas.ts`. `TypeGenConfig.only_routes` / `exclude_routes` apply after eligibility.
+- **OpenAPI prefix matching (`0.35.1+`)**: Schema mount exclusion matches on a segment boundary, so schema-visible routes like `/schemas` and `/schema-status` remain exported.
+- **Strict TypeScript (`0.35.0+`)**: Generated `routes.ts` compiles under `strict` and `noUncheckedIndexedAccess`, including when no routes are exported.
 
 ## Frontend Use
 
@@ -81,6 +90,21 @@ await csrfFetch(url, { method: "POST", headers })
 ```
 
 Route names come from Litestar handler `name=` parameters. Set `TypeGenConfig(global_route=True)` if you also want `window.route` registered globally.
+
+For Tauri or cross-origin clients (`0.35.0+`), bind `route`, `route.ws`, and `wsRoute` to one validated API origin via `createRoutes()`:
+
+```ts
+import { createRoutes } from "@/generated/routes"
+
+const { route, wsRoute } = createRoutes({
+  serverUrl: "https://api.example.com",
+  allowInsecureLoopback: false,
+})
+const apiUrl = route("users:get", { id: 123 })
+const socketUrl = wsRoute("ws_notifications")
+```
+
+`serverUrl` must be an HTTPS origin with no credentials, path prefix, query, fragment, or whitespace. Set `allowInsecureLoopback: true` only for HTTP on `localhost`, `127.0.0.1`, or `[::1]` during local development.
 
 ### OpenAPI Types and SDK
 

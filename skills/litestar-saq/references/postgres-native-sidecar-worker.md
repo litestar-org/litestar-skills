@@ -375,10 +375,10 @@ The Litestar plugin should stay thin. It wires app startup/shutdown and dependen
 
 ```python
 from litestar.config.app import AppConfig
-from litestar.plugins import InitPluginProtocol
+from litestar.plugins import InitPlugin
 
 
-class WorkerPlugin(InitPluginProtocol):
+class WorkerPlugin(InitPlugin):
     def __init__(
         self,
         *,

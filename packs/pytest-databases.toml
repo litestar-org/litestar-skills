@@ -1,0 +1,27 @@
+retired_symbols = [
+  "run_postgres_service",
+]
+
+[pack]
+name = "pytest-databases"
+detect_dependencies = ["pytest-databases"]
+languages = ["python"]
+
+[rules]
+official-fake-bypass = "scored"
+retired-symbol = "required"
+
+[fakes."psycopg.AsyncConnection"]
+fake = "pytest_databases.docker.postgres.postgres_service"
+note = "Use ephemeral pytest-databases PostgreSQL fixtures instead of mocking database connections."
+language = "python"
+
+[fakes."redis.asyncio.Redis"]
+fake = "pytest_databases.docker.redis.redis_service"
+note = "Use ephemeral pytest-databases Redis fixtures instead of mocking Redis clients."
+language = "python"
+
+[fakes."sqlite3.Connection"]
+fake = "pytest_databases.embedded.sqlite.sqlite_service"
+note = "Use embedded sqlite_service or sqlite_function_service fixtures for isolated SQLite tests."
+language = "python"

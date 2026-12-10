@@ -4,10 +4,17 @@ import inspect
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from importlib.metadata import version
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import litestar_queues
 import pytest
+from dishka import FromDishka, Provider, Scope, make_async_container
+from litestar import Litestar
+from litestar.channels import ChannelsPlugin
+from litestar.channels.backends.memory import MemoryChannelsBackend
+from litestar.enums import RequestEncodingType
+from litestar.params import BodyKwarg
+from litestar.testing import AsyncTestClient
 from litestar_queues import (
     CloudRunExecutionConfig,
     CloudTasksExecutionConfig,
@@ -89,13 +96,25 @@ from litestar_queues.events import (
     create_event_producer,
 )
 from litestar_queues.events._log_records import event_log_record_from_event
+from litestar_queues.execution.cloudtasks.routes import CloudTasksDelivery, build_cloud_tasks_route
+from litestar_queues.integrations.dishka import (
+    DishkaTaskDependencyProvider,
+    QueueServiceProvider,
+    get_current_app_container,
+    get_current_task_container,
+)
 from litestar_queues.observability import ObservabilityConfig
 from litestar_queues.task import clear_task_registry, get_default_service
 
 
+class _GreetingService:
+    def format(self, name: str) -> str:
+        return f"Hello, {name}"
+
+
 def test_litestar_queues_0120_contract() -> None:
-    """Verify litestar-queues 0.15.0 package metadata, configs, and CLI contract."""
-    assert version("litestar-queues") == "0.15.1"
+    """Verify litestar-queues 0.16.2 package metadata, configs, and CLI contract."""
+    assert version("litestar-queues") == "0.16.2"
 
     config = QueueConfig()
     assert config.worker == WorkerConfig()
@@ -287,26 +306,14 @@ def test_litestar_queues_0120_contract() -> None:
         verify_oidc=True,
     )
     assert consumer_cloud_tasks.verify_oidc is True
+    assert callable(QueuePlugin.get_running_service)
     assert callable(QueuePlugin.open_worker_service)
     assert callable(QueuePlugin.standalone_app_lifespan)
+    assert isinstance(QueueService.is_open, property)
     empty_page = TaskListPage(items=[], limit=10, offset=0, total=25)
     assert empty_page.has_more is True
     last_page = TaskListPage(items=[], limit=10, offset=25, total=25)
     assert last_page.has_more is False
-
-    for non_existent_symbol in (
-        "AdvancedAlchemyAsyncBackendConfig",
-        "AdvancedAlchemySyncBackendConfig",
-        "MemoryBackendConfig",
-        "CloudRunExecutorConfig",
-        "JobStatus",
-        "TaskPriority",
-        "BackoffStrategy",
-        "ConcurrencyLock",
-        "RateLimit",
-        "Schedule",
-    ):
-        assert not hasattr(litestar_queues, non_existent_symbol)
 
     assert issubclass(NonRetryableError, Exception)
     assert issubclass(JobCancelledError, Exception)
@@ -578,5 +585,224 @@ async def test_litestar_queues_cooperative_cancellation_and_dependencies() -> No
         assert "list" in queues_group.commands
         assert hasattr(QueueService, "list_tasks")
         assert TaskListPage is not None
+    finally:
+        clear_task_registry()
+
+
+@pytest.mark.parametrize(
+    "non_existent_symbol",
+    (
+        "AdvancedAlchemyAsyncBackendConfig",
+        "AdvancedAlchemySyncBackendConfig",
+        "MemoryBackendConfig",
+        "CloudRunExecutorConfig",
+        "JobStatus",
+        "TaskPriority",
+        "BackoffStrategy",
+        "ConcurrencyLock",
+        "RateLimit",
+        "Schedule",
+    ),
+)
+def test_litestar_queues_removed_symbols_absent(non_existent_symbol: str) -> None:
+    """Verify retired and non-existent symbols are absent from the package root."""
+    assert not hasattr(litestar_queues, non_existent_symbol)
+
+
+def test_litestar_queues_cloud_tasks_route_uses_json_body() -> None:
+    """Verify build_cloud_tasks_route annotates its payload with JSONBody."""
+    config = QueueConfig(
+        queue_backend="sqlspec",
+        worker=WorkerConfig(placement="external"),
+        execution_backend=CloudTasksExecutionConfig(
+            project_id="example-project",
+            location="us-central1",
+            queue_id="default",
+            service_url="https://worker.example.run.app",
+            service_account_email="queues@example-project.iam.gserviceaccount.com",
+            verify_oidc=True,
+        ),
+    )
+    route = build_cloud_tasks_route(config)
+    data_annotation = route.fn.__annotations__["data"]
+    assert data_annotation.__origin__ is CloudTasksDelivery
+    body_meta = data_annotation.__metadata__[0]
+    assert isinstance(body_meta, BodyKwarg)
+    assert body_meta.media_type == RequestEncodingType.JSON
+
+
+class _TrackedContainer:
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self.close_count = 0
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._inner(*args, **kwargs)
+
+    async def close(self, exception: BaseException | None = None) -> None:
+        self.close_count += 1
+        await self._inner.close(exception)
+
+
+@pytest.mark.anyio
+async def test_litestar_queues_dishka_integration_contract() -> None:
+    """Verify DishkaTaskDependencyProvider, QueueServiceProvider, and container helpers."""
+    clear_task_registry()
+    created: list[_TrackedContainer] = []
+
+    def _make_factory_container() -> Any:
+        provider = Provider()
+        provider.provide(_GreetingService, scope=Scope.APP)
+        wrapped = _TrackedContainer(make_async_container(provider))
+        created.append(wrapped)
+        return wrapped
+
+    try:
+        provider = DishkaTaskDependencyProvider(scope=Scope.REQUEST, container_factory=_make_factory_container)
+        observed_containers: list[tuple[bool, bool]] = []
+
+        @task("dishka.greet", unique_by="arguments", unique_until="terminal")
+        async def greet(
+            name: str,
+            mode: Literal["short", "long"] = "short",
+            *,
+            service: FromDishka["_GreetingService"],
+        ) -> str:
+            observed_containers.append(
+                (get_current_task_container() is not None, get_current_app_container() is not None)
+            )
+            return f"{mode}:{service.format(name)}"
+
+        assert provider.dependency_parameter_names(greet) == frozenset({"service"})
+
+        config = QueueConfig(
+            queue_backend="memory",
+            execution_backend="immediate",
+            worker=WorkerConfig(placement="external"),
+            task_dependency_provider=provider,
+        )
+        async with QueueService(config) as service:
+            assert service.is_open is True
+            with pytest.raises(TypeError, match="service"):
+                await service.enqueue(greet, "Ada", service=_GreetingService())
+
+            handle = await service.enqueue(greet, "Ada")
+            await handle.refresh()
+            assert handle.status == "completed", handle.error
+            assert handle.result == "short:Hello, Ada"
+            assert handle.record is not None
+            assert "service" not in handle.record.kwargs
+            assert observed_containers == [(True, True)]
+            assert get_current_task_container() is None
+            assert get_current_app_container() is None
+
+        assert len(created) == 1
+        assert created[0].close_count == 1
+
+        plugin_dependencies = DishkaTaskDependencyProvider(scope=Scope.REQUEST)
+        plugin = QueuePlugin(
+            QueueConfig(
+                queue_backend="memory",
+                worker=WorkerConfig(placement="asgi"),
+                task_dependency_provider=plugin_dependencies,
+            )
+        )
+        with pytest.raises(RuntimeError, match="not running"):
+            plugin.get_running_service()
+
+        services = Provider()
+        services.provide(_GreetingService, scope=Scope.APP)
+        app_container = make_async_container(services, QueueServiceProvider(plugin))
+        plugin_dependencies.bind(app_container)
+        app = Litestar(plugins=[plugin])
+        try:
+            async with AsyncTestClient(app=app):
+                running_service = plugin.get_running_service()
+                assert running_service.is_open is True
+                async with app_container(scope=Scope.REQUEST) as request_container:
+                    assert await request_container.get(QueueService) is running_service
+                    producer = await request_container.get(QueueEventProducer)
+                    assert isinstance(producer, QueueEventProducer)
+            with pytest.raises(RuntimeError, match="not running"):
+                plugin.get_running_service()
+        finally:
+            await app_container.close()
+    finally:
+        clear_task_registry()
+
+
+@pytest.mark.anyio
+async def test_litestar_queues_enqueue_precedence_and_channels_ownership() -> None:
+    """Verify positional enqueue precedence, _task_context priority, and Channels ownership."""
+    clear_task_registry()
+    try:
+
+        async def _resolver(
+            task_obj: Task[Any, Any],
+            record: QueuedTaskRecord,
+            context: TaskExecutionContext,
+        ) -> Mapping[str, object]:
+            _ = (task_obj, record, context)
+            return {"value": "from-resolver", "_task_context": "invalid"}
+
+        @task("precedence.check")
+        async def check_precedence(value: str, _task_context: TaskExecutionContext) -> tuple[str, str]:
+            return (value, _task_context.task_name)
+
+        config = QueueConfig(
+            queue_backend="memory",
+            execution_backend="immediate",
+            worker=WorkerConfig(placement="external"),
+            task_dependency_resolver=_resolver,
+        )
+        async with QueueService(config) as service:
+            handle = await service.enqueue(check_precedence, "positional-arg")
+            await handle.refresh()
+            assert handle.status == "completed"
+            assert handle.result == ("positional-arg", "precedence.check")
+
+        startup_calls = 0
+        shutdown_calls = 0
+
+        class _CountingChannelsBackend(MemoryChannelsBackend):
+            async def on_startup(self) -> None:
+                nonlocal startup_calls
+                startup_calls += 1
+                await super().on_startup()
+
+            async def on_shutdown(self) -> None:
+                nonlocal shutdown_calls
+                shutdown_calls += 1
+                await super().on_shutdown()
+
+        shared_backend = _CountingChannelsBackend()
+        channels_plugin = ChannelsPlugin(backend=shared_backend, arbitrary_channels_allowed=True)
+        shared_queue_plugin = QueuePlugin(
+            QueueConfig(
+                queue_backend="memory",
+                worker=WorkerConfig(placement="asgi"),
+                events=QueueEventsConfig(channels=shared_backend, delivery=EventDeliveryConfig()),
+            )
+        )
+        shared_app = Litestar(plugins=[channels_plugin, shared_queue_plugin])
+        async with AsyncTestClient(app=shared_app):
+            assert startup_calls == 1
+        assert shutdown_calls == 1
+
+        server_plugin = QueuePlugin(
+            QueueConfig(
+                queue_backend="ephemeral",
+                worker=WorkerConfig(placement="server"),
+                events=QueueEventsConfig(channels=MemoryChannelsBackend(), delivery=EventDeliveryConfig()),
+            )
+        )
+        server_app = Litestar(plugins=[server_plugin])
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            monkeypatch.setenv("LITESTAR_APP", "app:app")
+            with (
+                pytest.raises(QueueConfigurationError, match="MemoryChannelsBackend"),
+                server_plugin.server_lifespan(server_app),
+            ):
+                pass
     finally:
         clear_task_registry()

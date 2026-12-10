@@ -53,8 +53,8 @@ Under the hood, `register()` calls `Extend.register(self)` from `sanic_ext` — 
 The extension installs its hooks via `sanic_ext` and Sanic's native listener API:
 
 1. **`before_server_start`** — construct the engine, store it on `app.ctx.<engine_key>`, create the session maker, and register dependency providers with `sanic_ext` so `AsyncSession` / `AsyncEngine` / `async_sessionmaker[AsyncSession]` are injectable into handler signatures.
-2. **`request` middleware** — lazily create an `AsyncSession` on `request.ctx.<session_key>` if none exists.
-3. **`response` middleware** — inspect the response status, commit or rollback per `commit_mode`, close the session, and delete the `request.ctx` attribute.
+2. **`request` middleware / `get_session_from_request()`** — lazily creates and caches a real `AsyncSession` (or `Session`) on `request.ctx.<session_key>` on first access (calling `reset_routing_context()`) rather than storing an un-entered context manager.
+3. **`response` middleware & `http.lifecycle.complete`** — inspects the response status, commits or rolls back per `commit_mode` (propagating autocommit failures as 500 responses with rollback and `ERROR` logging), closes the session, and deletes the `request.ctx` attribute so streaming, WebSocket, and disconnected requests close any opened session.
 4. **`after_server_stop`** — dispose the engine and clear the `app.ctx` keys.
 
 For the commit predicate and the semantics of `manual`, `autocommit`, and `autocommit_include_redirect`, see [commit-modes.md](commit-modes.md).
@@ -237,10 +237,10 @@ async def create_order(request: Request):
 
 One POST to `/orders` with `{"customer_email": "a@b.co", "total_cents": 9900}`:
 
-1. Sanic dispatches to `create_order`; the `request` middleware has already created an `AsyncSession` on `request.ctx`.
+1. Sanic dispatches to `create_order`; `alchemy.get_async_session(request)` lazily creates a real `AsyncSession` on `request.ctx`.
 2. The handler instantiates `OrderService` with that session and calls `create()`.
 3. The handler returns a `json(...)` response; status 200.
-4. The `response` middleware sees status 200 and — with `commit_mode="autocommit"` — commits, closes, and deletes the `request.ctx` attribute.
+4. The `response` middleware sees status 200 and — with `commit_mode="autocommit"` — commits (propagating failures as 500 with rollback and `ERROR` logging), closes, and deletes the `request.ctx` attribute. `http.lifecycle.complete` guarantees cleanup for streaming, WebSocket, and disconnected requests.
 
 ## Cross-links
 

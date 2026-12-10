@@ -1,4 +1,4 @@
-# litestar-security — Providers Reference (`0.9.5`)
+# litestar-security — Providers Reference (`0.10.2`)
 
 A provider is where identity is established. Adding one makes its
 authentication mechanism available; route policy decides where that mechanism
@@ -110,6 +110,8 @@ Retain the previous `OAuthTransactionProtectorKey` in `retained_keys` **before**
 Compose `LocalAuth.session` (or `.tokens` / `.hybrid`) with `SessionBindingConfig` (`__Host-` cookie prefix when `secure=True`), `RegistrationPolicy`, `forwarded_client_key(trusted_proxies=...)` (versus `trusted_client_key`, which inspects only the direct peer without trusting `X-Forwarded-For`), `MFAConfig`, and `PasskeyConfig`:
 
 - **MFA login challenges (`0.9.5`)**: When login requires TOTP, `MFARequired` includes `totp_method_ids: tuple[str, ...]` alongside `challenge`, `account_id`, `expires_at`, and `methods` so UIs can target enrolled authenticators directly.
+- **Local access-token revocation (`0.10.0`)**: Pass an `AccessTokenRevocationStore` (`async def is_access_token_revoked(self, jti: str, *, subject: str) -> bool | VerificationUnavailable`) via `access_token_revocation=` on `LocalAuth.tokens`, `LocalAuth.hybrid`, or `LocalAuthConfig` (or `revocation=` on `LocalBearerIdentityResolver`). Session-only `LocalAuth.session` rejects it at startup. Missing `jti` (`claims.token_id is None`) or `True` yields `InvalidCredentials()`; exceptions or unexpected return values fail closed with `VerificationUnavailable()`.
+- **Public rate-limit operation keys (`0.10.0`)**: Import standard operation keys (`LOGIN`, `LOGIN_MFA`, `REFRESH_ROTATE`, `RATE_LIMITED_OPERATIONS`, and MFA/passkey/password/recovery/verification keys) from `litestar_security.accounts.operations` when writing custom controllers.
 - **Discoverable passkeys**: `PasskeyConfig(discoverable_authentication=True)` (default `True`) enables usernameless/resident-key passkey assertions yielding `VerifiedPasskeyAuthentication(account_id=..., evidence=...)`.
 
 ```python
@@ -176,12 +178,13 @@ passkeys = PasskeyConfig(
 )
 ```
 
-## Multi-IAP and Federated Google IAP (`0.8–0.9.5`)
+## Multi-IAP and Federated Google IAP (`0.8–0.10.2`)
 
-`SecurityConfig(iap=...)` accepts either one `GoogleIAPConfig` or a sequence of `GoogleIAPConfig` entries (exposed via `config.iap_configs`), allowing distinct named mechanisms for human IAP ingress and federated/workload IAP ingress:
+`SecurityConfig(iap=...)` accepts either one `GoogleIAPConfig` or any non-`str`/`bytes` `Sequence` of `GoogleIAPConfig` entries (exposed via `config.iap_configs`), allowing distinct named mechanisms for human IAP ingress and federated/workload IAP ingress:
 
 - **`GoogleIAPConfig` parameters**: `name` (distinct mechanism name, default `"google-iap"`), `header_name` (distinct header name when pairing multiple IAP configs, default `"X-Goog-IAP-JWT-Assertion"`), `issuer`, `subject_required` (`True` by default; set `False` for federated workforce identities without `sub`), `additional_claim_names`, and `audience=GoogleIAPRequestAudience(origins=...)` (validates request-derived host/origin audiences dynamically from `ASGIConnection`).
-- **`GoogleIAPClaims` federated fields**: exposes `workforce_identity` (`GoogleIAPWorkforceIdentity`), `iam_principal`, `additional_claims`, nullable `subject: str | None`, `is_agent_identity`, `is_machine_principal`, and `spiffe_id` (reading `iam_principal` first, then `normalized_subject`; returning `None` when `external_identity` is set).
+- **Canonical HTTPS authorities (`0.10.0–0.10.1`)**: Both `GoogleIAPConfig.issuer` and `GoogleIAPRequestAudience` origins enforce lowercase hostnames, reject userinfo/query/fragment/whitespace, reject port `0`, empty trailing colons, and leading-zero ports, and validate bracketed IPv6 literals with `ipaddress.IPv6Address` in compressed canonical form.
+- **`GoogleIAPClaims` federated fields**: exposes `workforce_identity` (`GoogleIAPWorkforceIdentity`), `iam_principal`, `additional_claims` (`FrozenDict`, which rejects `__init__` re-initialization, `__setattr__`, and `__delattr__` with `TypeError` on empty and populated instances), nullable `subject: str | None`, `is_agent_identity`, `is_machine_principal`, and `spiffe_id` (reading `iam_principal` first, then `normalized_subject`; returning `None` when `external_identity` is set).
 - **Resolver `IdentityResolution`**: an `identity_resolver.resolve(claims)` method returns `Principal[User] | NoCredentials | InvalidCredentials | VerificationUnavailable`. Return `NoCredentials()` to decline claims without failing the request when another mechanism can satisfy it, or `VerificationUnavailable()` when storage fails so routes fail closed with `503`.
 
 ```python

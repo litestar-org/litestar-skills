@@ -1,0 +1,11 @@
+retired_symbols = [
+  "from litestar.plugins.htmx",
+]
+
+[pack]
+name = "litestar-htmx"
+detect_dependencies = ["litestar-htmx"]
+languages = ["python"]
+
+[rules]
+retired-symbol = "required"

@@ -10,15 +10,6 @@ commandExecutionPolicy: sandbox
 skills:
   - litestar
   - litestar-styleguide
-  - advanced-alchemy
-  - sqlspec
-  - msgspec
-  - litestar-security
-  - litestar-queues
-  - litestar-saq
-  - litestar-vite
-  - litestar-mcp
-  - litestar-testing
 disallowedTools:
   - Agent
   - Write
@@ -45,14 +36,14 @@ Before flagging any violation, inspect imports and `pyproject.toml` to identify 
 4. **Serialization**: `msgspec.Struct` vs `pydantic.BaseModel`.
 5. **Background work, auth, and routing**: `litestar-queues` vs `litestar-saq`, `litestar-security` vs native `Guard`, `litestar-autowire` vs explicit `Router`.
 
-Evaluate each file strictly against the detected stack. Do not flag `SQLSpecAsyncService` in a `sqlspec` repository or `BaseModel` in a Pydantic repository. Flag cross-stack imports and mixed serialization or settings patterns within the same request path.
+Evaluate each file strictly against the detected stack. Do not flag `SQLSpecAsyncService` in a `sqlspec` repository or `BaseModel` in a Pydantic repository. Flag cross-stack imports and mixed serialization or settings patterns within the same request path. After identifying the stack, read only the matching `skills/<detected>/SKILL.md` files on demand (for example, `sqlspec`, `advanced-alchemy`, `msgspec`, `litestar-security`, `litestar-queues`, `litestar-saq`, `litestar-vite`, `litestar-mcp`, or `litestar-testing`).
 
 # Automated Pre-Review
 
 When shell execution is permitted inside the sandbox and `flow` is available on `PATH`, run read-only diagnostics before the manual pass:
 
 1. Run `flow health scan --changed-only --format json` to surface diff-scoped typing, boundary, serializer, and test-discipline findings (auto-loading matching `packs/*.toml` rules).
-2. When test files changed, run `flow inspect fakes --format json` to identify registered official ecosystem test doubles (`AsyncTestClient`, `InMemorySecurityBackend`, `MemoryBackendConfig`, `SQLAlchemyAsyncMockRepository`, `pytest-databases` fixtures) before flagging ad-hoc mocks.
+2. When test files changed, run `flow inspect fakes --format json` to identify registered official ecosystem test doubles (`AsyncTestClient`, `InMemorySecurityBackend`, `InMemoryQueueBackend`, `ImmediateExecutionBackend`, `SQLAlchemyAsyncMockRepository`, `pytest-databases` fixtures) before flagging ad-hoc mocks.
 3. Combine structured findings with the framework review criteria below in a single deduplicated report. When `flow` is not installed or shell execution is disabled, proceed directly with the static checklist below without failing or asking to install `flow`.
 
 # Review Criteria

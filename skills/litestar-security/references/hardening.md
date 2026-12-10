@@ -66,7 +66,19 @@ session-capable policies.
   `opt={"exclude_from_csrf": False}` on the `POST` handlers (or declare
   `opt={"csrf_required": True}` on individual HTTP handlers under `public()`).
 - A public handler that establishes cookie-authenticated state must declare
-  `csrf_required=True` (`CSRF_REQUIRED_OPT_KEY`, HTTP-only).
+  `csrf_required=True` (`CSRF_REQUIRED_OPT_KEY`, HTTP-only). Safe public HTTP
+  handlers can instead pass `auth=public(issue_csrf_cookie=True)` to bootstrap
+  the native CSRF cookie for SPAs (requires native `CSRFConfig` and rejects
+  unsafe HTTP, WebSocket, and ASGI routes).
+- `SecurityConfig(csrf_exempt_header_credentials=True)` (requires native
+  `CSRFConfig`) exempts unsafe hybrid routes presenting verified
+  `header_credential=True` credentials only when `scope["session"]` is empty,
+  at most one `Cookie` header is sent, and no CSRF, session, chunked-session,
+  cookie-scheme mechanism, or OAuth browser-binding cookie
+  (`__Host-litestar-security-oauth`) is present.
+- `SAFE_HTTP_METHODS` includes `"QUERY"` (`0.10.2`), so default `CSRFConfig`
+  values containing `"QUERY"` pass startup validation while keeping `GET`,
+  `HEAD`, and `OPTIONS` required.
 - `auth=exclude()` derives no CSRF demand from default mechanisms and writes no
   native CSRF exclusion, leaving the route to Litestar's own CSRF middleware
   unless `csrf_required=True` is declared.
@@ -75,7 +87,14 @@ session-capable policies.
 
 Local authentication protects sensitive routes with `StoreRateLimiter` and
 `RateLimitPolicy`. Default policies cover login, registration, recovery,
-verification, refresh rotation, MFA, and passkey flows.
+verification, refresh rotation, MFA, and passkey flows. Reuse the canonical
+rate-limit operation keys from `litestar_security.accounts.operations` (`LOGIN`,
+`LOGIN_MFA`, `REGISTRATION`, `RECOVERY`, `PASSWORD_RESET`, `PASSWORD_VERIFY`,
+`VERIFICATION_RESEND`, `VERIFICATION_CONSUME`, `REFRESH_ROTATE`,
+`MFA_TOTP_ENROLL`, `MFA_TOTP_VERIFY`, `MFA_TOTP_REMOVE`,
+`MFA_RECOVERY_CONSUME`, `MFA_RECOVERY_REPLACE`, `PASSKEY_REGISTER_OPTIONS`,
+`PASSKEY_REGISTER_VERIFY`, `PASSKEY_AUTH_OPTIONS`, `PASSKEY_ASSERT`,
+`PASSKEY_REMOVE`, and `RATE_LIMITED_OPERATIONS`) in custom controllers.
 
 Custom rate limiters implement `RateLimiter` or wrap a distributed `Store`. Use `UnlimitedRateLimiter` when limiting is handled entirely by edge proxies. For client IP bucketing, `trusted_client_key` reads the direct peer host (never trusting forwarding headers), whereas `forwarded_client_key(trusted_proxies=...)` reads `X-Forwarded-For` only from configured proxy CIDRs.
 
@@ -185,6 +204,7 @@ contract using `litestar_security.testing`:
 - `assert_session_registry_conformance`
 - `assert_secret_protector_conformance`
 - `assert_oauth_transaction_protector_conformance`
+- `assert_websocket_connect_token_store_conformance` (verifies explicit `credential_expires_at=None` round-trips)
 
 ## Cross-References
 

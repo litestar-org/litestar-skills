@@ -1,5 +1,8 @@
 import asyncio
+import dataclasses
+import importlib.util
 import inspect
+import warnings
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any, cast
@@ -24,21 +27,28 @@ from advanced_alchemy.alembic import commands as alembic_commands
 from advanced_alchemy.config import routing as routing_config
 from advanced_alchemy.extensions import litestar
 from advanced_alchemy.extensions.litestar import exception_handler as litestar_exc_handler
+from advanced_alchemy.extensions.litestar import filters as litestar_filters
+from advanced_alchemy.extensions.litestar import mixins as litestar_mixins
+from advanced_alchemy.extensions.litestar import types as litestar_types
 from advanced_alchemy.extensions.litestar.cli import database_group
+from advanced_alchemy.mixins import sentinel as sentinel_mixin
 from advanced_alchemy.repository import memory as repo_memory
+from advanced_alchemy.service import _util as service_util
 from advanced_alchemy.types import encrypted_string
 from advanced_alchemy.types.password_hash import base as password_hash_base
 from advanced_alchemy.utils import dependencies as dep_utils
 from advanced_alchemy.utils import fixtures as aa_fixtures
 from advanced_alchemy.utils import serialization as ser_utils
 from litestar import Litestar
+from sqlalchemy.engine import default as sa_default
+from sqlalchemy.exc import OperationalError, StatementError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
 
 def test_advanced_alchemy_111_public_api_contract() -> None:
-    """Verify the documented Advanced Alchemy 1.13.0b4 public entrypoints."""
-    assert version("advanced-alchemy") == "1.13.0b4"
+    """Verify the documented Advanced Alchemy 1.13.0b5 public entrypoints."""
+    assert version("advanced-alchemy") == "1.13.0b5"
     assert {
         "AdvancedDeclarativeBase",
         "BasicAttributes",
@@ -67,6 +77,7 @@ def test_advanced_alchemy_111_public_api_contract() -> None:
     } <= set(base.__all__)
     assert {
         "AuditColumns",
+        "AuditColumnsIndexed",
         "SlugKey",
         "UniqueMixin",
         "SentinelMixin",
@@ -78,6 +89,7 @@ def test_advanced_alchemy_111_public_api_contract() -> None:
         "NanoIDPrimaryKey",
     } <= set(mixins.__all__)
     assert {
+        "DEFAULT_ENCRYPTION_KEY_ENV",
         "DateTimeUTC",
         "GUID",
         "BigIntIdentity",
@@ -104,6 +116,8 @@ def test_advanced_alchemy_111_public_api_contract() -> None:
         "StorageBackendT",
         "StorageRegistry",
         "storages",
+        "get_default_encryption_key",
+        "set_default_encryption_key",
     } <= set(types.__all__)
     assert hasattr(encrypted_string, "PGCryptoBackend")
     assert hasattr(password_hash_base, "HashingBackend")
@@ -179,6 +193,7 @@ def test_advanced_alchemy_111_public_api_contract() -> None:
         "escape_like_value",
     } <= set(filters.__all__)
     assert {
+        "DOGPILE_CACHE_INSTALLED",
         "NO_VALUE",
         "AsyncCacheRegionProtocol",
         "CacheConfig",
@@ -221,7 +236,11 @@ def test_advanced_alchemy_111_public_api_contract() -> None:
         "DependencyCache",
         "FieldNameType",
         "FilterConfig",
+        "finalize_async_session",
+        "finalize_sync_session",
+        "finalize_sync_session_async",
         "resolve_filter_aliases",
+        "should_commit_for_status",
     } <= set(dep_utils.__all__)
     assert {
         "SchemaDumpConfig",
@@ -297,7 +316,7 @@ def test_advanced_alchemy_111_public_api_contract() -> None:
         assert "AdvancedAlchemy" in starlette.__all__
     except ImportError:
         pass
-    assert {"make-migrations", "show-current-revision"} <= database_group.commands.keys()
+    assert {"make-migrations", "shell", "show-config", "show-current-revision"} <= database_group.commands.keys()
     assert {"revision", "current", "create-database"}.isdisjoint(database_group.commands)
 
 
@@ -441,7 +460,7 @@ def test_advanced_alchemy_litestar_exception_handler_contract() -> None:
 
 
 def test_advanced_alchemy_113_providers_mock_and_fixtures_contract(tmp_path: Path) -> None:
-    """Verify 1.13.0b4 query/read service providers, mock MultipleResultsFoundError, and JSONL fixture helpers."""
+    """Verify 1.13.0b5 query/read service providers, mock MultipleResultsFoundError, and JSONL fixture helpers."""
 
     class ContractItem(base.UUIDBase):
         __tablename__ = "aa_contract_item"
@@ -519,3 +538,102 @@ def test_advanced_alchemy_113_providers_mock_and_fixtures_contract(tmp_path: Pat
     assert len(aa_fixtures.open_fixture_sync(tmp_path, "sync_items")) == 2
     sync_batches = list(aa_fixtures.iter_fixture_sync(tmp_path, "sync_items", batch_size=1))
     assert len(sync_batches) == 2
+
+
+def test_advanced_alchemy_1130b5_exports_and_lifecycle_contracts() -> None:
+    """Verify 1.13.0b5 config loaders, mixins, encryption exports, routing, and type contracts."""
+    assert "AuditColumnsIndexed" in litestar_mixins.__all__
+    assert issubclass(mixins.AuditColumnsIndexed, mixins.AuditColumns)
+    assert types.DEFAULT_ENCRYPTION_KEY_ENV == "ADVANCED_ALCHEMY_ENCRYPTION_KEY"
+    assert {
+        "DEFAULT_ENCRYPTION_KEY_ENV",
+        "get_default_encryption_key",
+        "set_default_encryption_key",
+    } <= set(litestar_types.__all__)
+    assert callable(config.SQLAlchemyAsyncConfig.from_env)
+    assert callable(config.SQLAlchemyAsyncConfig.from_pyproject)
+    assert callable(config.SQLAlchemySyncConfig.from_env)
+    assert callable(config.SQLAlchemySyncConfig.from_pyproject)
+    assert not hasattr(routing.RoutingSyncSessionMaker, "sync_session_maker")
+    assert repository.SQLAlchemyAsyncRepository.prefer_any_dialects == ("postgresql", "cockroachdb", "duckdb")
+    assert repository.SQLAlchemySyncRepository.prefer_any_dialects == ("postgresql", "cockroachdb", "duckdb")
+    assert repr(types.Bool()) == "Bool()"
+
+    enc_key_value = "contract-test-encryption-key"
+    assert enc_key_value not in repr(types.EncryptedString(key=enc_key_value))
+    assert "key_env" in inspect.signature(types.TOTPSecret.__init__).parameters
+    if importlib.util.find_spec("pyotp") is not None:
+        assert enc_key_value not in repr(types.TOTPSecret(key=enc_key_value))
+    else:
+        assert "key=" not in inspect.getsource(types.TOTPSecret.__repr__)
+    cfg = config.SQLAlchemyAsyncConfig(
+        connection_string="postgresql+asyncpg://app:pw-secret@localhost:5432/db",
+        encryption_key=enc_key_value,
+    )
+    cfg_repr = repr(cfg)
+    assert "pw-secret" not in cfg_repr
+    assert enc_key_value not in cfg_repr
+
+    stored = types.StoredObject(backend="unregistered-contract")
+    assert stored.storage_key == "unregistered-contract"
+    assert "unregistered-contract" in repr(stored)
+
+    with pytest.warns(DeprecationWarning, match="primary_connection_string"):
+        routing_config.RoutingConfig(primary_connection_string="sqlite:///:memory:")
+    with pytest.warns(DeprecationWarning, match="read_replicas"):
+        routing_config.RoutingConfig(read_replicas=["sqlite:///:memory:"])
+    with pytest.warns(DeprecationWarning, match="SentinelKwargs"):
+        _ = sentinel_mixin.SentinelKwargs
+    with warnings.catch_warnings(record=True) as first_warn:
+        warnings.simplefilter("always")
+        _ = litestar_filters.OrderBy
+    with warnings.catch_warnings(record=True) as second_warn:
+        warnings.simplefilter("always")
+        _ = litestar_filters.OrderBy
+    assert any(issubclass(item.category, DeprecationWarning) for item in first_warn)
+    assert any(issubclass(item.category, DeprecationWarning) for item in second_warn)
+
+
+@pytest.mark.parametrize(("dim", "expected_sql"), [(3, "FLOAT[3]"), (None, "FLOAT[]")])
+def test_advanced_alchemy_1130b5_duckdb_vector_contract(dim: int | None, expected_sql: str) -> None:
+    """Verify DuckDB Vector DDL compilation for bounded and unbounded dimensions."""
+    dialect = sa_default.DefaultDialect()
+    dialect.name = "duckdb"
+    assert str(types.Vector(dim).load_dialect_impl(dialect)) == expected_sql
+
+
+@pytest.mark.parametrize("bad_dim", [0, -1, False, True])
+def test_advanced_alchemy_1130b5_vector_rejects_invalid_dim(bad_dim: int | bool) -> None:
+    """Verify Vector rejects non-positive and boolean dimensions."""
+    with pytest.raises(ValueError, match="positive integer or None"):
+        types.Vector(bad_dim)
+
+
+@pytest.mark.parametrize(
+    "sa_exc",
+    [
+        OperationalError("SELECT 1", {}, Exception("conn lost")),
+        StatementError("bad param", "SELECT 1", {}, Exception("bad")),
+    ],
+)
+def test_advanced_alchemy_1130b5_statement_error_maps_to_repository_error(sa_exc: StatementError) -> None:
+    """Verify non-integrity StatementError subclasses raise RepositoryError rather than IntegrityError."""
+    with pytest.raises(exceptions.RepositoryError) as exc_info, exceptions.wrap_sqlalchemy_exception():
+        raise sa_exc
+    assert not isinstance(exc_info.value, exceptions.IntegrityError)
+
+
+def test_advanced_alchemy_1130b5_dataclass_to_schema_and_exists_error() -> None:
+    """Verify stdlib dataclass conversion in ResultConverter.to_schema and ExistsFilter error propagation."""
+
+    @dataclasses.dataclass(frozen=True)
+    class ItemRead:
+        name: str
+
+    converter = service_util.ResultConverter()
+    converted = converter.to_schema({"name": "widget"}, schema_type=ItemRead)
+    assert converted == ItemRead(name="widget")
+
+    exists_filter = filters.ExistsFilter(values=[cast("Any", True)])
+    with pytest.raises(AttributeError):
+        exists_filter.get_exists_clause(cast("Any", object))

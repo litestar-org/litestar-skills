@@ -144,7 +144,7 @@ query_on_conflict = (
 
 ### Ordering & Projection Guardrails
 
-`.order_by()` accepts inline strings (`"created_at DESC"`), column/modifier pairs (`order_by("u.name", "desc", "u.id", "asc")`), or `(col, dir)` / `(col, dir, nulls)` tuples (`order_by(("u.name", "desc", "last"), ("u.id", "asc"))`). Leading direction modifiers without a preceding column (`order_by("desc")`) raise `SQLBuilderError` (use `sql.c("desc")` or quote the identifier for a column literally named `asc`/`desc`).
+`.order_by()` accepts inline strings (`"created_at DESC"`), column/modifier pairs (`order_by("u.name", "desc", "u.id", "asc")`), or `(col, dir)` / `(col, dir, nulls)` tuples (`order_by(("u.name", "desc", "last"), ("u.id", "asc"))`). Leading direction modifiers without a preceding column (`order_by("desc")`) and single-list items (`order_by(["a"])`) raise `SQLBuilderError` (`SQL.order_by()` raises `SQLParsingError` for items that are not strings, tuples, or SQLGlot expressions, and preserves inline `ASC` when `enable_parsing=False`). Use `sql.c("desc")` or quote the identifier for a column literally named `asc`/`desc`. Plain column identifiers (`"name"`, `"users.name"`) bypass the SQLGlot parser in `parse_order_expression()`, while niladic dialect functions (`SYSDATE`, `SYSTIMESTAMP`, `CURRENT_SCHEMA`, `CURRENT_CATALOG`, `CURRENT_DATE_UTC`, `CURRENT_DATETIME`, `CURRENT_PATH`, `CURRENT_USER_ID`, `SYSTEM_USER`, `CURDATE`, `UTC_DATE`, `UTC_TIME`, `UTC_TIMESTAMP`) parse as functions rather than table-qualified columns.
 
 `.select()` rejects leading modifiers (`sql.select("DISTINCT id")` — use `.distinct()`) and top-level boolean/comparison projections (`sql.select("a = 1")` raises `SQLBuilderError` — pass `sql.raw("a = 1")` or wrap in `CASE WHEN`).
 

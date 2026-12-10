@@ -1,6 +1,6 @@
 #!/usr/bin/env pwsh
 # Litestar SessionStart context hook — Native PowerShell 5.1+ / 7+.
-# Supports: --harness <agy|claude|cursor|opencode|json> --project <dir>
+# Supports: --harness <agy|claude|codex|cursor|opencode|json> --project <dir>
 
 $ErrorActionPreference = "Stop"
 
@@ -40,25 +40,62 @@ if ($Harness -eq "claude" -and -not [string]::IsNullOrEmpty($env:CURSOR_VERSION)
     exit 0
 }
 
-if (-not $ProjectDir -and [Console]::IsInputRedirected) {
+$StdinText = ""
+if ([Console]::IsInputRedirected) {
     try {
         $StdinText = [Console]::In.ReadToEnd()
-        if ($StdinText) {
-            foreach ($pattern in @(
-                '"workspacePaths"\s*:\s*\[\s*"([^"]+)"',
-                '"workspace_roots"\s*:\s*\[\s*"([^"]+)"',
-                '"cwd"\s*:\s*"([^"]+)"',
-                '"workspaceRoot"\s*:\s*"([^"]+)"'
-            )) {
-                $m = [regex]::Match($StdinText, $pattern)
-                if ($m.Success) {
-                    $ProjectDir = $m.Groups[1].Value -replace '\\\\', '/'
-                    break
-                }
-            }
-        }
     } catch {
-        # Ignore malformed stdin
+        $StdinText = ""
+    }
+}
+
+function Write-Quiet {
+    switch ($Harness) {
+        "agy" {
+            [Console]::Out.WriteLine("{}")
+        }
+        "antigravity" {
+            [Console]::Out.WriteLine("{}")
+        }
+        "cursor" {
+            [Console]::Out.WriteLine('{"continue":true}')
+        }
+        "opencode" {
+        }
+        "json" {
+            [Console]::Out.WriteLine('{"detected_skills":[],"context":""}')
+        }
+        default {
+            [Console]::Out.WriteLine('{"continue":true}')
+        }
+    }
+}
+
+if ($StdinText) {
+    foreach ($parentPattern in @(
+        '"parentConversationId"\s*:\s*"([^"]+)"',
+        '"parent_conversation_id"\s*:\s*"([^"]+)"'
+    )) {
+        $pm = [regex]::Match($StdinText, $parentPattern)
+        if ($pm.Success -and $pm.Groups[1].Value) {
+            Write-Quiet
+            exit 0
+        }
+    }
+}
+
+if (-not $ProjectDir -and $StdinText) {
+    foreach ($pattern in @(
+        '"workspacePaths"\s*:\s*\[\s*"([^"]+)"',
+        '"workspace_roots"\s*:\s*\[\s*"([^"]+)"',
+        '"cwd"\s*:\s*"([^"]+)"',
+        '"workspaceRoot"\s*:\s*"([^"]+)"'
+    )) {
+        $m = [regex]::Match($StdinText, $pattern)
+        if ($m.Success) {
+            $ProjectDir = $m.Groups[1].Value -replace '\\\\', '/'
+            break
+        }
     }
 }
 
@@ -115,75 +152,172 @@ if (Test-Path -LiteralPath $PyprojectPath) {
             $IsUpstream = $true
             $HasCore = $true
         }
-        if ($Content -match '(?i)litestar') {
+        function Strip-TomlComment([string]$Line) {
+            $Out = New-Object System.Text.StringBuilder
+            $Quote = [char]0
+            $Esc = $false
+            for ($i = 0; $i -lt $Line.Length; $i++) {
+                $Ch = $Line[$i]
+                if ($Quote -ne [char]0) {
+                    [void]$Out.Append($Ch)
+                    if ($Quote -eq [char]'"' -and $Esc) {
+                        $Esc = $false
+                    } elseif ($Quote -eq [char]'"' -and $Ch -eq [char]'\') {
+                        $Esc = $true
+                    } elseif ($Ch -eq $Quote) {
+                        $Quote = [char]0
+                    }
+                } elseif ($Ch -eq [char]'"' -or $Ch -eq [char]"'") {
+                    $Quote = $Ch
+                    [void]$Out.Append($Ch)
+                } elseif ($Ch -eq [char]'#') {
+                    break
+                } else {
+                    [void]$Out.Append($Ch)
+                }
+            }
+            return $Out.ToString()
+        }
+
+        function Get-BracketDelta([string]$Line) {
+            $Delta = 0
+            $Quote = [char]0
+            $Esc = $false
+            for ($i = 0; $i -lt $Line.Length; $i++) {
+                $Ch = $Line[$i]
+                if ($Quote -ne [char]0) {
+                    if ($Quote -eq [char]'"' -and $Esc) {
+                        $Esc = $false
+                    } elseif ($Quote -eq [char]'"' -and $Ch -eq [char]'\') {
+                        $Esc = $true
+                    } elseif ($Ch -eq $Quote) {
+                        $Quote = [char]0
+                    }
+                } elseif ($Ch -eq [char]'"' -or $Ch -eq [char]"'") {
+                    $Quote = $Ch
+                } elseif ($Ch -eq [char]'[') {
+                    $Delta++
+                } elseif ($Ch -eq [char]']') {
+                    $Delta--
+                }
+            }
+            return $Delta
+        }
+
+        $DepLines = New-Object System.Collections.Generic.List[string]
+        $InProject = $false
+        $InDepSection = $false
+        $InDepsArray = $false
+        $DepsDepth = 0
+        foreach ($rawLine in ($Content -split '\r?\n')) {
+            if ($rawLine -match '^\s*\[+([^\]]+)\]+') {
+                $Header = ($Matches[1] -replace '\s', '')
+                $InProject = ($Header -eq 'project')
+                $InDepSection = (
+                    $Header -eq 'project.optional-dependencies' -or
+                    $Header -eq 'dependency-groups' -or
+                    $Header -eq 'build-system' -or
+                    $Header -match '^tool\.poetry\.(dependencies|dev-dependencies|group\..*dependencies)$' -or
+                    $Header -match '^tool\.uv\.(dev-dependencies|sources|override-dependencies|constraint-dependencies)$' -or
+                    $Header -match '^tool\.(pytest|zensical|mkdocstrings)'
+                )
+                $InDepsArray = $false
+                $DepsDepth = 0
+                continue
+            }
+            $CleanLine = Strip-TomlComment $rawLine
+            if ($InDepSection) {
+                $DepLines.Add($CleanLine)
+                continue
+            }
+            if ($InProject) {
+                if ($CleanLine -match '^\s*dependencies\s*=') {
+                    $DepLines.Add($CleanLine)
+                    $DepsDepth = Get-BracketDelta $CleanLine
+                    if ($DepsDepth -gt 0) { $InDepsArray = $true }
+                    continue
+                }
+                if ($InDepsArray) {
+                    $DepLines.Add($CleanLine)
+                    $DepsDepth += Get-BracketDelta $CleanLine
+                    if ($DepsDepth -le 0) {
+                        $InDepsArray = $false
+                        $DepsDepth = 0
+                    }
+                }
+            }
+        }
+        $DepText = $DepLines -join "`n"
+
+        if ($DepText -match '(?i)(^|[^a-z0-9_-])litestar([^a-z0-9_-]|$)') {
             $HasCore = $true
             if ($OwnPackage -ne 'litestar') { Add-Skill 'litestar' }
         }
-        if ($Content -match '(?i)advanced[-_]alchemy') {
+        if ($DepText -match '(?i)advanced[-_]alchemy') {
             $HasCore = $true
             if ($OwnPackage -ne 'advanced-alchemy') { Add-Skill 'advanced-alchemy' }
         }
-        if ($Content -match '(?i)sqlspec') {
+        if ($DepText -match '(?i)sqlspec') {
             $HasCore = $true
             if ($OwnPackage -ne 'sqlspec') { Add-Skill 'sqlspec' }
         }
-        if ($Content -match '(?i)msgspec') {
+        if ($DepText -match '(?i)msgspec') {
             $HasCore = $true
             if ($OwnPackage -ne 'msgspec') { Add-Skill 'msgspec' }
         }
-        if ($Content -match '(?i)litestar[-_]granian') {
+        if ($DepText -match '(?i)litestar[-_]granian') {
             $HasCore = $true
             if ($OwnPackage -ne 'litestar-granian') { Add-Skill 'litestar-granian' }
         }
-        if ($Content -match '(?i)litestar[-_]saq') {
+        if ($DepText -match '(?i)litestar[-_]saq') {
             $HasCore = $true
             if ($OwnPackage -ne 'litestar-saq') { Add-Skill 'litestar-saq' }
         }
-        if ($Content -match '(?i)litestar[-_]queues') {
+        if ($DepText -match '(?i)litestar[-_]queues') {
             $HasCore = $true
             if ($OwnPackage -ne 'litestar-queues') { Add-Skill 'litestar-queues' }
         }
-        if ($Content -match '(?i)litestar[-_]security') {
+        if ($DepText -match '(?i)litestar[-_]security') {
             $HasCore = $true
             if ($OwnPackage -ne 'litestar-security') { Add-Skill 'litestar-security' }
         }
-        if ($Content -match '(?i)litestar[-_]autowire') {
+        if ($DepText -match '(?i)litestar[-_]autowire') {
             $HasCore = $true
             if ($OwnPackage -ne 'litestar-autowire') { Add-Skill 'litestar-autowire' }
         }
-        if ($Content -match '(?i)litestar[-_]vite') {
+        if ($DepText -match '(?i)litestar[-_]vite') {
             $HasCore = $true
             if ($OwnPackage -ne 'litestar-vite') { Add-Skill 'litestar-vite' }
         }
-        if ($Content -match '(?i)litestar[-_]htmx') {
+        if ($DepText -match '(?i)litestar[-_]htmx') {
             $HasCore = $true
             if ($OwnPackage -ne 'litestar-htmx') { Add-Skill 'litestar-htmx' }
         }
-        if ($Content -match '(?i)litestar[-_]mcp') {
+        if ($DepText -match '(?i)litestar[-_]mcp') {
             $HasCore = $true
             if ($OwnPackage -ne 'litestar-mcp') { Add-Skill 'litestar-mcp' }
         }
-        if ($Content -match '(?i)litestar[-_]email') {
+        if ($DepText -match '(?i)litestar[-_]email') {
             $HasCore = $true
             if ($OwnPackage -ne 'litestar-email') { Add-Skill 'litestar-email' }
         }
-        if ($Content -match '(?i)pytest[-_]databases') {
+        if ($DepText -match '(?i)pytest[-_]databases') {
             $HasCore = $true
             if ($OwnPackage -ne 'pytest-databases') { Add-Skill 'pytest-databases' }
         }
-        if ($Content -match '(?i)polyfactory') {
+        if ($DepText -match '(?i)polyfactory') {
             $HasCore = $true
             if ($OwnPackage -ne 'polyfactory') { Add-Skill 'polyfactory' }
         }
-        if ($Content -match '(?i)litestar[-_]sphinx[-_]theme') {
+        if ($DepText -match '(?i)litestar[-_]sphinx[-_]theme') {
             $HasCore = $true
             Add-Skill 'litestar-docs'
         }
         if ($HasCore) {
-            if ($Content -match '(?i)granian' -and $OwnPackage -ne 'litestar-granian') { Add-Skill 'litestar-granian' }
-            if ($Content -match '(?i)google[-_]adk|google[-_]genai' -and $OwnPackage -ne 'litestar-mcp') { Add-Skill 'litestar-mcp' }
-            if ($Content -match '(?i)pytest') { Add-Skill 'litestar-testing' }
-            if ($Content -match '(?i)zensical|mkdocstrings|shibuya') { Add-Skill 'litestar-docs' }
+            if ($DepText -match '(?i)granian' -and $OwnPackage -ne 'litestar-granian') { Add-Skill 'litestar-granian' }
+            if ($DepText -match '(?i)google[-_]adk|google[-_]genai' -and $OwnPackage -ne 'litestar-mcp') { Add-Skill 'litestar-mcp' }
+            if ($DepText -match '(?i)pytest') { Add-Skill 'litestar-testing' }
+            if ($DepText -match '(?i)zensical|mkdocstrings|shibuya') { Add-Skill 'litestar-docs' }
         }
     }
 }
@@ -205,25 +339,7 @@ if ($HasCore -and -not $IsPluginRepo) {
 }
 
 if ($DetectedSkills.Count -eq 0 -and -not $IsUpstream -and -not $IsPluginRepo) {
-    switch ($Harness) {
-        "agy" {
-            [Console]::Out.WriteLine("{}")
-        }
-        "antigravity" {
-            [Console]::Out.WriteLine("{}")
-        }
-        "cursor" {
-            [Console]::Out.WriteLine('{"continue":true}')
-        }
-        "opencode" {
-        }
-        "json" {
-            [Console]::Out.WriteLine('{"detected_skills":[],"context":""}')
-        }
-        default {
-            [Console]::Out.WriteLine('{"continue":true}')
-        }
-    }
+    Write-Quiet
     exit 0
 }
 
