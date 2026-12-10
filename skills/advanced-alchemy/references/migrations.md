@@ -127,9 +127,15 @@ else:
 
 Install the `cli` extra (`pip install 'advanced-alchemy[cli]'`, which provides `rich-click`) when invoking the standalone `alchemy` CLI or `get_alchemy_group()`. Importing `advanced_alchemy.cli` or framework extensions at runtime does not require `rich` or `click` to be installed (`_ConsoleProxy` lazily resolves `rich.get_console()` only when CLI output is emitted, and `get_alchemy_group()` raises `MissingDependencyError(package="click", install_package="cli")` only when called without `click`).
 
-In 1.13+, `alchemy` discovers config from `--config`/`-c` (before or after subcommands), `ALCHEMY_CONFIG`, or `[tool.advanced-alchemy] config = "myapp.db:alchemy_config"` in `pyproject.toml`, and supports `--validate-config` and `alchemy show-config`. Generated Alembic `env.py` templates also conditionally enable `alembic_postgresql_enum` when installed.
+In 1.13+, `alchemy` discovers config from `--config`/`-c` (before or after subcommands), `ALCHEMY_CONFIG` (does not override framework-provided CLI configs unless `--config` is passed explicitly), or `[tool.advanced-alchemy] config = "myapp.db:alchemy_config"` in `pyproject.toml`, and supports `--validate-config`, `alchemy show-config`, and `alchemy shell` (also `litestar database shell`). Generated Alembic `env.py` templates also conditionally enable `alembic_postgresql_enum` when installed.
+
+For opt-in external configuration loading in Python, `SQLAlchemyAsyncConfig` and `SQLAlchemySyncConfig` provide `from_env(**overrides)` and `from_pyproject(path=None, *, include_env=True, **overrides)`. Precedence is: explicit keyword arguments > `ADVANCED_ALCHEMY_*` environment variables (when `include_env=True`) > `[tool.advanced-alchemy]` (also `[tool.advanced_alchemy]` or `[tool.alchemy]`, plus nested `engine_config`/`engine` and `alembic_config`/`alembic` tables) > dataclass defaults. Plain `SQLAlchemy*Config(...)` construction never reads ambient `pyproject.toml` files or environment variables; external `connection_string` resolution is skipped when `engine_instance` or `routing_config` is passed; malformed TOML or invalid scalar values raise `ImproperConfigurationError`.
 
 ```bash
+# Launch interactive database shell (IPython if installed, or --plain REPL)
+alchemy shell --import app.db.models
+litestar database shell --bind-key analytics --plain
+
 # Validate discovered configuration
 alchemy --validate-config show-config
 
@@ -157,7 +163,12 @@ litestar database downgrade
 
 # Show current revision
 litestar database show-current-revision
+
+# Launch interactive shell pre-populated with config, engine, session_maker, get_session, select, run (async), and models
+litestar database shell --import app.db.models
 ```
+
+`shell` uses `NullPool` for non-memory async configs, disposes engine and routing pools on exit, accepts repeatable `--import`/`-i` flags for unimported model modules, and falls back to `code.InteractiveConsole` when IPython is absent or `--plain` is passed.
 
 `litestar db ...` is also supported as a short alias in recent Litestar releases.
 

@@ -150,3 +150,27 @@ def test_optional_flow_scan_graceful_fallback_when_absent(
 
     monkeypatch.setattr(CHECKER.shutil, "which", _missing_flow)
     assert CHECKER._run_optional_flow_scan(tmp_path) == 0
+
+
+@pytest.mark.parametrize(
+    ("token", "content", "should_flag"),
+    [
+        ("ensure_httpx", "Use ensure_httpx2() for httpx2.\n", False),
+        ("ensure_httpx", "Use ensure_httpx() here.\n", True),
+        ("litestar_email.transports.httpx", "from litestar_email.transports.httpx2 import Httpx2Transport\n", False),
+        ("litestar_email.transports.httpx", "from litestar_email.transports.httpx import HttpxTransport\n", True),
+        ("Meta(rename=", 'class User(Struct, Meta(rename="camel")):\n    pass\n', True),
+    ],
+)
+def test_snippet_checker_retired_symbol_boundaries(
+    tmp_path: Path,
+    token: str,
+    content: str,
+    should_flag: bool,
+) -> None:
+    """Verify retired symbol matching avoids prefix collisions while matching punctuation endings."""
+    target = tmp_path / "skills" / "demo" / "SKILL.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(f"# Demo\n\n{content}", encoding="utf-8")
+    findings = CHECKER.check_file(target, repo_root=tmp_path, retired_symbols=(token,))
+    assert any(f.code == "retired-symbol" for f in findings) is should_flag

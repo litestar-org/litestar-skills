@@ -36,7 +36,7 @@ from advanced_alchemy.service.pagination import CursorPagination, OffsetPaginati
 
 ## FilterTypes
 
-`FilterTypes` is the union type representing all valid filters. Use it as the type annotation when accepting filters:
+`FilterTypes` is the union type representing all valid filters (including `FilterSet[Any]`). Use it as the type annotation when accepting filters:
 
 ```python
 from advanced_alchemy.filters import FilterTypes
@@ -80,7 +80,7 @@ results = await service.get_many(
 
 ### NotInCollectionFilter
 
-Inverse of `InCollectionFilter` — excludes rows where the field value is in the collection (`NOT IN`).
+Inverse of `InCollectionFilter` — excludes rows where the field value is in the collection (`NOT IN`). With `prefer_any=True` (the default on `postgresql`, `cockroachdb`, and `duckdb`), it compiles `ALL(:values) != column` so multi-value exclusions drop every matching row.
 
 ```python
 from advanced_alchemy.filters import NotInCollectionFilter
@@ -258,7 +258,7 @@ results = await service.get_many(BooleanFilter(field_name="is_published", value=
 
 ### ExistsFilter / NotExistsFilter
 
-Correlated `EXISTS` / `NOT EXISTS` built from a list of column expressions combined with `operator` (`"and"` / `"or"`).
+Correlated `EXISTS` / `NOT EXISTS` built from a list of column expressions combined with `operator` (`"and"` / `"or"`). Both `ExistsFilter.get_exists_clause()` and `NotExistsFilter.get_exists_clause()` propagate invalid model or subquery construction errors rather than silently returning `false()`.
 
 ```python
 from advanced_alchemy.filters import ExistsFilter

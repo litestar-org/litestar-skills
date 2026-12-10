@@ -254,3 +254,9 @@ count = await repo.count()
 - **Oracle / SQL Server (MSSQL)**: `MERGE INTO ... USING (...)` followed by a chunked `SELECT` hydration.
 - **Google Cloud Spanner**: `INSERT OR UPDATE ... THEN RETURN` when `match_fields` matches the primary key.
 - **Automatic Fallback (`SELECT` + partition + `add_many`/`update_many`)**: Used when `no_merge=True` is passed, when `match_fields` cannot be proven unique on the dialect, when the input batch contains duplicate match keys, or when the model requires ORM unit-of-work lifecycle handling (mapper events, populated relationships, joined-table inheritance, or `FileObject` / `StoredObject` columns).
+
+### `DELETE ... RETURNING`, `ANY`/`ALL` Defaults, and Error Classification (`1.13.0b5`)
+
+- **`delete_where()` / `delete_many()`**: Check `dialect.delete_returning` and table `implicit_returning` instead of `dialect.delete_executemany_returning`. When no eager relationship loaders or `load=` apply, they execute a single `DELETE ... RETURNING` statement and detach returned rows before commit so instances stay readable with `expire_on_commit=True`.
+- **`prefer_any_dialects`**: Defaults to `("postgresql", "cockroachdb", "duckdb")` for collection filters, `delete_many()`, and upsert matching, falling back to `IN` / `NOT IN` when values require column bind processing (such as enum members or string IDs against a `UUID` column). Set `prefer_any_dialects = ("postgresql",)` on a repository subclass to keep `IN (...)` on DuckDB or CockroachDB.
+- **Exception classification (breaking)**: Non-integrity `StatementError` subclasses (`OperationalError`, `ProgrammingError`, `DataError`, `InterfaceError`, and plain `StatementError`) now raise `RepositoryError` instead of `IntegrityError`. Only constraint violations raise `IntegrityError` / `DuplicateKeyError` / `ForeignKeyError`.

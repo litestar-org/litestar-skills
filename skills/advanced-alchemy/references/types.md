@@ -129,9 +129,7 @@ class LegacyRecord(UUIDAuditBase):
 
 Transparent encryption at rest for sensitive data. Values are encrypted before writing and decrypted on read. `EncryptedString` is for short values (API keys, tokens). `EncryptedText` is for longer payloads (notes, documents).
 
-Pass a stable `key=` explicitly. Advanced Alchemy retains the
-process-random default only as a deprecated compatibility path (deprecated in 1.11, removed in 2.0); values written
-with it become undecryptable after process restart.
+Configure a stable key via `key=`, `key_env=`, `SQLAlchemy*Config(encryption_key=...)`, `set_default_encryption_key()`, or `ADVANCED_ALCHEMY_ENCRYPTION_KEY` (`DEFAULT_ENCRYPTION_KEY_ENV`). Empty or missing explicit keys, default keys, environment variables, or `key_env` targets raise `ImproperConfigurationError` instead of falling back to a process-random key. `repr()` omits `key` (displaying `key_env` when customized) so secrets never appear in logs or Alembic migrations.
 
 ```python
 from advanced_alchemy.types import EncryptedString, EncryptedText
@@ -191,11 +189,11 @@ class SecureRecord(UUIDAuditBase):
     )
 ```
 
-- `PGCryptoBackend` requires the PostgreSQL `pgcrypto` extension and performs encryption server-side.
+- `PGCryptoBackend` requires the PostgreSQL `pgcrypto` extension, performs encryption server-side, and resolves passphrases per execution and dialect without leaking keys into SQL or statement cache keys.
 - Encrypted columns cannot be used in WHERE clauses or indexes (the ciphertext changes each write).
 - Store the encryption key in environment variables or a secrets manager, never in code.
-- Advanced Alchemy does not read an `ENCRYPTION_KEY` setting automatically.
-  Pass the resolved secret, or a callable returning it, to each encrypted type.
+- Resolution order: explicit `key=` (string, bytes, or callable) → `key_env=` → engine-scoped `SQLAlchemy*Config(encryption_key=...)` (stored per dialect via `WeakKeyDictionary`, including routing engines) → `set_default_encryption_key()` (read with `get_default_encryption_key()`) → `ADVANCED_ALCHEMY_ENCRYPTION_KEY` (`DEFAULT_ENCRYPTION_KEY_ENV`).
+- `EncryptedString.mount_vault()` is guarded by a lock and skips re-mounting when the resolved key is unchanged.
 
 ---
 
@@ -253,6 +251,8 @@ is_valid, new_hash = account.password.verify_and_update("my-secret-password")
 if is_valid and new_hash is not None:
     account.password = new_hash
 ```
+
+`PasswordHash.process_bind_param()` passes existing `HashedPassword` instances and upgraded hashes from `verify_and_update()` through without double-hashing them.
 
 ---
 
@@ -333,11 +333,13 @@ if document.file:
     content_type = document.file.content_type
 ```
 
+`StoredObject.__repr__()`, `StoredObject.storage_key`, and `FileObject` `repr()`, equality, hashing, and `to_dict()` read the backend key the object was created with without a registry lookup, so Alembic autogenerate and printing work when no backend is registered.
+
 ---
 
 ## Bool (dialect-aware boolean)
 
-`Bool` (added 1.11) resolves to each dialect's stock boolean type, including Oracle 23c's real `BOOLEAN` when SQLAlchemy exposes `oracle.BOOLEAN`. Older Oracle versions and SQLAlchemy 2.0.x fall back to stock SQLAlchemy `Boolean`. Use it when a model must run on Oracle as well as PostgreSQL/SQLite/MySQL.
+`Bool` (renamed from `_OracleAwareBoolean`, alias kept; `repr(Bool())` returns `"Bool()"`) resolves to each dialect's stock boolean type, including Oracle 23c's real `BOOLEAN` when SQLAlchemy exposes `oracle.BOOLEAN`. Older Oracle versions and SQLAlchemy 2.0.x fall back to stock SQLAlchemy `Boolean`. Use it when a model must run on Oracle as well as PostgreSQL/SQLite/MySQL.
 
 ```python
 from advanced_alchemy.base import UUIDBase
@@ -355,7 +357,7 @@ class User(UUIDBase):
 
 ## Vector (dialect-aware similarity search)
 
-`Vector` (added 1.11) is a single fixed-dimension vector column that resolves per dialect — Oracle 23ai `VECTOR`, PostgreSQL/CockroachDB `pgvector` (when installed), and a JSON-array fallback everywhere else. Importing it never requires `pgvector` or `oracledb`; the backend is chosen in `load_dialect_impl`.
+`Vector(dim=None, *, storage_format="FLOAT32")` resolves per dialect — Oracle 23ai `VECTOR`, PostgreSQL/CockroachDB `pgvector` (when installed), DuckDB native `FLOAT[dim]` fixed-size arrays (or `FLOAT[]` when `dim=None`), and a JSON-array fallback everywhere else. Passing `dim <= 0` or a `bool` raises `ValueError`. Importing `Vector` never requires `pgvector` or `oracledb`; the backend is chosen in `load_dialect_impl`.
 
 ```python
 from advanced_alchemy.base import UUIDBase
@@ -371,7 +373,7 @@ class Document(UUIDBase):
     embedding: Mapped[list[float]] = mapped_column(Vector(dim=1536))
 ```
 
-Similarity search uses the dialect-aware distance operators on the column's `.comparator` — `cosine_distance`, `l2_distance`, `l1_distance`, `max_inner_product` (each maps to the backend operator; the JSON fallback raises, since it has no distance operator):
+Similarity search uses the dialect-aware distance operators on the column's `.comparator` — `cosine_distance`, `l2_distance`, `l1_distance`, and `max_inner_product`. On DuckDB, `cosine_distance` maps to `array_cosine_distance` / `list_cosine_distance`, `l2_distance` to `array_distance` / `list_distance`, and `max_inner_product` to `array_negative_inner_product` / `list_negative_inner_product`; `l1_distance` raises `NotImplementedError`. Existing DuckDB `JSON` columns still read back as `list[float]`, while distance comparators require migrating to `FLOAT[dim]` / `FLOAT[]`. The JSON fallback raises because it has no distance operator.
 
 ```python
 from sqlalchemy import select
@@ -381,7 +383,7 @@ stmt = select(Document).order_by(Document.embedding.cosine_distance(query_vector
 
 ## TOTP and One-Time Codes
 
-Added in 1.11 for authentication flows. `TOTPSecret` is an `EncryptedString` subtype that stores a TOTP shared secret encrypted at rest; it requires `pyotp` and an explicit encryption key. Pair it with `TOTPProvider` / `generate_totp_secret` to issue and verify codes. `OneTimeCode` is the SQLAlchemy column type for single-use codes (email/SMS verification); it requires an explicit password-hashing backend and loaded values expose the `HashedOneTimeCode` verification wrapper.
+Added in 1.11 for authentication flows. `TOTPSecret` is an `EncryptedString` subtype that stores a TOTP shared secret encrypted at rest; it requires `pyotp`, accepts `key=` or `key_env=`, omits `key` from `repr()`, and requires a configured key (explicit, `SQLAlchemy*Config(encryption_key=...)`, `set_default_encryption_key()`, or `ADVANCED_ALCHEMY_ENCRYPTION_KEY`). Pair it with `TOTPProvider` / `generate_totp_secret` to issue and verify codes. `OneTimeCode` is the SQLAlchemy column type for single-use codes (email/SMS verification); it requires an explicit password-hashing backend and loaded values expose the `HashedOneTimeCode` verification wrapper.
 
 ```python
 from typing import Any
@@ -424,3 +426,5 @@ class Account(UUIDBase):
 | `StoredObject` | `JSONB` | `JSON` | `JSON` | `JSON` |
 | `Bool` | `BOOLEAN` | `BOOLEAN` | `BOOL` | `BOOLEAN` on SQLAlchemy 2.1+ / Oracle 23c+; stock SQLAlchemy `Boolean` fallback |
 | `Vector` | `pgvector` / JSON | `JSON` | `JSON` | `VECTOR` |
+
+On DuckDB, `Vector(dim=N)` compiles to `FLOAT[N]` and `Vector(dim=None)` compiles to `FLOAT[]`.

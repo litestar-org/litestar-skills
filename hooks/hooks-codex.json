@@ -1,0 +1,18 @@
+{
+  "description": "Litestar framework ecosystem SessionStart context priming",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${PLUGIN_ROOT}/hooks/session-start.sh\" --harness codex",
+            "commandWindows": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"${PLUGIN_ROOT}/hooks/session-start.ps1\" --harness codex",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -30,6 +30,7 @@ owner winning:
   `SecurityConfig(exclude=[...])` path patterns.
 
 - **Register `SecurityPlugin` last**: Always place `SecurityPlugin` at the end of `Litestar(plugins=[...])` so its route compiler sees every route added by `QueuePlugin`, `AsyncAPIPlugin`, `VitePlugin`, `LitestarMCP`, and `AutowirePlugin`.
+- **Session middleware detection (`0.10.2`)**: `SecurityPlugin` and `OwnedSessionBackend` recognize both `DefineMiddleware`-wrapped and bare `ASGIMiddleware` `SessionMiddleware` instances for duplicate detection, middleware ordering, local-session validation, CSRF session-cookie checks, and owned session stacking.
 
 ## Excluding Paths
 
@@ -129,7 +130,7 @@ Use the CLI command to inspect the compiled security posture across all register
 LITESTAR_APP=app:app litestar security routes
 ```
 
-This displays a table containing each route's Path, Method, Policy (`required`, `optional`, `public`, `exclude`), Auth status, CSRF enforcement, and inherited Guards. It also warns if an excluded route carries inherited guards that would still deny access.
+This displays a table containing each route's Path, Method, Policy (`required`, `optional`, `public`, `exclude`), Auth status, CSRF enforcement, and inherited Guards. On hybrid header-exempt routes (`csrf_exempt_header_credentials=True`), CSRF displays `native (header-exempt)` only for unsafe HTTP methods (`method not in SAFE_HTTP_METHODS`, where `SAFE_HTTP_METHODS` includes `"QUERY"`); safe methods on multi-method handlers still issue the CSRF cookie. It also warns if an excluded route carries inherited guards that would still deny access.
 
 ## Leaving a Plugin's Routes Protected
 

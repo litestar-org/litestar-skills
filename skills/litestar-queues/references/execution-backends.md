@@ -56,7 +56,7 @@ Split public web replicas from private Cloud Tasks consumer replicas:
 
 - **Producer-only `web`**: Set `mount_route=False` on `CloudTasksExecutionConfig` and `QueueMaintenanceConfig` so the public service never exposes delivery or maintenance endpoints.
 - **Private `worker` / consumer**: Set `mount_route=True` with `verify_oidc=True` (in-process Google OIDC token verification via `CloudTasksOIDCGuard`) or `trust_platform_auth=True` behind Cloud Run IAM, and enable `QueueMaintenanceConfig(mount_route=True, verify_oidc=True, oidc_audience=..., oidc_service_account_email=...)` for Cloud Scheduler sweeps.
-- **Request-billed inline delivery status codes**: The Cloud Tasks route executes the task inline and returns HTTP `204 No Content` on completion, terminal duplicate, or permanent failure, or HTTP `503 Service Unavailable` on transient failure/timeout so Cloud Tasks backs off and redelivers.
+- **Request-billed inline delivery status codes**: The Cloud Tasks route (`build_cloud_tasks_route()`, annotating payloads with `JSONBody[CloudTasksDelivery]` on `litestar>=2.25.0`) executes the task inline and returns HTTP `204 No Content` on completion, terminal duplicate, or permanent failure, or HTTP `503 Service Unavailable` on transient failure/timeout so Cloud Tasks backs off and redelivers.
 
 ```python
 from typing import Any, Literal

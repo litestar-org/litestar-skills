@@ -2,6 +2,19 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "litestar",
   "displayName": "Litestar",
-  "version": "0.16.0",
-  "description": "Opinionated first-party Litestar framework skills, subagents, hooks, and MCP guidance."
+  "version": "0.17.0",
+  "author": {
+    "name": "Cody Fincher",
+    "email": "cofin@litestar.dev"
+  },
+  "homepage": "https://github.com/litestar-org/litestar-skills",
+  "repository": "https://github.com/litestar-org/litestar-skills",
+  "license": "MIT",
+  "description": "Opinionated first-party Litestar framework skills, subagents, hooks, and MCP guidance.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Build a Litestar controller with DTOs, DI, and async service pagination",
+    "Review these Litestar changes for stack-aware DTOs, guards, DI, and tests",
+    "Configure SQLSpec or Advanced Alchemy with pytest-databases integration tests"
+  ]
 }

@@ -5,7 +5,7 @@ description: "Use when working with advanced_alchemy, alembic/, SQLAlchemyAsyncR
 
 # Advanced Alchemy
 
-Advanced Alchemy (`1.13.0b4`) is an opinionated **service/repository layer** on SQLAlchemy 2.0+ with base models, lifecycle hooks, filters, caching, storage, and framework plugins.
+Advanced Alchemy (`1.13.0b5`) is an opinionated **service/repository layer** on SQLAlchemy 2.0+ with base models, lifecycle hooks, filters, caching, storage, and framework plugins.
 
 ## Code Style Rules
 
@@ -36,7 +36,7 @@ Commit configuration is framework-specific (`before_send_handler` in Litestar; `
 | `UUIDv7AuditBase` / `UUIDv6AuditBase` | Time-ordered UUID (+ `*Base`) | Time-sortable primary keys |
 | `BigIntAuditBase` / `IdentityAuditBase` | BigInt / DB IDENTITY (+ `*Base`) | Integer PKs or native identity columns |
 | `NanoIDAuditBase` / `DefaultBase` / `SQLQuery` | NanoID / custom PK / read-only SQL | Short URL IDs, composite PKs, mapped projections |
-| `AuditColumns`, `SlugKey`, `UniqueMixin`, `SentinelMixin` | Timestamps, `slug`, `as_unique_*()`, sentinel | Add-on mixins for custom bases (see [`references/bases.md`](references/bases.md)) |
+| `AuditColumns`, `AuditColumnsIndexed`, `SlugKey`, `UniqueMixin`, `SentinelMixin` | Timestamps (optional indexes), `slug`, `as_unique_*()`, sentinel | Add-on mixins for custom bases (see [`references/bases.md`](references/bases.md)) |
 
 ### Repositories & Services
 
@@ -46,7 +46,7 @@ Commit configuration is framework-specific (`before_send_handler` in Litestar; `
 | Services | `SQLAlchemyAsyncRepositoryService`, `SQLAlchemyAsyncRepositoryReadService`, `SQLAlchemyAsyncQueryService` (+ `*Sync*`) | Business hooks, read-only queries, arbitrary SQL |
 | Composition | `ServiceGroup` | Coordinates multiple services on one shared session |
 
-- **Single-query `update()` & bulk ops**: `Service.update(data, item_id=...)` skips a duplicate `SELECT`; `upsert_many(..., match_fields=..., no_merge=False, chunk_size=None)` dispatches to native `ON CONFLICT`/`MERGE`/`ON DUPLICATE KEY UPDATE` via `resolve_upsert_strategy()`; `delete_many()` accepts PKs, composite tuples/dicts, or instances. See [`references/services.md`](references/services.md) and [`references/operations.md`](references/operations.md).
+- **Single-query `update()`, `delete_*()`, & bulk ops**: `Service.update(data, item_id=...)` skips a duplicate `SELECT`; `delete_where()` / `delete_many()` use `DELETE ... RETURNING` (detaching rows) when supported and no eager loaders apply; `prefer_any_dialects` defaults to `("postgresql", "cockroachdb", "duckdb")`; `upsert_many(..., match_fields=..., no_merge=False, chunk_size=None)` dispatches to native `ON CONFLICT`/`MERGE`/`ON DUPLICATE KEY UPDATE` via `resolve_upsert_strategy()`; `to_schema()` accepts stdlib and Pydantic dataclasses. See [`references/services.md`](references/services.md) and [`references/operations.md`](references/operations.md).
 - **Provider support**: `create_service_provider()`, `create_service_dependencies()`, and `provide_service()` support CRUD, `*RepositoryReadService`, `*QueryService`, and `ServiceGroup` (passing repository-only kwargs like `statement` or `load` to a `QueryService` raises `ImproperConfigurationError`).
 
 ### Custom Types
@@ -55,9 +55,9 @@ Commit configuration is framework-specific (`before_send_handler` in Litestar; `
 | --- | --- | --- |
 | `FileObject` / `StoredObject` / `FileObjectList` | Object storage (`obstore` / `fsspec`) | Session-tracked save/delete lifecycle on commit/rollback |
 | `PasswordHash` (`HashedPassword`) | Argon2 / Bcrypt / Passlib / Pwdlib | `.verify()` and `.verify_and_update()` |
-| `EncryptedString` / `EncryptedText` | `FernetBackend` / `PGCryptoBackend` | Always pass explicit stable `key=` |
+| `EncryptedString` / `EncryptedText` | `FernetBackend` / `PGCryptoBackend` | Pass `key=`, `key_env=`, `SQLAlchemy*Config(encryption_key=...)`, or `ADVANCED_ALCHEMY_ENCRYPTION_KEY` (omitted from `repr()`) |
 | `DateTimeUTC` / `GUID` / `Bool` | UTC datetime / cross-DB UUID / bool | Pass `fsp=0..6` on MySQL/MariaDB & Oracle |
-| `JsonB` / `ORA_JSONB` / `Vector` | JSON/JSONB & vector columns | Oracle `ORA_JSONB(use_blob=True)`, `pgvector` / Oracle 23ai |
+| `JsonB` / `ORA_JSONB` / `Vector` | JSON/JSONB & vector columns | Oracle `ORA_JSONB(use_blob=True)`, `pgvector` / Oracle 23ai / DuckDB `FLOAT[dim]` or `FLOAT[]` (`dim=None`) |
 | `TOTPSecret` / `OneTimeCode` | MFA & hashed single-use codes | Returns `TOTPProvider` / `HashedOneTimeCode` |
 
 ### Litestar Integration
@@ -82,7 +82,7 @@ Register `SQLAlchemyPlugin` (or framework integration), use `create_service_depe
 
 ### Step 4: Generate Migrations
 
-With Litestar, run `litestar database make-migrations -m "description"` and `litestar database upgrade`. Standalone: set `[tool.advanced-alchemy] config = "path.to:config"` (or `ALCHEMY_CONFIG`) and run `alchemy -c path.to:config make-migrations -m "description"`.
+With Litestar, run `litestar database make-migrations -m "description"`, `litestar database upgrade`, or `litestar database shell`. Standalone: set `[tool.advanced-alchemy] config = "path.to:config"` (or `ALCHEMY_CONFIG`), opt in to env/TOML config loading with `SQLAlchemyAsyncConfig.from_env()` / `from_pyproject()`, and run `alchemy -c path.to:config make-migrations -m "description"` or `alchemy shell`.
 
 </workflow>
 
@@ -93,7 +93,9 @@ With Litestar, run `litestar database make-migrations -m "description"` and `lit
 - **Service layer owns business logic**: never put validation, hashing, or mutations in handlers or repositories, and never bypass services from route handlers.
 - **Set `match_fields`** on services using `upsert()` / `upsert_many()`; pass `schema_dump_config` or `schema_dump()` for custom dump behavior.
 - **Use `advanced_alchemy.*` imports**, `get_many()` / `get_many_and_count()` (not deprecated `list()` / `list_and_count()`), and canonical `*Filter` names (`LimitOffsetFilter`, `OrderByFilter`, `BeforeAfterFilter`, `OnBeforeAfterFilter`, `InCollectionFilter`) instead of deprecated short aliases.
-- **Pass stable keys to `EncryptedString` / `EncryptedText`** (omitting `key=` warns and breaks restarts) and specify `fsp` on `DateTimeUTC` for MySQL/MariaDB and Oracle.
+- **Configure stable keys for `EncryptedString` / `EncryptedText` / `TOTPSecret`** via `key=`, `key_env=`, `SQLAlchemy*Config(encryption_key=...)`, `set_default_encryption_key()`, or `ADVANCED_ALCHEMY_ENCRYPTION_KEY` (empty/missing explicit keys raise `ImproperConfigurationError`), and specify `fsp` on `DateTimeUTC` for MySQL/MariaDB and Oracle.
+- **Exception classification (`1.13.0b5` breaking)**: non-integrity `StatementError` subclasses (`OperationalError`, `ProgrammingError`, `DataError`, `InterfaceError`) raise `RepositoryError` (HTTP 500), not `IntegrityError` (HTTP 409).
+- **Routing config**: configure `RoutingConfig(engines={...})` instead of deprecated `primary_connection_string` / `read_replicas`; use `RoutingSyncSessionMaker.session_maker` as the sole public property.
 - **Cursor pagination**: set `pagination_cursor_secret` (`ADVANCED_ALCHEMY_PAGINATION_CURSOR_SECRET` or `SECRET_KEY`), and install `advanced-alchemy[cryptography]` for `encrypted=True`.
 - **Caching without `dogpile.cache`**: `CacheConfig(region_factory=...)` works without `dogpile.cache`; import `SyncCacheRegionProtocol`, `AsyncCacheRegionProtocol`, `NO_VALUE`, and `NullRegion` from `advanced_alchemy.cache` (not `.cache.manager`).
 
@@ -105,7 +107,7 @@ With Litestar, run `litestar database make-migrations -m "description"` and `lit
 
 - [ ] Model inherits an `advanced_alchemy.base` class with `Mapped[]` annotations and imports from `advanced_alchemy.*`
 - [ ] Service defines inner `Repo` (`model_type` set), `match_fields` for upserts, and business logic in `to_model_on_*` hooks
-- [ ] Encrypted columns pass an explicit `key=`; MySQL/Oracle `DateTimeUTC` columns specify `fsp`
+- [ ] Encrypted columns resolve a stable key (`key=`, `key_env=`, `encryption_key=`, or `ADVANCED_ALCHEMY_ENCRYPTION_KEY`); MySQL/Oracle `DateTimeUTC` columns specify `fsp`
 - [ ] Queries use `get_many()` / `get_many_and_count()` and `*Filter` names (no deprecated 1.x aliases)
 - [ ] Litestar filter parameters use `NamedDependency[SkipValidation[list[FilterTypes]]]` (not `Dependency(skip_validation=True)`)
 
@@ -159,9 +161,9 @@ class TagService(SQLAlchemyAsyncRepositoryService[Tag]):
 - **[Repositories](references/repositories.md)** — Async/sync/slug/query repos, in-memory mocks (`MultipleResultsFoundError`), `upsert_many` dispatch.
 - **[Services](references/services.md)** — Lifecycle hooks, `ServiceGroup`, empty-page window-count fallback, JSONL/sharded fixtures (`open_fixture_*`, `iter_fixture_*`, `write_fixture_*`).
 - **[Litestar Plugin](references/litestar_plugin.md)** — `SQLAlchemyPlugin`, DTOs, `create_service_provider` (`QueryService`/`ReadService`), `NamedDependency`, `SQLAlchemyStore`.
-- **[Migrations](references/migrations.md)** — Alembic integration, `ALCHEMY_CONFIG` CLI discovery, `alembic_postgresql_enum`, multi-DB.
-- **[Types](references/types.md)** — `EncryptedString`, `FileObject`, `DateTimeUTC`, `GUID`, `PasswordHash`, `Bool`, `ORA_JSONB`, `Vector`, MFA types.
-- **[Base Classes](references/bases.md)** — UUID/BigInt/NanoID/Identity bases, audit mixins, `UniqueMixin`, `metadata_registry`.
+- **[Migrations](references/migrations.md)** — Alembic integration, `ALCHEMY_CONFIG` CLI discovery, `alchemy shell`, `from_env()`/`from_pyproject()`, `alembic_postgresql_enum`, multi-DB.
+- **[Types](references/types.md)** — `EncryptedString` (lazy/engine-scoped keys), `FileObject`, `DateTimeUTC`, `GUID`, `PasswordHash`, `Bool`, `ORA_JSONB`, `Vector` (DuckDB native arrays), MFA types.
+- **[Base Classes](references/bases.md)** — UUID/BigInt/NanoID/Identity bases, `AuditColumns` / `AuditColumnsIndexed`, `UniqueMixin`, `metadata_registry`.
 - **[Filters](references/filters.md)** — `CursorFilter`, `FilterSet`, `RelationshipFilter`, `SearchFilter`, pagination providers.
 - **[Framework Integrations](references/frameworks.md)** — FastAPI, Flask, Starlette, and Sanic setup and commit-mode comparison.
 - **[Caching](references/caching.md)** — `CacheConfig`, `region_factory`, `advanced_alchemy.cache` protocols, `msgspec.msgpack` serializers, invalidation.
@@ -172,7 +174,7 @@ class TagService(SQLAlchemyAsyncRepositoryService[Tag]):
 ## Official References
 
 - <https://advanced-alchemy.litestar.dev/latest/>
-- <https://pypi.org/project/advanced-alchemy/1.13.0b4/>
+- <https://pypi.org/project/advanced-alchemy/1.13.0b5/>
 - <https://github.com/litestar-org/advanced-alchemy/blob/main/docs/changelog.rst>
 - <https://docs.sqlalchemy.org/en/20/orm/quickstart.html>
 

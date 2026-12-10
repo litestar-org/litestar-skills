@@ -1,6 +1,6 @@
 #!/bin/sh
 # Litestar SessionStart context hook — 100% POSIX sh + awk (zero Python/jq dependencies).
-# Supports: --harness <agy|claude|cursor|opencode|json> --project <dir>
+# Supports: --harness <agy|claude|codex|cursor|opencode|json> --project <dir>
 
 set -eu
 
@@ -45,6 +45,43 @@ fi
 STDIN_JSON=""
 if [ ! -t 0 ]; then
   STDIN_JSON=$(cat || true)
+fi
+
+emit_quiet() {
+  case "$HARNESS" in
+    agy|antigravity)
+      printf '{}\n'
+      ;;
+    opencode)
+      ;;
+    json)
+      printf '{"detected_skills":[],"context":""}\n'
+      ;;
+    cursor|claude|codex|vscode|*)
+      printf '{"continue":true}\n'
+      ;;
+  esac
+}
+
+PARENT_CONV_ID=""
+if [ -n "$STDIN_JSON" ]; then
+  PARENT_CONV_ID=$(printf '%s\n' "$STDIN_JSON" | awk '
+    { buf = buf " " $0 }
+    END {
+      if (match(buf, /"parent(ConversationId|_conversation_id)"[[:space:]]*:[[:space:]]*"[^"]+"/)) {
+        s = substr(buf, RSTART, RLENGTH)
+        sub(/^.*"parent(ConversationId|_conversation_id)"[[:space:]]*:[[:space:]]*"/, "", s)
+        sub(/"$/, "", s)
+        print s
+        exit
+      }
+    }
+  ')
+fi
+
+if [ -n "$PARENT_CONV_ID" ]; then
+  emit_quiet
+  exit 0
 fi
 
 if [ -z "$PROJECT_DIR" ] && [ -n "$STDIN_JSON" ]; then
@@ -157,28 +194,123 @@ if [ -f "$PYPROJECT" ]; then
   if [ "$IS_PLUGIN_REPO" -eq 1 ]; then
     add_skill "litestar-styleguide"
   else
-    grep -qi "litestar" "$PYPROJECT" 2>/dev/null && { HAS_CORE=1; [ "$OWN_PACKAGE" != "litestar" ] && add_skill "litestar" || true; }
-    grep -Eq "advanced[-_]alchemy" "$PYPROJECT" 2>/dev/null && { HAS_CORE=1; [ "$OWN_PACKAGE" != "advanced-alchemy" ] && add_skill "advanced-alchemy" || true; }
-    grep -qi "sqlspec" "$PYPROJECT" 2>/dev/null && { HAS_CORE=1; [ "$OWN_PACKAGE" != "sqlspec" ] && add_skill "sqlspec" || true; }
-    grep -qi "msgspec" "$PYPROJECT" 2>/dev/null && { HAS_CORE=1; [ "$OWN_PACKAGE" != "msgspec" ] && add_skill "msgspec" || true; }
-    grep -Eq "litestar[-_]granian" "$PYPROJECT" 2>/dev/null && { HAS_CORE=1; [ "$OWN_PACKAGE" != "litestar-granian" ] && add_skill "litestar-granian" || true; }
-    grep -Eq "litestar[-_]saq" "$PYPROJECT" 2>/dev/null && { HAS_CORE=1; [ "$OWN_PACKAGE" != "litestar-saq" ] && add_skill "litestar-saq" || true; }
-    grep -Eq "litestar[-_]queues" "$PYPROJECT" 2>/dev/null && { HAS_CORE=1; [ "$OWN_PACKAGE" != "litestar-queues" ] && add_skill "litestar-queues" || true; }
-    grep -Eq "litestar[-_]security" "$PYPROJECT" 2>/dev/null && { HAS_CORE=1; [ "$OWN_PACKAGE" != "litestar-security" ] && add_skill "litestar-security" || true; }
-    grep -Eq "litestar[-_]autowire" "$PYPROJECT" 2>/dev/null && { HAS_CORE=1; [ "$OWN_PACKAGE" != "litestar-autowire" ] && add_skill "litestar-autowire" || true; }
-    grep -Eq "litestar[-_]vite" "$PYPROJECT" 2>/dev/null && { HAS_CORE=1; [ "$OWN_PACKAGE" != "litestar-vite" ] && add_skill "litestar-vite" || true; }
-    grep -Eq "litestar[-_]htmx" "$PYPROJECT" 2>/dev/null && { HAS_CORE=1; [ "$OWN_PACKAGE" != "litestar-htmx" ] && add_skill "litestar-htmx" || true; }
-    grep -Eq "litestar[-_]mcp" "$PYPROJECT" 2>/dev/null && { HAS_CORE=1; [ "$OWN_PACKAGE" != "litestar-mcp" ] && add_skill "litestar-mcp" || true; }
-    grep -Eq "litestar[-_]email" "$PYPROJECT" 2>/dev/null && { HAS_CORE=1; [ "$OWN_PACKAGE" != "litestar-email" ] && add_skill "litestar-email" || true; }
-    grep -Eq "pytest[-_]databases" "$PYPROJECT" 2>/dev/null && { HAS_CORE=1; [ "$OWN_PACKAGE" != "pytest-databases" ] && add_skill "pytest-databases" || true; }
-    grep -qi "polyfactory" "$PYPROJECT" 2>/dev/null && { HAS_CORE=1; [ "$OWN_PACKAGE" != "polyfactory" ] && add_skill "polyfactory" || true; }
-    grep -Eq "litestar[-_]sphinx[-_]theme" "$PYPROJECT" 2>/dev/null && { HAS_CORE=1; add_skill "litestar-docs"; }
+    DEP_TEXT=$(awk '
+      function strip_comment(s, out, i, ch, quote, esc) {
+        out = ""
+        quote = ""
+        esc = 0
+        for (i = 1; i <= length(s); i++) {
+          ch = substr(s, i, 1)
+          if (quote != "") {
+            out = out ch
+            if (quote == "\"" && esc) {
+              esc = 0
+            } else if (quote == "\"" && ch == "\\") {
+              esc = 1
+            } else if (ch == quote) {
+              quote = ""
+            }
+          } else if (ch == "\"" || ch == "\047") {
+            quote = ch
+            out = out ch
+          } else if (ch == "#") {
+            break
+          } else {
+            out = out ch
+          }
+        }
+        return out
+      }
+      function bracket_delta(s, delta, i, ch, quote, esc) {
+        delta = 0
+        quote = ""
+        esc = 0
+        for (i = 1; i <= length(s); i++) {
+          ch = substr(s, i, 1)
+          if (quote != "") {
+            if (quote == "\"" && esc) {
+              esc = 0
+            } else if (quote == "\"" && ch == "\\") {
+              esc = 1
+            } else if (ch == quote) {
+              quote = ""
+            }
+          } else if (ch == "\"" || ch == "\047") {
+            quote = ch
+          } else if (ch == "[") {
+            delta++
+          } else if (ch == "]") {
+            delta--
+          }
+        }
+        return delta
+      }
+      /^[[:space:]]*\[/ {
+        header = $0
+        sub(/^[[:space:]]*\[+/, "", header)
+        sub(/\]+.*$/, "", header)
+        gsub(/[[:space:]]/, "", header)
+        in_project = (header == "project")
+        in_dep_section = 0
+        if (header == "project.optional-dependencies" || header == "dependency-groups" || header == "build-system") in_dep_section = 1
+        if (header ~ /^tool\.poetry\.(dependencies|dev-dependencies|group\..*dependencies)$/) in_dep_section = 1
+        if (header ~ /^tool\.uv\.(dev-dependencies|sources|override-dependencies|constraint-dependencies)$/) in_dep_section = 1
+        if (header ~ /^tool\.(pytest|zensical|mkdocstrings)/) in_dep_section = 1
+        in_deps_array = 0
+        deps_depth = 0
+        next
+      }
+      {
+        line = strip_comment($0)
+        if (in_dep_section) {
+          print line
+          next
+        }
+        if (in_project) {
+          if (line ~ /^[[:space:]]*dependencies[[:space:]]*=/) {
+            print line
+            deps_depth = bracket_delta(line)
+            if (deps_depth > 0) in_deps_array = 1
+            next
+          }
+          if (in_deps_array) {
+            print line
+            deps_depth += bracket_delta(line)
+            if (deps_depth <= 0) {
+              in_deps_array = 0
+              deps_depth = 0
+            }
+          }
+        }
+      }
+    ' "$PYPROJECT" 2>/dev/null || true)
+
+    has_dep() {
+      printf '%s\n' "$DEP_TEXT" | grep -Eiq "$1"
+    }
+
+    has_dep "(^|[^a-z0-9_-])litestar([^a-z0-9_-]|$)" && { HAS_CORE=1; [ "$OWN_PACKAGE" != "litestar" ] && add_skill "litestar" || true; }
+    has_dep "advanced[-_]alchemy" && { HAS_CORE=1; [ "$OWN_PACKAGE" != "advanced-alchemy" ] && add_skill "advanced-alchemy" || true; }
+    has_dep "sqlspec" && { HAS_CORE=1; [ "$OWN_PACKAGE" != "sqlspec" ] && add_skill "sqlspec" || true; }
+    has_dep "msgspec" && { HAS_CORE=1; [ "$OWN_PACKAGE" != "msgspec" ] && add_skill "msgspec" || true; }
+    has_dep "litestar[-_]granian" && { HAS_CORE=1; [ "$OWN_PACKAGE" != "litestar-granian" ] && add_skill "litestar-granian" || true; }
+    has_dep "litestar[-_]saq" && { HAS_CORE=1; [ "$OWN_PACKAGE" != "litestar-saq" ] && add_skill "litestar-saq" || true; }
+    has_dep "litestar[-_]queues" && { HAS_CORE=1; [ "$OWN_PACKAGE" != "litestar-queues" ] && add_skill "litestar-queues" || true; }
+    has_dep "litestar[-_]security" && { HAS_CORE=1; [ "$OWN_PACKAGE" != "litestar-security" ] && add_skill "litestar-security" || true; }
+    has_dep "litestar[-_]autowire" && { HAS_CORE=1; [ "$OWN_PACKAGE" != "litestar-autowire" ] && add_skill "litestar-autowire" || true; }
+    has_dep "litestar[-_]vite" && { HAS_CORE=1; [ "$OWN_PACKAGE" != "litestar-vite" ] && add_skill "litestar-vite" || true; }
+    has_dep "litestar[-_]htmx" && { HAS_CORE=1; [ "$OWN_PACKAGE" != "litestar-htmx" ] && add_skill "litestar-htmx" || true; }
+    has_dep "litestar[-_]mcp" && { HAS_CORE=1; [ "$OWN_PACKAGE" != "litestar-mcp" ] && add_skill "litestar-mcp" || true; }
+    has_dep "litestar[-_]email" && { HAS_CORE=1; [ "$OWN_PACKAGE" != "litestar-email" ] && add_skill "litestar-email" || true; }
+    has_dep "pytest[-_]databases" && { HAS_CORE=1; [ "$OWN_PACKAGE" != "pytest-databases" ] && add_skill "pytest-databases" || true; }
+    has_dep "polyfactory" && { HAS_CORE=1; [ "$OWN_PACKAGE" != "polyfactory" ] && add_skill "polyfactory" || true; }
+    has_dep "litestar[-_]sphinx[-_]theme" && { HAS_CORE=1; add_skill "litestar-docs"; }
 
     if [ "$HAS_CORE" -eq 1 ]; then
-      grep -qi "granian" "$PYPROJECT" 2>/dev/null && [ "$OWN_PACKAGE" != "litestar-granian" ] && add_skill "litestar-granian" || true
-      grep -Eq "google[-_]adk|google[-_]genai" "$PYPROJECT" 2>/dev/null && [ "$OWN_PACKAGE" != "litestar-mcp" ] && add_skill "litestar-mcp" || true
-      grep -qi "pytest" "$PYPROJECT" 2>/dev/null && add_skill "litestar-testing" || true
-      grep -Eq "zensical|mkdocstrings|shibuya" "$PYPROJECT" 2>/dev/null && add_skill "litestar-docs" || true
+      has_dep "granian" && [ "$OWN_PACKAGE" != "litestar-granian" ] && add_skill "litestar-granian" || true
+      has_dep "google[-_]adk|google[-_]genai" && [ "$OWN_PACKAGE" != "litestar-mcp" ] && add_skill "litestar-mcp" || true
+      has_dep "pytest" && add_skill "litestar-testing" || true
+      has_dep "zensical|mkdocstrings|shibuya" && add_skill "litestar-docs" || true
     fi
   fi
 fi
@@ -200,22 +332,7 @@ if [ "$HAS_CORE" -eq 1 ] && [ "$IS_PLUGIN_REPO" -eq 0 ]; then
 fi
 
 if [ -z "$SKILLS" ] && [ "$IS_UPSTREAM" -eq 0 ] && [ "$IS_PLUGIN_REPO" -eq 0 ]; then
-  case "$HARNESS" in
-    agy|antigravity)
-      printf '{}\n'
-      ;;
-    cursor)
-      printf '{"continue":true}\n'
-      ;;
-    opencode)
-      ;;
-    json)
-      printf '{"detected_skills":[],"context":""}\n'
-      ;;
-    claude|vscode|*)
-      printf '{"continue":true}\n'
-      ;;
-  esac
+  emit_quiet
   exit 0
 fi
 
@@ -242,7 +359,7 @@ case "$HARNESS" in
   json)
     printf '{"detected_skills":[%s],"context":"%s"}\n' "$SKILLS_JSON" "$ESCAPED"
     ;;
-  claude|vscode|*)
+  claude|codex|vscode|*)
     printf '{"continue":true,"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$ESCAPED"
     ;;
 esac

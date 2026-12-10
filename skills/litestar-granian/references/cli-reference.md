@@ -15,7 +15,7 @@ When `GranianPlugin` is registered, Litestar's `run` command provides the follow
 | `-p`, `--port` | `LITESTAR_PORT` / `GRANIAN_PORT` | `INTEGER` | `8000` | Port to bind to. |
 | `-U`, `--uds`, `--unix-domain-socket` | `LITESTAR_UNIX_DOMAIN_SOCKET` / `GRANIAN_UDS` | `PATH` | `None` | Unix Domain Socket path to bind to (POSIX only). |
 | `--uds-permissions` | `GRANIAN_UDS_PERMISSIONS` | `OCTAL` | `None` | Unix Domain Socket file permissions (e.g. `660`). |
-| `-F`, `--fd`, `--file-descriptor` | `LITESTAR_FILE_DESCRIPTOR` / `GRANIAN_FILE_DESCRIPTOR` | `INTEGER` | `None` | Inherited pre-bound file descriptor (POSIX only; socket activation). |
+| `-F`, `--fd`, `--file-descriptor` | `LITESTAR_FILE_DESCRIPTOR` | `INTEGER` | `None` | Inherited pre-bound file descriptor (POSIX only; socket activation). |
 | `--url-path-prefix` | `GRANIAN_URL_PATH_PREFIX` | `TEXT` | `None` | URL path prefix the application is mounted behind. |
 
 ### Concurrency and Runtime Model
@@ -94,8 +94,8 @@ When `GranianPlugin` is registered, Litestar's `run` command provides the follow
 | --- | --- | --- | --- | --- |
 | `-r`, `--reload` / `--no-reload` | `LITESTAR_RELOAD` / `GRANIAN_RELOAD` | `BOOLEAN` | `False` | Auto-reload on file changes (not on free-threaded Python). |
 | `-R`, `--reload-dir`, `--reload-paths` | `LITESTAR_RELOAD_DIRS` / `GRANIAN_RELOAD_PATHS` | `PATH` (repeatable) | Working dir | Specific filesystem paths to watch for changes (implicitly enables reload). |
-| `-I`, `--reload-include` | `LITESTAR_RELOAD_INCLUDES` / `GRANIAN_RELOAD_INCLUDE` | `TEXT` (repeatable) | `None` | Glob patterns to include in reload monitoring (e.g. `"*.py"`; implicitly enables reload). |
-| `-E`, `--reload-exclude` | `LITESTAR_RELOAD_EXCLUDES` / `GRANIAN_RELOAD_EXCLUDE` | `TEXT` (repeatable) | `None` | Glob patterns or directories to exclude from reload monitoring (implicitly enables reload). |
+| `-I`, `--reload-include` | `LITESTAR_RELOAD_INCLUDES` | `TEXT` (repeatable) | `None` | Glob patterns to include in reload monitoring (e.g. `"*.py"`; implicitly enables reload). |
+| `-E`, `--reload-exclude` | `LITESTAR_RELOAD_EXCLUDES` | `TEXT` (repeatable) | `None` | Glob patterns or directories to exclude from reload monitoring (implicitly enables reload). |
 | `--reload-ignore-dirs` | `GRANIAN_RELOAD_IGNORE_DIRS` | `TEXT` (repeatable) | `None` | Directory names to ignore during file watching. |
 | `--reload-ignore-patterns` | `GRANIAN_RELOAD_IGNORE_PATTERNS` | `TEXT` (repeatable) | `None` | Regex patterns for file/directory names to ignore. |
 | `--reload-ignore-paths` | `GRANIAN_RELOAD_IGNORE_PATHS` | `PATH` (repeatable) | `None` | Absolute paths to ignore. |
@@ -123,14 +123,14 @@ When `GranianPlugin` is registered, Litestar's `run` command provides the follow
 | --- | --- | --- | --- | --- |
 | `--process-name` | `GRANIAN_PROCESS_NAME` | `TEXT` | `None` | Custom process name (requires `granian[pname]`). |
 | `--pid-file` | `GRANIAN_PID_FILE` | `FILE` | `None` | Path to write supervisor PID file. |
-| `--working-dir` | `GRANIAN_WORKING_DIR` | `DIRECTORY` | Current dir | Set server process working directory. |
+| `--working-dir` | `GRANIAN_WORKING_DIR` | `DIRECTORY` | Current dir (or `--app-dir`) | Set server process working directory; when omitted, `--app-dir` is forwarded (or prepended to `PYTHONPATH` when a distinct `--working-dir` is given). |
 | `--env-files` | `GRANIAN_ENV_FILES` | `FILE` (repeatable) | `None` | Dotenv environment files to load (requires `granian[dotenv]`). |
 
 ### Deprecated and Retired Flags
 
 - **Deprecated Flags (Ignored with Warning):**
-  - `--in-subprocess` / `--no-subprocess` (`LITESTAR_GRANIAN_IN_SUBPROCESS` / `GRANIAN_IN_SUBPROCESS`): Supervised execution is always used.
-  - `--use-litestar-logger` / `--no-litestar-logger` (`LITESTAR_GRANIAN_USE_LITESTAR_LOGGER` / `GRANIAN_USE_LITESTAR_LOGGER`): Formatter matching is automatic.
+  - `--in-subprocess` / `--no-subprocess` (`LITESTAR_GRANIAN_IN_SUBPROCESS`): Supervised execution is always used.
+  - `--use-litestar-logger` / `--no-litestar-logger` (`LITESTAR_GRANIAN_USE_LITESTAR_LOGGER`): Formatter matching is automatic.
 - **Retired Upstream (Do Not Use):**
   - Retired Granian flags: `--threads`, `--threading-mode`, `--log-access`, `--log-access-format`, `--log-access-fmt`.
   - Use `--runtime-threads`, `--runtime-mode`, `--granian-access-log` (or `--access-log`), and `--granian-access-log-fmt` (or `--access-log-fmt`) instead.

@@ -3,7 +3,7 @@
   "hooks": {
     "sessionStart": [
       {
-        "command": "sh ./hooks/session-start.sh --harness cursor"
+        "command": "sh \"${CURSOR_PLUGIN_ROOT:-.}/hooks/session-start.sh\" --harness cursor"
       }
     ]
   }

@@ -163,7 +163,7 @@ For advanced use cases (custom cache keys, manual invalidation, custom serializa
 
 ### How It Works
 
-AA registers session event listeners that track entity changes and defer cache invalidation until after a successful commit. On rollback, pending invalidations are discarded.
+AA registers session event listeners that track entity changes and defer cache invalidation until after a successful commit. On rollback, pending invalidations are discarded. Repositories queue cache invalidation before `auto_commit` flush/commit using the resolved primary key (including `get_and_update` and `get_or_upsert`).
 
 The `CacheInvalidationTracker` (stored per session) collects:
 
@@ -263,7 +263,7 @@ This means code using the cache manager works identically with or without a real
 
 ## Custom Region Factory
 
-For backends not supported by dogpile (e.g., a custom in-house cache) — or when `dogpile.cache` is not installed — provide a `region_factory`. `CacheConfig(region_factory=...)` works without `dogpile.cache`, and `advanced_alchemy.cache` exports `SyncCacheRegionProtocol`, `AsyncCacheRegionProtocol`, `NO_VALUE`, and `NullRegion`:
+For backends not supported by dogpile (e.g., a custom in-house cache) — or when `dogpile.cache` is not installed — provide a `region_factory`. `CacheConfig(region_factory=...)` works without `dogpile.cache`, and `advanced_alchemy.cache` exports `DOGPILE_CACHE_INSTALLED`, `SyncCacheRegionProtocol`, `AsyncCacheRegionProtocol`, `NO_VALUE`, and `NullRegion`. `NO_VALUE` matches `CacheManager.get_sync()` / `get_async()` misses regardless of whether `dogpile.cache` is installed:
 
 ```python
 from advanced_alchemy.cache import (

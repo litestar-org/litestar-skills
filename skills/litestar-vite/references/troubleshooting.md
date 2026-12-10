@@ -27,6 +27,10 @@ See `hmr.md` for the full debug checklist. Quick summary:
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `routes.ts` empty | Handlers missing `name=` parameter | Add `name=` to handlers; route names come from there |
+| `RouteNameCollisionError` during build or type export (`0.35.0+` / `0.35.1+`) | Two distinct handlers resolve to one generated route name | Give each conflicting handler an explicit, unique `name=`; existing artifacts and `.litestar.json` remain unchanged |
+| `@hey-api/openapi-ts not installed` under Bun (`0.35.0+`) | Bun skips global auto-install cache and `bunx` cannot invoke two pinned packages at once | Install `@hey-api/openapi-ts` and `typescript` locally in project/workspace `node_modules` |
+| `DefineMiddleware` or `TypeError` on `InertiaMiddleware` / `ProxyHeadersMiddleware` / `ViteProxyMiddleware` / `SSRProxyMiddleware` (`0.36.0+`) | Middlewares migrated from `AbstractMiddleware` to `ASGIMiddleware` (no `app` parameter) | Pass configured instances directly (e.g. `ProxyHeadersMiddleware(trusted_hosts="127.0.0.1")` or `InertiaMiddleware()`) |
+| `tauri_target` doctor error or `devUrl` / `frontendDist` mismatch (`0.35.0+`) | `TauriConfig`, `RuntimeConfig`, and `src-tauri/tauri.conf.json` disagree, or `mode != "spa"` | Keep Tauri paths inside `paths.root` without symlinks, match relative `build.frontendDist` to `frontend_dist`, and align `build.devUrl` with `runtime.protocol`/`host`/`port` |
 | `api/types.gen.ts` missing types | DTO not registered with OpenAPI | Ensure handler request/return annotations or DTO configuration exposes the schema |
 | `inertia-pages.json` empty | Pages use generic JSON responses | Use `component=` handlers or Inertia response helpers from `litestar_vite.inertia` |
 | Custom `CSRFConfig` header/cookie ignored on static pages | `window.__LITESTAR_CSRF_*__` globals absent when SPA HTML injection is skipped | Import `CSRF_COOKIE_NAME` and `CSRF_HEADER_NAME` from generated `routes.ts` (`0.31.0+`) and pass `{ headerName: CSRF_HEADER_NAME, cookieName: CSRF_COOKIE_NAME }` to `csrfFetch` / `csrfHeaders` |
@@ -75,7 +79,7 @@ See `hmr.md` for the full debug checklist. Quick summary:
 litestar --app app:app assets doctor --runtime-checks
 ```
 
-Reports configuration drift, manifest status, hot-file presence, and runtime reachability. Use `litestar --app app:app assets status` for read-only status output.
+Reports configuration drift, manifest status, hot-file presence, `tauri_target` alignment (`0.35.0+`), and runtime reachability. Use `litestar --app app:app assets status` for read-only status output.
 
 Missing manifests are intentionally quiet during configuration. If an asset is
 requested without a usable manifest, run `litestar assets build`; current errors

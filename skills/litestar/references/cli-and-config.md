@@ -61,7 +61,7 @@ If `python-dotenv` is installed, the Litestar CLI automatically loads `.env` fro
 
 First-party plugins attach subcommands automatically when registered in `Litestar(plugins=[...])`:
 
-- `SQLAlchemyPlugin` (`advanced-alchemy`): `litestar database ...` (Alembic migrations, fixtures, table drop/create)
+- `SQLAlchemyPlugin` (`advanced-alchemy`): `litestar database ...` (Alembic migrations, fixtures, interactive `shell`, table drop/create)
 - `SQLSpecPlugin` (`sqlspec`): `litestar database ...` (SQLSpec migration commands)
 - `GranianPlugin` (`litestar-granian`): replaces `litestar run` with the Granian Rust HTTP server
 - `SAQPlugin` (`litestar-saq`): `litestar workers ...`
@@ -70,7 +70,7 @@ First-party plugins attach subcommands automatically when registered in `Litesta
 
 ## Extending the CLI (`CLIPlugin` and `server_lifespan`)
 
-Subclass `CLIPlugin` (or implement `CLIPluginProtocol`) to register custom Click commands on the `litestar` group or wrap the `litestar run` server process lifecycle:
+Subclass `CLIPlugin` to register custom Click commands on the `litestar` group or wrap the `litestar run` server process lifecycle:
 
 ```python
 from collections.abc import Iterator

@@ -4,7 +4,7 @@
 
 SAQ uses the job's touched timestamp to detect stuck work. When a job is active and the time since its last touch exceeds `heartbeat`, SAQ considers it stuck and may re-queue it. A `heartbeat` value of `0` disables this stale check.
 
-`heartbeat` is the maximum silence before a job is stale, not the interval at which SAQ updates it. `Worker` starts a background `HeartbeatManager` (`enable_heartbeat_manager=True`, `heartbeat_flush_interval=30.0`s by default) and injects it as `ctx["heartbeat_manager"]`. Set `heartbeat` longer than both the decorator's signal interval and `HeartbeatManager`'s 30s flush cadence (at least `60`s; `120`s is a safe baseline).
+`heartbeat` is the maximum silence before a job is stale, not the interval at which SAQ updates it. `Worker` starts a background `HeartbeatManager` (`enable_heartbeat_manager=True`, `heartbeat_flush_interval=30.0`s by default, configurable on both `QueueConfig` and `Worker` as of `0.9.0`) and injects it as `ctx["heartbeat_manager"]`. Separate-process workers start and asynchronously stop `HeartbeatManager` via `astop()` (`asyncio.to_thread`), and `HeartbeatManager` accepts an optional owning `loop` to execute async broker flushes via `asyncio.run_coroutine_threadsafe` without blocking the worker loop. PostgreSQL batch heartbeat updates restrict `WHERE key = %(key)s AND status = 'active'`. Set `heartbeat` longer than both the decorator's signal interval and `HeartbeatManager`'s 30s flush cadence (at least `60`s; `120`s is a safe baseline).
 
 Enqueueing a long-running job with an explicit 120s heartbeat stale threshold:
 
@@ -17,7 +17,7 @@ await queue.enqueue(
 )
 ```
 
-Use `monitored_job()` so the plugin registers the current job and periodically signals its batched `HeartbeatManager`. With no explicit decorator interval, v0.8.0 uses half the job's `heartbeat` threshold, floored at one second (`MIN_HEARTBEAT_INTERVAL = 1.0`); a disabled or unavailable threshold falls back to five seconds (`DEFAULT_HEARTBEAT_INTERVAL = 5.0`). Use manual updates only when task progress itself defines the correct touch points:
+Use `monitored_job()` so the plugin registers the current job and periodically signals its batched `HeartbeatManager`. With no explicit decorator interval, `0.9.1` uses half the job's `heartbeat` threshold, floored at one second (`MIN_HEARTBEAT_INTERVAL = 1.0`); a disabled or unavailable threshold falls back to five seconds (`DEFAULT_HEARTBEAT_INTERVAL = 5.0`). Use manual updates only when task progress itself defines the correct touch points:
 
 ```python
 from saq.types import Context
@@ -334,7 +334,7 @@ async def after_process(ctx: Context) -> None:
         await to_thread.run_sync(functools.partial(shutil.rmtree, working_path, ignore_errors=True))
 ```
 
-With `litestar-saq`, `QueueConfig.startup` and `QueueConfig.shutdown` register SAQ worker lifecycle hooks, while `before_process` and `after_process` run around each job (and `SAQPlugin` manages worker child processes when `use_server_lifespan=True`). When referencing hooks by dotted import path, always wrap them in a list (`startup=["app.domain.system.tasks.startup"]`); passing a bare `str` fails because `str` is a `Collection` and gets iterated character-by-character.
+With `litestar-saq`, `QueueConfig.startup` and `QueueConfig.shutdown` register SAQ worker lifecycle hooks, while `before_process` and `after_process` run around each job (and `SAQPlugin` manages worker child processes when `use_server_lifespan=True`). Built-in `timing_before_process` and `timing_after_process` use `time.perf_counter()` as of `0.9.0`. Hooks accept a callable, a bare dotted-path string, or a collection of either (`HookInput`); wrapping dotted paths in a list remains compatible with `<=0.8.0`.
 
 ### Timers, Shutdown, and Burst Mode
 
@@ -348,7 +348,7 @@ With `litestar-saq`, `QueueConfig.startup` and `QueueConfig.shutdown` register S
 
 ### OpenTelemetry and Structlog Integration
 
-- **OpenTelemetry (`litestar-saq[otel]`)**: Set `SAQConfig(enable_otel=True, otel_tracer_name="litestar_saq")` explicitly to create `CONSUMER` spans around job processing (`SAQPlugin.get_workers()` evaluates `should_enable_otel()` without the `Litestar` app instance, so `enable_otel=None` resolves to `False`). To create `PRODUCER` spans on `enqueue()` / `apply()` and propagate W3C trace context (`job.meta["_otel_context"]`), wrap the queue with `InstrumentedQueue` from `litestar_saq.instrumentation` or call `inject_trace_context(job)` in a `queue.register_before_enqueue` hook.
+- **OpenTelemetry (`litestar-saq[otel]`)**: As of `0.9.0`, `SAQPlugin.on_app_init()` passes `plugins=app_config.plugins` to `SAQConfig.should_enable_otel()`, so `enable_otel=None` (default) auto-detects `OpenTelemetryPlugin` during app initialization and creates `CONSUMER` spans around job processing. Pass `SAQConfig(enable_otel=True, otel_tracer_name="litestar_saq")` explicitly when `OpenTelemetryPlugin` is not registered or when calling `SAQPlugin.get_workers()` directly. To create `PRODUCER` spans on `enqueue()` / `apply()` and propagate W3C trace context (`job.meta["_otel_context"]`), wrap the queue with `InstrumentedQueue` from `litestar_saq.instrumentation` (shallow-copies caller `meta` for string task names as of `0.9.0`) or call `inject_trace_context(job)` in a `queue.register_before_enqueue` hook.
 - **Structlog and `LoggingConfig`**: When `structlog` is installed, `Worker` automatically binds `worker_id`, `queue_name`, `concurrency`, `separate_process`, and any `QueueConfig.metadata` keys (prefixed as `worker_meta_<key>`) into `structlog.contextvars`. Route `litestar_saq` and `saq` loggers through Litestar's `queue_listener` handler in `LoggingConfig`:
 
 ```python
@@ -427,9 +427,9 @@ def create_saq_plugin_pg() -> SAQPlugin:
 Note:
 
 - Install `litestar-saq[psycopg]` when PostgreSQL is the chosen backend.
-- `QueueConfig.dsn` for PostgreSQL must begin with `postgresql://` (`postgres://` raises `ImproperlyConfiguredException`). When deriving `dsn` from an SQLAlchemy URL (`postgresql+psycopg://` or `postgresql+asyncpg://`), strip the `+driver` suffix first.
+- `QueueConfig.dsn` for PostgreSQL accepts both `postgresql://` and `postgres://` as of `0.9.0`. When deriving `dsn` from an SQLAlchemy URL (`postgresql+psycopg://` or `postgresql+asyncpg://`), strip the `+driver` suffix first.
 - On `saq>=0.24` and `litestar-saq>=0.8.0`, `PostgresQueueOptions` and `saq.queue.postgres.PostgresQueue.__init__` accept `jobs_table`, `stats_table`, and `versions_table` (never the legacy `table`, `stats`, and `versions` keys from `saq<0.24`).
-- `QueueConfig` automatically defaults `manage_pool_lifecycle=True` on PostgreSQL queues and ensures `autocommit=True` on the `psycopg_pool.AsyncConnectionPool`.
+- `QueueConfig` defaults `manage_pool_lifecycle=True` on PostgreSQL queues only when `dsn` is provided (not for caller-supplied `broker_instance`), avoids mutating caller `broker_options`, and ensures `autocommit=True` on the `psycopg_pool.AsyncConnectionPool`.
 
 ### Redis Backend (`RedisQueueOptions`)
 
@@ -450,6 +450,28 @@ queue_config = QueueConfig(
 ```
 
 Multi-process workers must be able to rebuild brokers in child processes. Configure a `dsn` for portable forkserver/spawn workers. Do not pass both `dsn` and `broker_instance`: `QueueConfig` rejects that construction. A `broker_instance`-only queue is limited to a parent worker or a platform using `fork`.
+
+### HTTP Backend (`HttpQueueOptions`)
+
+Install `litestar-saq[http]` (`aiohttp`) to connect to SAQ's `HttpProxy` over `http://` or `https://`. `HttpQueueOptions` is exported from `litestar_saq` as of `0.9.0`, and `QueueConfig.build_queue()` returns `HttpQueue` directly without double-wrapping:
+
+```python
+from litestar_saq import HttpQueueOptions, QueueConfig
+
+queue_config = QueueConfig(
+    name="default",
+    dsn="https://queue.example.com",
+    broker_options=HttpQueueOptions(
+        max_retries=3,
+        retry_delay=1.0,
+        retry_backoff=2.0,
+        retry_jitter=True,
+        swept_error_message="swept",
+    ),
+)
+```
+
+`HttpQueueOptions` also accepts `session_callback` (an async factory returning a configured `aiohttp.ClientSession`).
 
 | Aspect | Redis | Postgres |
 | --- | --- | --- |

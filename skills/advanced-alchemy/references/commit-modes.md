@@ -12,7 +12,7 @@ The non-Litestar framework config classes declare:
 commit_mode: Literal["manual", "autocommit", "autocommit_include_redirect"] = "manual"
 ```
 
-The middleware that ships with each extension reads this field at request teardown and decides whether to call `session.commit()` or `session.rollback()` based on the response's HTTP status code.
+The middleware that ships with each extension reads this field at request teardown and uses shared finalization helpers (`should_commit_for_status`, `finalize_async_session`, `finalize_sync_session`, `finalize_sync_session_async` in `advanced_alchemy.utils.dependencies`) to decide whether to call `session.commit()` or `session.rollback()` based on the response's HTTP status code. Autocommit commit failures are logged at `ERROR`, rolled back, closed, and propagated (re-raised in Starlette/Litestar; returned as 500 in Sanic) instead of returning a silent 2xx response.
 
 ## The Three Modes
 
@@ -144,4 +144,4 @@ handler makers.
 
 ## Canonical Reference
 
-- [Advanced Alchemy v1.13.0b3 extensions](https://github.com/litestar-org/advanced-alchemy/tree/v1.13.0b3/advanced_alchemy/extensions)
+- [Advanced Alchemy v1.13.0b5 extensions](https://github.com/litestar-org/advanced-alchemy/tree/v1.13.0b5/advanced_alchemy/extensions)

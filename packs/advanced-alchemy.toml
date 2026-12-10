@@ -2,6 +2,7 @@ retired_symbols = [
   "litestar database revision",
   "litestar database current",
   "litestar database create-database",
+  "RoutingSyncSessionMaker.sync_session_maker",
 ]
 
 [pack]

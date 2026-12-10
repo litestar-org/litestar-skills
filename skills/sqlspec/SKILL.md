@@ -5,7 +5,7 @@ description: "Use when working with sqlspec, SQLSpec, SQLFileLoader, drivers, qu
 
 # SQLSpec Skill
 
-SQLSpec (`0.74.3`) is a **type-safe SQL query mapper for Python** -- NOT an ORM. Write raw SQL, use the builder API, or load SQL from files; statements pass through a sqlglot-powered AST pipeline for validation, parameter binding, and dialect conversion.
+SQLSpec (`0.75.2`) is a **type-safe SQL query mapper for Python** -- NOT an ORM. Write raw SQL, use the builder API, or load SQL from files; statements pass through a sqlglot-powered AST pipeline for validation, parameter binding, and dialect conversion.
 
 ## Match-Your-Framework — read first
 
@@ -99,12 +99,12 @@ await db.load_from_records("users", [{"id": 1, "name": "Ada"}])
 
 | Need | Adapter / API | Key Feature |
 | --- | --- | --- |
-| PostgreSQL | `asyncpg`, `psycopg`, `psqlpy` | Async/sync, `$1`/`%s` params, auto-probed `pgvector` / `pg_textsearch` / `paradedb` |
+| PostgreSQL | `asyncpg`, `psycopg`, `psqlpy`, `pg8000` | Async/sync (`pg8000` pure-Python sync with Cloud SQL/AlloyDB connectors), `$1`/`%s` params, auto-probed `pgvector` / `pg_textsearch` / `paradedb` |
 | SQLite / DuckDB | `sqlite`, `aiosqlite`, `duckdb` | QMARK `?`, local dev, DuckDB Arrow OLAP and `ARROW_MIN_ROWS=64` contract |
 | MySQL / MariaDB | `asyncmy`, `aiomysql`, `pymysql`, `mysqlconnector` | PYFORMAT `%s` (or `?`->`%s`), async/sync |
-| Oracle / IBM Db2 | `oracledb`, `db2` | `:name` / `?`, sync+async, `JSON_TABLE` UTF-8 4000B handling, `SYSCAT` reflection |
+| Oracle / IBM Db2 | `oracledb`, `db2`, `pydrda` | `:name` / `?`, sync+async (`pydrda` pure-Python DRDA without `ibm_db`), `JSON_TABLE` UTF-8 4000B handling, `SYSCAT` reflection |
 | SQL Server / Sybase | `mssql_python`, `pymssql`, `sybase`, `sqlanywhere` | `tsql` (`DECLARE @var` preserved), `sybase`, `sqlanywhere` dialects |
-| Cloud / Analytics | `bigquery`, `spanner`, `snowflake`, `teradata`, `adbc`, `arrow_odbc` | `@name` / `%s` / `?`, Spanner Property Graph/Vector, Snowflake & Teradata ADK, Arrow-first ETL |
+| Cloud / Analytics | `bigquery`, `spanner`, `snowflake`, `databricks`, `teradata`, `adbc`, `arrow_odbc` | `@name` / `%s` / `?` / `:name`, Spanner Property Graph/Vector, Databricks Unity Catalog & Volumes Parquet staging, Snowflake & Teradata ADK, Arrow-first ETL |
 | Routing & Tenancy | `ReplicaGroup`, `TenantContext`, `SQLSpecTenantMiddleware` | Read/write splitting, primary pinning, RLS/session-var isolation |
 | Queries & Files | `sql.*`, `SQLFileLoader` | Builder AST, `-- param:`, `-- fragment:`, `/* include: */`, `/* slot: */` |
 | Bulk Ingest / Export | `load_from_*()`, `select_to_storage()` | Check adapter matrix before picking native Arrow/storage paths |
@@ -129,11 +129,11 @@ Verify the checklist below before finishing.
 - **Import specific typed adapters** (`sqlspec.adapters.<name>`), never generic base classes; pass `schema_type` for typed row mapping.
 - **Always use context managers** (`provide_session()` or config-backed `SQLSpecAsyncService`); never hold connections outside them or query inside active `except:` blocks.
 - **Bind regular parameters as positional arguments**: `await db.select("... WHERE id = $1", user_id)` — not `[user_id]`. Never concatenate SQL strings; use the builder, `-- param:` / `/* slot: */` directives, or `SQLFileLoader`.
-- **Match parameter style to adapter**: `$1` (`asyncpg`/`psqlpy`), `%s` (`psycopg`/`asyncmy`), `?` (`sqlite`/`duckdb`/`db2`/`mssql_python`), `:name` (`oracledb`), `@name` (`bigquery`/`spanner`).
+- **Match parameter style to adapter**: `$1` (`asyncpg`/`psqlpy`), `%s` (`psycopg`/`asyncmy`/`pg8000` execution), `?` (`sqlite`/`duckdb`/`db2`/`pydrda`/`mssql_python`/`databricks` default), `:name` (`oracledb`/`databricks` with `paramstyle="named"`), `@name` (`bigquery`/`spanner`).
 - **Query builder expressions**: in `merge()` / `on_conflict().do_update()`, pass column references via `sql.col("col", "src")` / `sql.c.col` and SQL functions/tokens via `sql.raw("NOW()")` or `sql.var(...)` because strings bind as literals.
 - **Psycopg & AsyncPG gotchas**: `PsycopgAsyncConfig` defaults `autocommit=False` outside framework middleware (commit or use `transaction()` on standalone writes) and rejects `enable_alloydb=True`; on `AsyncpgConfig` with `enable_json_codecs=True`, pass Python dicts/lists or raw `bytes` (not pre-dumped JSON strings) for `JSONB`.
 - **BigQuery & `to_schema` defaults**: BigQuery requires `commit_mode="manual"`; `driver.to_schema()` defaults `normalize_nested=True` while `sqlspec.utils.schema.to_schema()` defaults `normalize_nested=False`.
-- **`native_only=True` & `return_format="reader"`**: set `native_only=True` when eager fallback would hide a bug, and treat `ArrowResult` readers as single-pass streams.
+- **`native_only=True` & `return_format="reader"`**: set `native_only=True` when eager fallback would hide a bug. On single-pass `ArrowResult` readers, calling `get_data()` (or `write_to_storage_*()`) hands out the live stream so subsequent row helpers raise `ValueError`; calling a row helper first materializes rows so `get_data()` returns a fresh `RecordBatchReader`.
 
 </guardrails>
 
@@ -213,7 +213,7 @@ async def get_user_count() -> int:
 - **[Arrow & ADBC Integration](references/arrow.md)** — `select_to_arrow()`, single-pass `reader` semantics, cross-DB pipelines.
 - **[Native Bulk Ingest](references/bulk-ingest.md)** — `load_from_arrow()`, `load_from_storage()`, `load_from_records()`, adapter gates.
 - **[SQL File Loading](references/loader.md)** — `SQLFileLoader`, `-- param:`, `-- fragment:`, `/* include: */`, `/* slot: */`.
-- **[Adapter & Driver Registry](references/adapters.md)** — All 24 adapters, dialects, parameter styles, and connector quirks.
+- **[Adapter & Driver Registry](references/adapters.md)** — All 27 adapters, dialects, parameter styles, and connector quirks.
 - **[Framework Extensions](references/extensions.md)** — Litestar plugin, FastAPI/Flask/Starlette/Sanic links, commit modes.
 - **[Storage Integration](references/storage.md)** — `StorageRegistry` lifecycle, `ObStoreBackend`/`FSSpecBackend`, extension storage.
 - **[Event Channels (Pub/Sub)](references/events.md)** — `AsyncEventChannel`, `notify_queue`/`aq`/`poll_queue` transports.

@@ -227,6 +227,6 @@ cannot recover.
 
 ## Official References
 
-- <https://github.com/litestar-org/litestar-vite/blob/v0.34.0/docs/usage/streams.md>
-- <https://github.com/litestar-org/litestar-vite/tree/v0.34.0/src/js/src/helpers>
-- <https://github.com/litestar-org/litestar-vite/tree/v0.34.0/examples/htmx-stream>
+- <https://github.com/litestar-org/litestar-vite/blob/v0.36.0/docs/typegen/event-streams.md>
+- <https://github.com/litestar-org/litestar-vite/tree/v0.36.0/src/js/src/helpers>
+- <https://github.com/litestar-org/litestar-vite/tree/v0.36.0/examples/htmx-stream>

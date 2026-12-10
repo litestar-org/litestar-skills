@@ -1,9 +1,9 @@
 # Xdist Parallel Testing
 
-In `v0.20.0b3`, most Docker providers default their `xdist_*_isolation_level` fixture to `"database"`, sharing one container per session and isolating `pytest-xdist` workers into per-worker databases, schemas, buckets, or prefixes. Exceptions: `bigquery`, `sqlanywhere`, and `teradata` default to `"server"`; `embedded.postgres` defaults to `"template"`; `docker.elastic_search` does not expose an xdist isolation fixture.
+Most Docker providers default their `xdist_*_isolation_level` fixture to `"database"`, sharing one container per session and isolating `pytest-xdist` workers into per-worker databases, schemas, buckets, or prefixes. Exceptions: `bigquery`, `elastic_search`, `mailpit`, `sqlanywhere`, and `teradata` default to `"server"`; `embedded.postgres` defaults to `"template"`. `embedded.sqlite` and `embedded.duckdb` automatically isolate workers via per-worker temp directories (`tmp_path_factory.getbasetemp()`) without needing an isolation fixture. `docker.pgbouncer` fronts `postgres_service` and follows its upstream PostgreSQL isolation.
 
-- `"database"` (default for most Docker providers): shares one container across workers and provisions a worker-specific logical namespace (`pytest_databases_<worker_num>`, Oracle schema `APP_<worker_num>`, Redis/Valkey DB index, or S3/bucket/topic prefix).
-- `"server"` (default for `bigquery`, `sqlanywhere`, `teradata`): launches a dedicated transient container per worker (`_<worker_num>`).
+- `"database"` (default for most Docker providers): shares one container across workers and provisions a worker-specific logical namespace (`pytest_databases_<worker_num>`, Oracle schema `APP_<worker_num>`, Redis/Valkey DB index `<worker> % 16`, or S3/bucket/topic prefix).
+- `"server"` (default for `bigquery`, `elastic_search`, `mailpit`, `sqlanywhere`, `teradata`): launches a dedicated transient container per worker (`_<worker_num>`).
 - `"template"` (PostgreSQL family & `embedded.postgres` only; default for `embedded.postgres`): builds and fingerprints a migrated template database once under a `filelock` (`PostgresService.ensure_template`) and clones per-worker databases via `CREATE DATABASE ... TEMPLATE ...` (`PostgresService.create_worker_database_from_template`).
 
 ## Exact isolation fixtures
@@ -19,10 +19,12 @@ In `v0.20.0b3`, most Docker providers default their `xdist_*_isolation_level` fi
 | Db2 | `xdist_db2_isolation_level` | `"database"` | `"database"`, `"server"` |
 | Dolt | `xdist_dolt_isolation_level` | `"database"` | `"database"`, `"server"` |
 | Doltgres | `xdist_doltgres_isolation_level` | `"database"` | `"database"`, `"server"` |
+| Elasticsearch | `xdist_elasticsearch_isolation_level` | `"server"` | `"database"`, `"server"` |
 | Floci | `xdist_floci_isolation_level` | `"database"` | `"database"`, `"server"` |
 | GizmoSQL | `xdist_gizmosql_isolation_level` | `"database"` | `"database"`, `"server"` |
 | Hardcharger | `xdist_hardcharger_isolation_level` | `"database"` | `"database"`, `"server"` |
 | LocalStack | `xdist_localstack_isolation_level` | `"database"` | `"database"`, `"server"` |
+| Mailpit | `xdist_mailpit_isolation_level` | `"server"` | `"database"`, `"server"` |
 | MariaDB | `xdist_mariadb_isolation_level` | `"database"` | `"database"`, `"server"` |
 | MinIO | `xdist_minio_isolation_level` | `"database"` | `"database"`, `"server"` |
 | MongoDB | `xdist_mongodb_isolation_level` | `"database"` | `"database"`, `"server"` |
@@ -36,7 +38,7 @@ In `v0.20.0b3`, most Docker providers default their `xdist_*_isolation_level` fi
 | RustFS | `xdist_rustfs_isolation_level` | `"database"` | `"database"`, `"server"` |
 | Snowflake | `xdist_snowflake_isolation_level` | `"database"` | `"database"`, `"server"` |
 | Spanner | `xdist_spanner_isolation_level` | `"database"` | `"database"`, `"server"` |
-| SQL Anywhere | `xdist_sqlanywhere_isolation_level` | `"server"` | `"database"`, `"server"` |
+| SQL Anywhere | `xdist_sqlanywhere_isolation_level` | `"server"` | `"server"` |
 | Sybase ASE | `xdist_sybase_isolation_level` | `"database"` | `"database"`, `"server"` |
 | Teradata Vantage | `xdist_teradata_isolation_level` | `"server"` | `"database"`, `"server"` |
 | Valkey | `xdist_valkey_isolation_level` | `"database"` | `"database"`, `"server"` |
@@ -44,7 +46,7 @@ In `v0.20.0b3`, most Docker providers default their `xdist_*_isolation_level` fi
 
 ## PostgreSQL `"template"` isolation example
 
-```python  # pragma: prerelease-example
+```python
 from pathlib import Path
 import pytest
 from pytest_databases.types import PostgresXdistIsolationLevel

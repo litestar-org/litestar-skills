@@ -1,11 +1,13 @@
-"""Upstream contract verification for litestar-security 0.9.5."""
+"""Upstream contract verification for litestar-security 0.10.2."""
 
+import base64
 import dataclasses
 import inspect
 import json
-from datetime import UTC, datetime
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from importlib.metadata import version
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast, overload
 
 import msgspec
 import pytest
@@ -13,12 +15,15 @@ from litestar import Controller, Litestar, Router, get, post
 from litestar.config.csrf import CSRFConfig
 from litestar.connection import ASGIConnection
 from litestar.exceptions import ImproperlyConfiguredException, LitestarWarning
+from litestar.middleware import ASGIMiddleware
 from litestar.openapi.spec import SecurityScheme
 from litestar.testing import TestClient
+from litestar.types import ASGIApp, Receive, Scope, Send
 from litestar_security import (
     CSRF_REQUIRED_OPT_KEY,
     AssuranceRequirement,
     AssuranceTrait,
+    Authenticated,
     AuthenticationEvidence,
     AuthenticationMechanism,
     AuthenticationOutcome,
@@ -27,6 +32,7 @@ from litestar_security import (
     AuthorizationSnapshot,
     ContentSecurityPolicy,
     CredentialExtraction,
+    CredentialRestrictions,
     CredentialVerifier,
     CSPMode,
     CurrentUser,
@@ -36,6 +42,7 @@ from litestar_security import (
     MFAConfig,
     NoCredentials,
     PasskeyConfig,
+    PresentedCredential,
     Principal,
     PublicController,
     RaisedErrorSchema,
@@ -77,9 +84,13 @@ from litestar_security import (
     testing,
 )
 from litestar_security._cli import routes_command, security_group
-from litestar_security._internal import FrozenDict
+from litestar_security._internal import CSRF_INTERNAL_EXCLUDE_KEY, SAFE_HTTP_METHODS, FrozenDict
 from litestar_security.accounts import (
+    AccessTokenRevocationStore,
     LocalAccountState,
+    LocalAuth,
+    LocalAuthConfig,
+    LocalBearerIdentityResolver,
     MFARequired,
     OperationMessage,
     RateLimitPolicy,
@@ -94,8 +105,9 @@ from litestar_security.accounts import (
     VerificationOutcome,
     VerificationStatus,
     VerifiedPasskeyAuthentication,
+    operations,
 )
-from litestar_security.authentication import AUTH_POLICY_OPT_KEY
+from litestar_security.authentication import AUTH_POLICY_OPT_KEY, OwnedSessionBackend
 from litestar_security.guards import AuthorizationDecision
 from litestar_security.providers import (
     APIKeyCodec,
@@ -120,7 +132,7 @@ from litestar_security.providers import (
     ServiceTokenConfig,
     SigningKey,
 )
-from litestar_security.providers.oauth import StepUpOAuthAuthorizer
+from litestar_security.providers.oauth import OAUTH_BINDING_COOKIE_NAME, StepUpOAuthAuthorizer
 from litestar_security.testing import (
     BackendBarrier,
     FakeClock,
@@ -133,12 +145,13 @@ from litestar_security.testing import (
     assert_secret_protector_conformance,
     assert_security_backend_conformance,
     assert_session_registry_conformance,
+    assert_websocket_connect_token_store_conformance,
 )
 
 
 def test_litestar_security_060_version() -> None:
-    """Verify installed library version matches the upstream 0.9.5 release."""
-    assert version("litestar-security") == "0.9.5"
+    """Verify installed library version matches the upstream 0.10.2 release."""
+    assert version("litestar-security") == "0.10.2"
 
 
 def test_litestar_security_060_authorization_predicates_and_combinators() -> None:
@@ -777,3 +790,284 @@ def test_litestar_security_095_contract_upgrades() -> None:
         totp_method_ids=("totp-1",),
     )
     assert mfa_required.totp_method_ids == ("totp-1",)
+
+
+class _CustomSequence(Sequence[GoogleIAPConfig[_User]]):
+    def __init__(self, items: tuple[GoogleIAPConfig[_User], ...]) -> None:
+        self._items = items
+
+    @overload
+    def __getitem__(self, index: int) -> GoogleIAPConfig[_User]: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> Sequence[GoogleIAPConfig[_User]]: ...
+
+    def __getitem__(self, index: int | slice) -> GoogleIAPConfig[_User] | Sequence[GoogleIAPConfig[_User]]:
+        return self._items[index]
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+
+class _StaticHeaderSlot:
+    name = "static-header"
+
+    def extract(self, connection: ASGIConnection[Any, Any, Any, Any]) -> CredentialExtraction[str]:
+        token = connection.headers.get("x-custom-token")
+        return PresentedCredential(value=token) if token is not None else NoCredentials()
+
+
+class _StaticHeaderVerifier:
+    name = "static-header"
+    slot = "static-header"
+    participates_by_default = True
+
+    async def authenticate(
+        self,
+        credential: str,
+        connection: ASGIConnection[Any, Any, Any, Any],
+    ) -> AuthenticationOutcome[str]:
+        del connection
+        if credential != "valid":
+            return InvalidCredentials()
+        return Authenticated(
+            claims="user-1",
+            evidence=AuthenticationEvidence(
+                mechanism=self.name,
+                slot=self.slot,
+                authenticated_at=datetime.now(UTC),
+            ),
+        )
+
+
+class _BareSessionProbe(ASGIMiddleware):
+    async def handle(self, scope: Scope, receive: Receive, send: Send, next_app: ASGIApp) -> None:
+        await next_app(scope, receive, send)
+
+
+def test_litestar_security_0102_csrf_header_exemption_and_query_safe_method() -> None:
+    """Verify 0.10.0-0.10.2 public CSRF issuance, header exemptions, QUERY safe method, and bare ASGI middleware."""
+    assert frozenset({"GET", "HEAD", "OPTIONS", "QUERY"}) == SAFE_HTTP_METHODS
+    assert CSRF_INTERNAL_EXCLUDE_KEY == "litestar_security_internal_csrf_exclude"
+    assert OAUTH_BINDING_COOKIE_NAME == "__Host-litestar-security-oauth"
+
+    with pytest.raises(ImproperlyConfiguredException, match="Public CSRF cookie issuance must be a boolean"):
+        public(issue_csrf_cookie=cast("Any", "yes"))
+
+    csrf_config = CSRFConfig(secret="a" * 32, safe_methods=cast("Any", {"GET", "HEAD", "OPTIONS", "QUERY"}))
+
+    @get("/csrf", auth=public(issue_csrf_cookie=True))
+    async def bootstrap_csrf() -> dict[str, bool]:
+        return {"ok": True}
+
+    @post("/bad-csrf", auth=public(issue_csrf_cookie=True))
+    async def bad_csrf() -> dict[str, bool]:
+        return {"ok": True}
+
+    with pytest.raises(ImproperlyConfiguredException, match="Public CSRF cookie issuance"):
+        Litestar(
+            route_handlers=[bad_csrf],
+            csrf_config=csrf_config,
+            plugins=[SecurityPlugin(SecurityConfig[_User]())],
+        )
+
+    with pytest.raises(ImproperlyConfiguredException, match="requires native Litestar CSRF"):
+        Litestar(
+            route_handlers=[bootstrap_csrf],
+            plugins=[SecurityPlugin(SecurityConfig[_User](csrf_exempt_header_credentials=True))],
+        )
+
+    verifier = _StaticHeaderVerifier()
+    resolver = _CustomIdentityResolver()
+    with pytest.raises(ImproperlyConfiguredException, match="Session-capable mechanisms"):
+        AuthenticationMechanism(
+            authenticator=verifier,
+            resolver=resolver,
+            session_capable=True,
+            header_credential=True,
+        )
+    with pytest.raises(ImproperlyConfiguredException, match="Cookie-scheme mechanisms"):
+        AuthenticationMechanism(
+            authenticator=verifier,
+            resolver=resolver,
+            scheme_name="CookieAuth",
+            security_scheme=SecurityScheme(type="apiKey", name="session", security_scheme_in="cookie"),
+            header_credential=True,
+        )
+
+    header_mechanism = AuthenticationMechanism(
+        authenticator=verifier,
+        resolver=resolver,
+        scheme_name="CustomHeader",
+        security_scheme=SecurityScheme(type="apiKey", name="X-Custom-Token", security_scheme_in="header"),
+        header_credential=True,
+    )
+
+    @post("/mutate", auth=required("static-header"))
+    async def mutate() -> dict[str, bool]:
+        return {"ok": True}
+
+    app = Litestar(
+        route_handlers=[bootstrap_csrf, mutate],
+        csrf_config=csrf_config,
+        plugins=[
+            SecurityPlugin(
+                SecurityConfig[_User](
+                    slots=(_StaticHeaderSlot(),),
+                    mechanisms=(header_mechanism,),
+                    csrf_exempt_header_credentials=True,
+                ),
+            ),
+        ],
+    )
+    with TestClient(app=app) as client:
+        csrf_response = client.get("/csrf")
+        assert csrf_response.status_code == 200
+        assert csrf_config.cookie_name in csrf_response.cookies
+        header_response = client.post("/mutate", headers={"x-custom-token": "valid"})
+        assert header_response.status_code == 201
+
+    owned = OwnedSessionBackend(middleware=_BareSessionProbe(), backend=object())
+    assert isinstance(owned.middleware, ASGIMiddleware)
+
+
+def test_litestar_security_0102_accounts_revocation_and_operations() -> None:
+    """Verify AccessTokenRevocationStore wiring and public rate-limit operation exports."""
+    assert callable(AccessTokenRevocationStore.is_access_token_revoked)
+    assert "access_token_revocation" in inspect.signature(LocalAuth.tokens).parameters
+    assert "access_token_revocation" in inspect.signature(LocalAuth.hybrid).parameters
+    assert "access_token_revocation" in {field.name for field in dataclasses.fields(LocalAuthConfig)}
+    assert "revocation" in {field.name for field in dataclasses.fields(LocalBearerIdentityResolver)}
+    assert operations.LOGIN in operations.RATE_LIMITED_OPERATIONS
+    assert operations.LOGIN_MFA in operations.RATE_LIMITED_OPERATIONS
+    assert operations.REFRESH_ROTATE in operations.RATE_LIMITED_OPERATIONS
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "about://localhost",
+        "blob://localhost",
+        "data://localhost",
+        "file://localhost",
+        "https://localhost",
+        "javascript://localhost",
+        "vbscript://localhost",
+        "tauri://localhost:1234",
+    ],
+)
+def test_litestar_security_0102_websocket_rejects_disallowed_native_origins(origin: str) -> None:
+    """Verify disallowed native WebSocket schemes and ports fail configuration validation."""
+    with pytest.raises(ImproperlyConfiguredException, match="native"):
+        WebSocketSecurityConfig(allowed_native_origins=frozenset({origin}))
+
+
+@pytest.mark.parametrize("origin", ["http://trusted.example:0", "https://trusted.example:0"])
+def test_litestar_security_0102_websocket_rejects_port_zero_http_origins(origin: str) -> None:
+    """Verify HTTP(S) port 0 is rejected in WebSocketSecurityConfig.allowed_origins."""
+    with pytest.raises(ImproperlyConfiguredException, match=r"HTTP\(S\)"):
+        WebSocketSecurityConfig(allowed_origins=frozenset({origin}))
+
+
+def test_litestar_security_0102_websocket_native_origins_and_credential_expiry() -> None:
+    """Verify allowed_native_origins and credential_expires_at separation on connect tokens."""
+    ws_config = WebSocketSecurityConfig(
+        allowed_origins=frozenset({"https://app.example.com"}),
+        allowed_native_origins=frozenset({"tauri://localhost"}),
+    )
+    assert ws_config.allowed_native_origins == frozenset({"tauri://localhost"})
+    assert "allowed_native_origins" in inspect.signature(WebSocketConnectTokenIssuer).parameters
+    assert callable(assert_websocket_connect_token_store_conformance)
+
+    issued_at = datetime.now(UTC)
+    expires_at = issued_at + timedelta(seconds=30)
+    token_id = base64.urlsafe_b64encode(b"u" * 16).decode("ascii").rstrip("=")
+    unbounded = WebSocketConnectAuthorization(
+        connect_token_id=token_id,
+        digest=b"u" * 32,
+        subject_id="user-1",
+        security_epoch=0,
+        route_name="reports.socket",
+        origin="tauri://localhost",
+        restrictions=CredentialRestrictions(),
+        policy_fingerprint="f" * 64,
+        issued_at=issued_at,
+        expires_at=expires_at,
+        credential_expires_at=None,
+    )
+    assert unbounded.credential_expires_at is None
+    assert unbounded.expires_at == expires_at
+
+    legacy = WebSocketConnectAuthorization(
+        connect_token_id=token_id,
+        digest=b"u" * 32,
+        subject_id="user-1",
+        security_epoch=0,
+        route_name="reports.socket",
+        origin="https://app.example.com",
+        restrictions=CredentialRestrictions(),
+        policy_fingerprint="f" * 64,
+        issued_at=issued_at,
+        expires_at=expires_at,
+    )
+    assert legacy.credential_expires_at == expires_at
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://[2001:0db8::1]",
+        "https://[not:an:ipv6]",
+        "https://api.example.com:0",
+        "https://api.example.com:0443",
+        "https://API.example.com",
+        "https://api.example.com:",
+    ],
+)
+def test_litestar_security_0102_iap_rejects_non_canonical_origins(origin: str) -> None:
+    """Verify GoogleIAPRequestAudience rejects non-canonical HTTPS and IPv6 origins."""
+    with pytest.raises(ImproperlyConfiguredException):
+        GoogleIAPRequestAudience(origins=frozenset({origin}))
+
+
+@pytest.mark.parametrize("initial", [{}, {"department": "eng"}])
+def test_litestar_security_0102_frozendict_blocks_reinit_and_attr_mutation(initial: dict[str, str]) -> None:
+    """Verify FrozenDict raises TypeError on __init__ re-entry, __setattr__, and __delattr__."""
+    frozen = FrozenDict(initial)
+    frozen_any: Any = frozen
+    with pytest.raises(TypeError, match="immutable"):
+        frozen_any.__init__({"other": "value"})
+    with pytest.raises(TypeError, match="immutable"):
+        frozen_any.extra = 1
+    with pytest.raises(TypeError, match="immutable"):
+        del frozen_any._initialized
+
+
+def test_litestar_security_0102_config_iap_accepts_custom_sequence() -> None:
+    """Verify SecurityConfig.iap accepts any non-text Sequence of GoogleIAPConfig."""
+
+    class _DummyIAPResolver:
+        async def resolve(self, claims: GoogleIAPClaims) -> IdentityResolution[_User]:
+            del claims
+            return NoCredentials()
+
+    jwks_provider = CachedJWKSProvider(
+        entries=[
+            JWKSSource(
+                issuer="https://cloud.google.com/iap",
+                jwks_uri="https://www.gstatic.com/iap/verify/public_key-jwk",
+                algorithms=frozenset({"ES256"}),
+            )
+        ],
+        fetcher=HttpxJWKSFetcher(),
+        fetcher_owned=True,
+    )
+    iap_config = GoogleIAPConfig(
+        name="google-iap-seq",
+        issuer="https://cloud.google.com/iap",
+        audience=GoogleIAPRequestAudience(origins=frozenset({"https://[2001:db8::1]"})),
+        identity_resolver=_DummyIAPResolver(),
+        jwks=jwks_provider,
+    )
+    security_config: SecurityConfig[_User] = SecurityConfig(iap=_CustomSequence((iap_config,)))
+    assert security_config.iap_configs == (iap_config,)

@@ -42,7 +42,7 @@ if __name__ == "__main__":
     mcp.run(transport="stdio", stdio_context=stdio_context)
 ```
 
-`mcp.app` lazily builds the underlying `Litestar` instance; access it after registering standalone decorators. Call `mcp.run(transport="streamable-http", port=8000)` for HTTP (`"stdio"` for line-delimited stdio; `"sse"` is not a valid transport). `@mcp.tool`, `@mcp.resource`, and `@mcp.prompt` accept normal Litestar route-handler kwargs plus `title`, `icons`, `meta` (and `output_schema` on `@mcp.tool`); pass `route_name` when the Litestar handler itself needs a name.
+`mcp.app` lazily builds the underlying `Litestar` instance; access it after registering standalone decorators. Call `mcp.run(transport="streamable-http", port=8000)` for HTTP (`"stdio"` for line-delimited stdio; `"sse"` is not a valid transport). `@mcp.tool`, `@mcp.resource`, and `@mcp.prompt` accept normal Litestar route-handler kwargs plus `title`, `icons`, `meta` (and `output_schema` on `@mcp.tool`); pass `route_name` when the Litestar handler itself needs a name. Standalone `@mcp.tool()` uses the same JSON-body dispatch path (`_mcp_typed_tool_parameters`) as `LitestarMCP.register_tool()`, preserving nested structs, lists, mappings, explicit `None`, empty lists, reserved parameter names, `type_encoders`, and validation errors.
 
 ### Stdio-to-Streamable-HTTP Bridge
 
@@ -53,7 +53,7 @@ litestar mcp bridge --endpoint https://api.example.com/mcp --bearer-env MCP_ACCE
 litestar --app app.main:app mcp stdio
 ```
 
-For programmatic embedding, import `run_stdio_streamable_http_bridge` from `litestar_mcp.mcp.bridge` (or `run_stdio` / `run_stdio_async` from `litestar_mcp.mcp.stdio`).
+For programmatic embedding, import `run_stdio_streamable_http_bridge` from `litestar_mcp.mcp.bridge` (or `run_stdio` / `run_stdio_async` from `litestar_mcp.mcp.stdio`). Before sending a new `initialize`, the bridge stops any open session SSE stream, resets negotiated version/session/tool-header state, and omits unnegotiated `MCP-Protocol-Version` and `Mcp-Session-Id` headers so the server negotiates version cleanly. It raises `RuntimeError` if a `2xx` `application/json` response is not a JSON-RPC 2.0 object and suppresses response envelope writes to `stdout` when `request_id` is `None`.
 
 ## Skills Over MCP (`MCPSkillsConfig` and `Skill.from_content`)
 
@@ -133,13 +133,15 @@ Install `litestar-mcp[a2a]` to mount `a2a-sdk` JSON-RPC 1.0 and HTTP+JSON REST r
 | `guards` | `Sequence[Guard]` | `()` | Litestar guards applied to the JSON-RPC route |
 | `auth` | `Any \| None` | `None` | Route authentication policy merged into RPC handler `opt["auth"]` |
 | `route_opt` | `dict[str, Any]` | `{}` | Extra `opt` entries merged into A2A transport routes |
-| `agent_card_route_opt` | `dict[str, Any]` | `{}` | Extra `opt` entries for `agent_card_path` (`exclude_from_auth` & `exclude_from_csrf` default `True`) |
+| `agent_card_route_opt` | `dict[str, Any]` | `{}` | Extra `opt` entries for `agent_card_path` (only `exclude_from_auth` defaults `True`) |
 | `context_builder` | `Callable \| None` | `None` | `(request, ServerCallContext)` callback to authorize tenants or enrich context |
 | `tenant_header` | `str \| None` | `"X-A2A-Tenant"` | Header supplying tenant identifier (`None` disables header lookup) |
 | `enable_http_json` | `bool` | `True` | Mount A2A HTTP+JSON REST endpoints alongside `POST /a2a` |
 | `include_in_schema` | `bool` | `False` | Include `/a2a` and `/.well-known/agent-card.json` in OpenAPI |
 | `agent_card_max_age` | `int` | `300` | `Cache-Control` `max-age` in seconds for the agent card |
 | `stream_cleanup_timeout` | `float` | `5.0` | Positive finite seconds allowed for stream producer cleanup |
+
+MCP and A2A routes inherit the application's CSRF policy (neither plugin sets `exclude_from_csrf=True`). Set the configured CSRF opt key explicitly in `route_opt` or `agent_card_route_opt` when an exemption is needed. For custom authentication middleware across Litestar 2.15+ and Litestar 3, subclass `litestar.middleware.ASGIMiddleware` instead of `AbstractAuthenticationMiddleware` + `DefineMiddleware`.
 
 ### Tenant- and Owner-Scoped A2A with Per-Run Dishka Scope
 
@@ -294,12 +296,58 @@ app = Litestar(
 ```
 
 - **Queued Agent Chat & Turn Channels (`litestar_mcp.queues`)**:
-  - `QueuedAgentChatController` sets `allow_client_dynamic_context = False` so callers cannot overwrite server-side dynamic context via JSON request bodies.
+  - `QueuedAgentChatController` sets `allow_client_dynamic_context = False` so callers cannot overwrite server-side dynamic context via JSON request bodies. `enqueue_turn()` reuses `ToolContext._resolve_user_id()` (including `user_id`, rejecting `bool`) to match `stream_turn()` owner-channel resolution.
   - `agent_turn_channel(turn_id, owner=owner_id)` isolates turn streams per owner (`litestar_mcp:agent:<owner>:<turn_id>`).
   - `emit_agent_frame(channels, turn_id, frame, owner=owner_id)` prefers `channels.wait_published(...)` so short-lived queue jobs flush frames before returning.
-  - `QueueTaskExecutor(principal_loader=...)` fails closed when `owner_id` is non-None and `principal_loader` raises or returns `None`.
+  - `QueueTaskExecutor(principal_loader=...)` fails closed when `owner_id` is non-None and `principal_loader` raises or returns `None`. When `QueuePlugin` defines `task_dependency_provider`, implicit `MCPConfig(tasks=None)` disables MCP tasks with a warning, and explicit `tasks=True` / `MCPTaskConfig()` raises `ImproperlyConfiguredException` (pass `tasks=False` or `tasks=MCPTaskConfig(executor="in_process")`).
   - `DurableWorkflowEngine(workflows, store_ttl_seconds=86_400)` bounds run and node record lifetimes in the Litestar `Store`.
-- **Streaming `httpx2` Model Providers (`litestar_mcp.agent.providers`)**: Lazily exports `AnthropicProvider`, `OpenAIProvider`, `AzureOpenAIProvider`, `OpenRouterProvider`, `BedrockProvider`, `OllamaProvider`, and `OpenAICompatibleProvider` along with `ProviderTransport`, `ProviderDialect`, `ProviderHTTPError`, `ProviderStreamError`, and `WireHistoryMemo`, sharing an optional `client: httpx2.AsyncClient | None`.
+- **Streaming `httpx2` Model Providers (`litestar_mcp.agent.providers`)**: Lazily exports `AnthropicProvider`, `OpenAIProvider`, `AzureOpenAIProvider`, `OpenRouterProvider`, `BedrockProvider`, `OllamaProvider`, and `OpenAICompatibleProvider` along with `ProviderTransport`, `ProviderDialect`, `ProviderHTTPError`, `ProviderStreamError`, and `WireHistoryMemo`, sharing an optional `client: httpx2.AsyncClient | None`. `ProviderTransport` accepts `timeout: httpx2.Timeout | float | None = None` and defaults internally created clients to `httpx2.Timeout(connect=10.0, read=300.0, write=30.0, pool=10.0)`. `BedrockProvider` restricts ambient AWS credential lookup to official region-matched `bedrock-runtime` / `bedrock-runtime-fips` HTTPS endpoints, rejects empty `api_key=""` and empty `call_id`s, and marks error tool results with `status: "error"`. `AnthropicProvider`, `OpenAIProvider`, and `BedrockProvider` reject duplicate `call_id`s, and usage merging ignores explicit `null` delta fields.
+
+## Protected Interactive State & Tool Confirmation
+
+Configure `MCPConfig(tool_request_state=MCPRequestStateConfig(...))` when tools return `MCPInputRequiredResult` or call `confirm_tool_call(message, confirmation_id=...)`. The server stores continuation state and returns an opaque handle bound to the authenticated owner, tool name, and canonicalized arguments (normalizing finite integer-valued floats, keeping `bool` distinct from `int`, rejecting non-finite floats). Successful retries redeem the handle atomically before dispatch or task admission.
+
+- **Single-process default**: `MCPRequestStateConfig(ttl_seconds=300, max_pending=1024)` uses an in-memory store scoped per `MCPConfig` instance.
+- **Multi-worker Redis**: Pass `store=RedisRequestStateStore(redis_client)` (async Redis 6.2+ implementing `set(..., ex=..., nx=True)` and `getdel(...)`), a stable `secret: bytes` of at least 32 bytes, and a non-blank `namespace`.
+- **Custom caller scoping**: Pass `owner_key=lambda ctx: ...` when subject IDs collide across issuers or tenants; on stdio, set a trusted `MCPStdioContext.owner_id`.
+- **Read-only client metadata**: `MCPRequestContext.meta` exposes a frozen (`MappingProxyType` / `tuple`) snapshot of `params._meta` on `tools/call` (inline calls and in-process tasks; `None` on `QueueTaskExecutor` workers). Treat values in `meta` as untrusted client input.
+- **Scope boundary**: Prompt/resource continuations and tool continuations with `tool_request_state=None` expose raw client `requestState`. `confirm_tool_call` requires client `elicitation` capability and marks `ToolTaskCall.confirmed_action` only for the admitted initial attempt (`attempt == 1`).
+
+```python
+from typing import Any
+
+from litestar import post
+from litestar_mcp import (
+    MCPConfig,
+    MCPInputRequiredResult,
+    MCPRequestStateConfig,
+    RedisRequestStateStore,
+    confirm_tool_call,
+    mcp_tool,
+)
+
+
+def build_state_config(redis_client: Any, signing_key: bytes) -> MCPConfig:
+    """Enable shared single-use tool continuations across application workers."""
+    return MCPConfig(
+        tasks=True,
+        tool_request_state=MCPRequestStateConfig(
+            ttl_seconds=300,
+            store=RedisRequestStateStore(redis_client),
+            secret=signing_key,
+            namespace="billing-api",
+        ),
+    )
+
+
+@mcp_tool(task_support="required", task_input_before_start=True)
+@post("/reports/publish")
+async def publish_report() -> MCPInputRequiredResult | dict[str, str]:
+    """Require explicit user confirmation before publishing a report."""
+    if challenge := confirm_tool_call("Publish this report?", confirmation_id="publish-report"):
+        return challenge
+    return {"status": "published"}
+```
 
 ## Binary Resources, Multi-Round-Trip Inputs, and Authentication (`litestar-security`)
 

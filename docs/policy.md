@@ -186,10 +186,10 @@ Cursor documentation redirects to Grok Build (`docs.grok.com`).
 
 ## Windows Hook Compatibility Notes
 
-- **Claude Code on Windows:** Claude Code strips `commandWindows` and runs shell-form `command` via Git Bash (falling back to PowerShell when Git for Windows is absent, where `sh` fails). Install Git for Windows so `SessionStart` runs `hooks/session-start.sh`.
-- **Codex CLI on Windows:** Reads `commandWindows` using exact `${CLAUDE_PLUGIN_ROOT}` expansion (`hooks/session-start.ps1`).
-- **VS Code on Windows:** Reads the sibling `powershell` command key in `hooks/hooks-claude.json` (`hooks/session-start.ps1`).
-- **Cursor on Windows:** Runs `hooks/hooks-cursor.json` via PowerShell; ensure POSIX `sh` (Git for Windows) is available on `PATH` if using editor-window hooks.
+- **Claude Code on Windows:** `hooks/hooks-claude.json` runs shell-form `command` via Git Bash (falling back to PowerShell when Git for Windows is absent, where `sh` fails). Install Git for Windows so `SessionStart` runs `hooks/session-start.sh`.
+- **Codex CLI on Windows:** `hooks/hooks-codex.json` uses `commandWindows` with exact `${PLUGIN_ROOT}` expansion (`hooks/session-start.ps1 --harness codex`).
+- **VS Code on Windows:** Reads the sibling `powershell` command key in `hooks/hooks-claude.json` (`hooks/session-start.ps1 --harness claude`).
+- **Cursor on Windows:** Runs `hooks/hooks-cursor.json` (`sh "${CURSOR_PLUGIN_ROOT:-.}/hooks/session-start.sh" --harness cursor`) via PowerShell; ensure POSIX `sh` (Git for Windows) is available on `PATH` if using editor-window hooks.
 
 ---
 

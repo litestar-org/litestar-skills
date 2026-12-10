@@ -1,0 +1,16 @@
+retired_symbols = [
+  "GRANIAN_FILE_DESCRIPTOR",
+  "GRANIAN_RELOAD_INCLUDE",
+  "GRANIAN_RELOAD_EXCLUDE",
+  "GRANIAN_IN_SUBPROCESS",
+  "GRANIAN_USE_LITESTAR_LOGGER",
+]
+
+[pack]
+name = "litestar-granian"
+detect_dependencies = ["litestar-granian", "granian"]
+languages = ["python"]
+
+[rules]
+retired-symbol = "required"
+runtime-imports-testing = "required"

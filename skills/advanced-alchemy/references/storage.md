@@ -295,6 +295,7 @@ class Document(UUIDAuditBase):
 
 - **On write** (`process_bind_param`): Calls `FileObject.to_dict()` to produce a JSON-serializable dict. For `multiple=True`, produces a list of dicts.
 - **On read** (`process_result_value`): Reconstructs `FileObject` instances from the stored JSON. The `backend` key is resolved via the `StorageRegistry`.
+- **Registry-free metadata inspection**: `StoredObject.__repr__()`, `StoredObject.storage_key`, `StoredObject._static_cache_key`, and `FileObject` `repr()`, equality, hashing, and `to_dict()` use the backend key the object was created with instead of performing a `StorageRegistry` lookup, so Alembic autogenerate and statement compilation work without registered backends.
 
 ---
 

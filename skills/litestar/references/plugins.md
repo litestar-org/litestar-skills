@@ -417,7 +417,7 @@ These plugins ship as dedicated first-party packages in the Litestar organizatio
 | `litestar_queues.QueuePlugin` | `../../litestar-queues/SKILL.md` | Database/memory-backed task queues (`SQLSpecBackendConfig`, `SQLAlchemyBackendConfig`) |
 | `litestar_vite.VitePlugin` | `../../litestar-vite/SKILL.md` | Vite asset serving, HMR proxy, TypeGen, and Inertia.js SSR/CSR |
 | `litestar_mcp.LitestarMCP` | `../../litestar-mcp/SKILL.md` | Model Context Protocol (MCP) tools, resources, and prompts over Streamable HTTP/stdio |
-| `litestar_email.EmailPlugin` | `../../litestar-email/SKILL.md` | Async email delivery (SMTP, Resend, SendGrid, Mailgun, SES, InMemory) |
+| `litestar_email.EmailPlugin` | `../../litestar-email/SKILL.md` | Async email delivery (SMTP, Resend, SendGrid, Mailgun, SES, Gmail, File, InMemory, `TemplateRenderer`) |
 | `litestar_security.SecurityPlugin` | `../../litestar-security/SKILL.md` | Authentication, RBAC/ABAC guards, tenant isolation, and `SecurityContext` |
 | `litestar_htmx.HTMXPlugin` | `../../litestar-htmx/SKILL.md` | HTMX request parsing (`HTMXRequest`) and partial HTML response helpers |
 | `litestar_autowire.AutowirePlugin` | `../../litestar-autowire/SKILL.md` | Domain-package controller, listener, and task auto-discovery |

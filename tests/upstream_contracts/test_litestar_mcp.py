@@ -1,17 +1,25 @@
-"""Upstream contract tests for litestar-mcp 0.21.0."""
+"""Upstream contract tests for litestar-mcp 0.22.3."""
 
 import asyncio
 import inspect
+import time
 from collections.abc import Sequence
 from importlib.metadata import version
 from pathlib import Path
+from types import MappingProxyType, SimpleNamespace
 from typing import Annotated, Any, cast
 
+import httpx2
+import msgspec
 import pytest
 from litestar import Controller, Litestar, Router, get, post
 from litestar.di import Provide
+from litestar.enums import ScopeType
+from litestar.middleware import ASGIMiddleware
 from litestar.params import CookieParameter, HeaderParameter, PathParameter, QueryParameter
+from litestar.routes import HTTPRoute
 from litestar.testing import AsyncTestClient, RequestFactory
+from litestar.types import ASGIApp, Receive, Scope, Send
 from litestar_mcp import (
     MCP,
     SUPPORTED_PROTOCOL_VERSIONS,
@@ -30,6 +38,8 @@ from litestar_mcp import (
     MCPInputRequiredResult,
     MCPOptKeys,
     MCPRequestContext,
+    MCPRequestStateConfig,
+    MCPRequestStateStore,
     MCPResourceLink,
     MCPSkillsConfig,
     MCPStdioContext,
@@ -38,6 +48,8 @@ from litestar_mcp import (
     MissingDependencyError,
     PromptController,
     PromptMessage,
+    RedisRequestStateStore,
+    RequestStateRecord,
     Skill,
     SkillController,
     SkillFile,
@@ -45,6 +57,7 @@ from litestar_mcp import (
     SkillSource,
     Tool,
     agent,
+    confirm_tool_call,
     get_mcp_request_context,
     mcp_prompt,
     mcp_resource,
@@ -91,7 +104,7 @@ from litestar_mcp.mcp.bridge import run_stdio_streamable_http_bridge
 from litestar_mcp.mcp.cli import mcp_group
 from litestar_mcp.mcp.client import MCPStreamableHTTPClient, mcp_request_headers, prepare_mcp_request
 from litestar_mcp.mcp.executor import execute_tool
-from litestar_mcp.mcp.registry import ResourceTemplate
+from litestar_mcp.mcp.registry import ResourceTemplate, infer_http_method_annotations
 from litestar_mcp.mcp.skills import SKILL_URI_PREFIX, SkillCatalog
 from litestar_mcp.queues import (
     AgentRegistry,
@@ -105,6 +118,7 @@ from litestar_mcp.queues import (
 from litestar_mcp.utils import validate_tool_descriptions
 from litestar_mcp.utils.handler_signature import (
     get_advertised_handler_parameters,
+    get_typed_tool_parameters,
     parameter_aliases,
     resolve_tool_argument_aliases,
 )
@@ -138,8 +152,8 @@ class _CustomInjectMarker:
 
 
 def test_litestar_mcp_0160_upstream_contract() -> None:
-    """Verify litestar-mcp 0.21.0 public API surface, config defaults, skills, A2A, signatures, and wire aliases."""
-    assert version("litestar-mcp") == "0.21.0"
+    """Verify litestar-mcp 0.22.3 public API surface, config defaults, skills, A2A, signatures, and wire aliases."""
+    assert version("litestar-mcp") == "0.22.3"
     assert version("a2a-sdk") == "1.4.0"
     assert "2025-11-25" in SUPPORTED_PROTOCOL_VERSIONS
 
@@ -161,6 +175,7 @@ def test_litestar_mcp_0160_upstream_contract() -> None:
     assert config.prompt_controllers == ()
     assert config.skill_controllers == ()
     assert config.auth is None
+    assert config.tool_request_state is None
     assert not hasattr(config, "register_oauth_protected_resource")
     assert not hasattr(config, "register_agent_card")
     assert A2AConfig().tenant_header == "X-A2A-Tenant"
@@ -272,9 +287,13 @@ def test_litestar_mcp_0160_upstream_contract() -> None:
         MCPToolResult,
         MCPInputRequiredResult,
         MCPRequestContext,
+        MCPRequestStateConfig,
+        MCPRequestStateStore,
         MCPStdioContext,
         PromptController,
         PromptMessage,
+        RedisRequestStateStore,
+        RequestStateRecord,
         ResourceTemplate,
         Skill,
         SkillCatalog,
@@ -284,6 +303,7 @@ def test_litestar_mcp_0160_upstream_contract() -> None:
         SkillSource,
         Tool,
         agent,
+        confirm_tool_call,
         get_mcp_request_context,
         mcp_tool,
         mcp_resource,
@@ -451,7 +471,11 @@ def test_litestar_mcp_0160_controllers_universal_di_and_reserved_kwargs() -> Non
     assert "search_orders" in plugin.discovered_tools
     assert "orders/summarize_order" in plugin.discovered_prompts
     search_handler = plugin.discovered_tools["search_orders"]
-    assert "_mcp_param_query" in inspect.signature(search_handler.fn).parameters
+    typed_params = get_typed_tool_parameters(search_handler)
+    assert typed_params is not None
+    assert [param.wire_name for param in typed_params] == ["query"]
+    assert "prefix" in inspect.signature(search_handler.fn).parameters
+    assert "query" not in inspect.signature(search_handler.fn).parameters
     assert asyncio.run(execute_tool(search_handler, app, {"query": "widget"}, request=None)) == {
         "matched": "ord:widget"
     }
@@ -720,3 +744,253 @@ async def test_litestar_mcp_0210_host_and_structured_content() -> None:
         body = accepted.json()
         assert body["result"]["isError"] is False
         assert body["result"]["structuredContent"] == {"echo": "hi"}
+
+
+class _FakeRedisClient:
+    """Minimal async Redis 6.2+ client implementing set and getdel for contract tests."""
+
+    def __init__(self) -> None:
+        self._data: dict[str, bytes] = {}
+
+    async def set(self, name: str, value: bytes, *, ex: int, nx: bool) -> bool:
+        _ = ex
+        if nx and name in self._data:
+            return False
+        self._data[name] = value
+        return True
+
+    async def getdel(self, name: str) -> bytes | None:
+        return self._data.pop(name, None)
+
+
+class _StaticUserMiddleware(ASGIMiddleware):
+    """Populate a fixed principal on HTTP requests for contract tests."""
+
+    scopes = (ScopeType.HTTP,)
+
+    async def handle(self, scope: Scope, receive: Receive, send: Send, next_app: ASGIApp) -> None:
+        if scope["type"] == ScopeType.HTTP:
+            scope["user"] = {"user_id": "alice"}
+            scope["auth"] = {"sub": "alice"}
+        await next_app(scope, receive, send)
+
+
+class _NestedFilter(msgspec.Struct):
+    """Nested filter payload exercising standalone JSON-body tool dispatch."""
+
+    tag: str
+    limit: int = 10
+
+
+def test_litestar_mcp_022x_request_state_and_task_config() -> None:
+    """Verify MCPRequestStateConfig, RedisRequestStateStore round-trips, and MCPTaskConfig executor checks."""
+    defaults = MCPRequestStateConfig()
+    assert defaults.ttl_seconds == 300
+    assert defaults.max_pending == 1024
+    assert defaults.store is None
+    assert defaults.secret is None
+    assert defaults.namespace == ""
+    assert defaults.owner_key is None
+
+    fake_redis = _FakeRedisClient()
+    state_store = RedisRequestStateStore(fake_redis)
+    with pytest.raises(ValueError, match="ttl_seconds"):
+        MCPRequestStateConfig(ttl_seconds=0)
+    with pytest.raises(ValueError, match="ttl_seconds"):
+        MCPRequestStateConfig(ttl_seconds=True)
+    with pytest.raises(ValueError, match="max_pending"):
+        MCPRequestStateConfig(max_pending=False)
+    with pytest.raises(ValueError, match="32 bytes"):
+        MCPRequestStateConfig(secret=b"short")
+    with pytest.raises(ValueError, match="shared request-state store"):
+        MCPRequestStateConfig(store=state_store, namespace="app")
+    with pytest.raises(ValueError, match="shared request-state store"):
+        MCPRequestStateConfig(store=state_store, secret=b"k" * 32, namespace=" ")
+
+    record = RequestStateRecord(
+        expires_at=time.time() + 60.0,
+        state="saved-state",
+        requests={"confirmation": {"method": "elicitation/create"}},
+        confirmation_id="publish-report",
+    )
+
+    async def _verify_store() -> None:
+        await state_store.issue("state:1", record, 60)
+        with pytest.raises(RuntimeError, match="Cannot allocate"):
+            await state_store.issue("state:1", record, 60)
+        consumed = await state_store.consume("state:1")
+        assert consumed == record
+        assert await state_store.consume("state:1") is None
+
+    asyncio.run(_verify_store())
+
+    with pytest.raises(ValueError, match="executor"):
+        MCPTaskConfig(executor=cast("Any", True))
+    with pytest.raises(ValueError, match="executor"):
+        MCPTaskConfig(executor=cast("Any", "unknown"))
+    assert MCPTaskConfig(executor="in_process").executor is None
+    assert MCPTaskConfig(executor=False).executor is None
+
+
+@pytest.mark.parametrize(
+    ("http_methods", "expected"),
+    [
+        (["QUERY"], {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True}),
+        (["GET", "HEAD", "QUERY"], {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True}),
+        (["GET", "POST"], {}),
+        (["PUT"], {"readOnlyHint": False, "idempotentHint": True}),
+        (["DELETE"], {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True}),
+        (["POST"], {"readOnlyHint": False}),
+    ],
+)
+def test_litestar_mcp_022x_infer_http_method_annotations(
+    http_methods: list[str],
+    expected: dict[str, bool],
+) -> None:
+    """Verify RFC 10008 QUERY annotation inference and existing HTTP verb mappings."""
+    fake_handler = SimpleNamespace(http_methods=set(http_methods))
+    assert infer_http_method_annotations(cast("Any", fake_handler)) == expected
+
+
+@pytest.mark.parametrize(
+    "raw_message",
+    [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": None},
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": "invalid"},
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": None}},
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": []}},
+    ],
+)
+def test_litestar_mcp_022x_prepare_mcp_request_preserves_malformed(raw_message: dict[str, Any]) -> None:
+    """Verify prepare_mcp_request leaves non-mapping params and _meta untouched."""
+    assert prepare_mcp_request(raw_message) == raw_message
+
+
+def test_litestar_mcp_022x_auth_override_csrf_user_id_and_transport() -> None:
+    """Verify MCPConfig.auth precedence, CSRF policy inheritance, user_id resolution, and ProviderTransport timeout."""
+    primary_auth = required("primary")
+    fallback_auth = required("fallback")
+    mcp_plugin = LitestarMCP(MCPConfig(auth=primary_auth, route_opt={"auth": fallback_auth}))
+    a2a_agent = Agent(name="policy_agent", instructions="Check route policies.")
+    a2a_plugin = agent_to_a2a(a2a_agent, path="/a2a", base_url="https://api.example.com")
+    app = Litestar(route_handlers=[], plugins=[mcp_plugin, a2a_plugin])
+
+    mcp_handlers = [
+        handler
+        for app_route in app.routes
+        if isinstance(app_route, HTTPRoute) and app_route.path == "/mcp"
+        for handler in app_route.route_handlers
+        if getattr(handler, "name", None) in {"mcp_jsonrpc", "mcp_get", "mcp_delete"}
+    ]
+    assert len(mcp_handlers) == 3
+    assert all(handler.opt["auth"] == primary_auth for handler in mcp_handlers)
+    assert all("exclude_from_csrf" not in handler.opt for handler in mcp_handlers)
+
+    a2a_handlers = [
+        handler
+        for app_route in app.routes
+        if isinstance(app_route, HTTPRoute) and app_route.path == "/a2a"
+        for handler in app_route.route_handlers
+        if "POST" in handler.http_methods
+    ]
+    card_handlers = [
+        handler
+        for app_route in app.routes
+        if isinstance(app_route, HTTPRoute) and app_route.path == "/.well-known/agent-card.json"
+        for handler in app_route.route_handlers
+        if "GET" in handler.http_methods
+    ]
+    assert a2a_handlers and all("exclude_from_csrf" not in handler.opt for handler in a2a_handlers)
+    assert card_handlers and all("exclude_from_csrf" not in handler.opt for handler in card_handlers)
+    assert card_handlers and all(handler.opt.get("exclude_from_auth") is True for handler in card_handlers)
+
+    assert ToolContext(user={"user_id": "u-9"}).owner_key() == "default:u-9"
+    assert ToolContext(user={"user_id": True}).owner_key() is None
+
+    transport_sig = inspect.signature(agent_providers.ProviderTransport.__init__)
+    assert "timeout" in transport_sig.parameters
+    transport: Any = agent_providers.ProviderTransport()
+    assert isinstance(transport._timeout, httpx2.Timeout)
+    assert transport._timeout.read == 300.0
+
+
+@pytest.mark.anyio
+async def test_litestar_mcp_022x_confirm_tool_call_meta_and_standalone_json_body() -> None:
+    """Verify confirm_tool_call single-use handles, frozen MCPRequestContext.meta, and standalone JSON-body dispatch."""
+
+    @post("/reports/publish", mcp_tool="publish_report")
+    async def publish_report(
+        report_id: Annotated[str, QueryParameter()],
+    ) -> MCPInputRequiredResult | dict[str, Any]:
+        ctx = get_mcp_request_context()
+        assert isinstance(ctx.meta, MappingProxyType)
+        assert isinstance(ctx.meta["trace"]["tags"], tuple)
+        if challenge := confirm_tool_call("Publish this report?", confirmation_id=f"publish:{report_id}"):
+            return challenge
+        return {"published": report_id}
+
+    app = Litestar(
+        route_handlers=[publish_report],
+        middleware=[_StaticUserMiddleware()],
+        plugins=[LitestarMCP(MCPConfig(tool_request_state=MCPRequestStateConfig()))],
+    )
+    base_params: dict[str, Any] = {
+        "name": "publish_report",
+        "arguments": {"report_id": "r-1"},
+        "_meta": {"trace": {"tags": ["alpha", "beta"]}},
+    }
+    first_payload = prepare_mcp_request(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": base_params},
+        capabilities={"elicitation": {"form": {}}},
+    )
+    async with AsyncTestClient(app=app, raise_server_exceptions=True) as client:
+        first = await client.post("/mcp", json=first_payload, headers=mcp_request_headers(first_payload))
+        assert first.status_code == 200
+        first_result = first.json()["result"]
+        assert first_result["resultType"] == "input_required"
+        handle = first_result["requestState"]
+        assert "confirmation" in first_result["inputRequests"]
+
+        retry_payload = prepare_mcp_request(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    **base_params,
+                    "requestState": handle,
+                    "inputResponses": {"confirmation": {"action": "accept", "content": {"confirm": True}}},
+                },
+            },
+            capabilities={"elicitation": {"form": {}}},
+        )
+        second = await client.post("/mcp", json=retry_payload, headers=mcp_request_headers(retry_payload))
+        assert second.status_code == 200
+        assert second.json()["result"]["structuredContent"] == {"published": "r-1"}
+
+        replay = await client.post("/mcp", json=retry_payload, headers=mcp_request_headers(retry_payload))
+        assert replay.json()["error"]["code"] == -32602
+
+    standalone: Any = MCP("typed-standalone")
+
+    async def search_nested(filters: _NestedFilter, labels: list[str] | None = None) -> dict[str, Any]:
+        return {"tag": filters.tag, "limit": filters.limit, "labels": labels}
+
+    standalone.tool(name="search_nested")(search_nested)
+
+    standalone_payload = prepare_mcp_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "search_nested", "arguments": {"filters": {"tag": "ops", "limit": 5}, "labels": []}},
+        }
+    )
+    async with AsyncTestClient(app=standalone.app, raise_server_exceptions=True) as client:
+        response = await client.post(
+            "/mcp",
+            json=standalone_payload,
+            headers=mcp_request_headers(standalone_payload),
+        )
+        assert response.status_code == 200
+        assert response.json()["result"]["structuredContent"] == {"tag": "ops", "limit": 5, "labels": []}

@@ -19,7 +19,7 @@ query parameter. Slot behavior is deliberately strict:
 
 | Helper | Meaning |
 | --- | --- |
-| `public()` | No authentication. Also excluded from native CSRF. |
+| `public(*, issue_csrf_cookie=False)` | No authentication. Excluded from native CSRF unless `issue_csrf_cookie=True` on a safe HTTP handler (bootstraps the CSRF cookie). |
 | `required()` | Any configured mechanism |
 | `required("session")` | That named mechanism |
 | `any_of("session", "api-key")` | At least one of the named mechanisms |
@@ -111,7 +111,11 @@ When registering a custom `AuthenticationMechanism` in
 `OpenAPISchemeSet.from_registry()` inspects every registered mechanism during
 `SecurityPlugin.on_app_init()`. Both `scheme_name` and
 `security_scheme=SecurityScheme(...)` are required, or startup raises
-`ImproperlyConfiguredException: Authentication mechanism <name> has no native OpenAPI security scheme`:
+`ImproperlyConfiguredException: Authentication mechanism <name> has no native OpenAPI security scheme`.
+Pass `header_credential=True` when the mechanism extracts credentials exclusively
+from explicit request headers (never combine with `session_capable=True` or a
+cookie OpenAPI scheme). Built-in API key and `CompositeBearerConfig` mechanisms
+enable `header_credential=True`, and `extend_composite_bearer` preserves it:
 
 ```python
 from litestar.openapi.spec import SecurityScheme
@@ -127,6 +131,7 @@ custom_mechanism = AuthenticationMechanism(
         security_scheme_in="header",
     ),
     session_capable=False,
+    header_credential=True,
 )
 
 security_config = SecurityConfig(
@@ -174,6 +179,22 @@ class PublicFormController(SecureController):
 - A public handler that establishes cookie-authenticated state (a login route)
   can also declare `opt={"csrf_required": True}` (`CSRF_REQUIRED_OPT_KEY`). This
   key is HTTP-only.
+- Safe public HTTP handlers can pass `auth=public(issue_csrf_cookie=True)` to
+  issue the native CSRF cookie for cookie-session SPAs. This requires native
+  `CSRFConfig` and rejects unsafe HTTP methods, WebSocket routes, and ASGI
+  routes (unless `csrf_required=False` overrides it).
+- `SecurityConfig(csrf_exempt_header_credentials=True)` (requires native
+  `CSRFConfig`) lets unsafe hybrid routes carrying a verified
+  `header_credential=True` alternative bypass native CSRF only when
+  `scope["session"]` is empty, there is at most one `Cookie` header, and no
+  CSRF, session, chunked-session (`<session_cookie>-*`), cookie-scheme
+  mechanism, or OAuth browser-binding cookie (`__Host-litestar-security-oauth`,
+  when `oauth` is configured) is present. `CSRF_INTERNAL_EXCLUDE_KEY` is
+  reserved for runtime CSRF gating.
+- `SAFE_HTTP_METHODS` includes `"QUERY"` alongside `"GET"`, `"HEAD"`, and
+  `"OPTIONS"` (`0.10.2`), so default `CSRFConfig` configurations containing
+  `"QUERY"` pass startup validation across Litestar 2.15+ and Litestar 3 while
+  still requiring `GET`, `HEAD`, and `OPTIONS`.
 - `auth=exclude()` (along with `SecurityConfig(exclude=[...])` and
   `exclude_from_auth=True`) derives no CSRF demand from default mechanisms and
   writes no native CSRF exclusion either, leaving the route to Litestar's own

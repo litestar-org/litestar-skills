@@ -98,6 +98,7 @@ REQUIRED_SKILL_XML_TAGS = (
     "</example>",
 )
 RETIRED_SPRAWL_PATHS = (
+    "AGENTS.md",
     "CLAUDE.md",
     "GEMINI.md",
     ".github/agents",
@@ -112,7 +113,6 @@ RETIRED_SPRAWL_PATHS = (
     "hooks/lib",
     "hooks/hooks.json",
     "hooks/hooks-agy.json",
-    "hooks/hooks-codex.json",
     "hooks/run-hook.cmd",
     "hooks/session-start.js",
     "tools/agent-sources",
@@ -133,7 +133,6 @@ BUMPVERSION_EXPECTED_FILES = {
     ".claude-plugin/marketplace.json",
     ".codex-plugin/plugin.json",
     ".cursor-plugin/plugin.json",
-    ".agents/plugins/marketplace.json",
 }
 FRONTMATTER_RE = re.compile(r"^---\r?\n(.*?)\r?\n---\r?\n?(.*)$", re.DOTALL)
 FENCED_BLOCK_RE = re.compile(r"^(`{3,})[^\n]*\n.*?\n\1[ \t]*$", re.MULTILINE | re.DOTALL)
@@ -183,7 +182,7 @@ def parse_simple_frontmatter(raw: str) -> tuple[dict[str, str | list[str]], str]
 
 
 def validate_manifests(repo_root: Path, errors: list[str]) -> None:
-    """Validate version synchronization and single-root paths across all 8 manifests."""
+    """Validate version synchronization across all 7 versioned manifests and the Codex marketplace."""
     pyproject_path = repo_root / "pyproject.toml"
     if not pyproject_path.is_file():
         errors.append(f"Missing required manifest: {pyproject_path}")
@@ -249,6 +248,9 @@ def validate_manifests(repo_root: Path, errors: list[str]) -> None:
         disallowed_keys = sorted(set(agy_plugin.keys()) - ALLOWED_ANTIGRAVITY_PLUGIN_KEYS)
         if disallowed_keys:
             errors.append(f"plugin.json disallowed Antigravity manifest keys: {disallowed_keys}")
+        agy_logo = agy_plugin.get("logo")
+        if isinstance(agy_logo, str):
+            _validate_logo_path(repo_root, "plugin.json", agy_logo, errors)
 
     claude_plugin = _load_json(repo_root / ".claude-plugin" / "plugin.json", errors)
     if claude_plugin is not None:
@@ -290,8 +292,8 @@ def validate_manifests(repo_root: Path, errors: list[str]) -> None:
             errors.append(f".codex-plugin/plugin.json version {codex_plugin.get('version')!r} != {expected_version!r}")
         if codex_plugin.get("skills") not in ("./skills", "./skills/"):
             errors.append(".codex-plugin/plugin.json skills must be './skills/'")
-        if codex_plugin.get("hooks") != "./hooks/hooks-claude.json":
-            errors.append(".codex-plugin/plugin.json hooks must be './hooks/hooks-claude.json'")
+        if codex_plugin.get("hooks") != "./hooks/hooks-codex.json":
+            errors.append(".codex-plugin/plugin.json hooks must be './hooks/hooks-codex.json'")
 
     cursor_plugin = _load_json(repo_root / ".cursor-plugin" / "plugin.json", errors)
     if cursor_plugin is not None:
@@ -303,6 +305,9 @@ def validate_manifests(repo_root: Path, errors: list[str]) -> None:
             )
         if cursor_plugin.get("hooks") not in ("./hooks/hooks-cursor.json", "hooks/hooks-cursor.json"):
             errors.append(".cursor-plugin/plugin.json hooks must be './hooks/hooks-cursor.json'")
+        cursor_logo = cursor_plugin.get("logo")
+        if isinstance(cursor_logo, str):
+            _validate_logo_path(repo_root, ".cursor-plugin/plugin.json", cursor_logo, errors)
         for forbidden_key in ("skills", "commands"):
             if forbidden_key in cursor_plugin:
                 errors.append(f".cursor-plugin/plugin.json must not declare {forbidden_key!r}")
@@ -316,10 +321,8 @@ def validate_manifests(repo_root: Path, errors: list[str]) -> None:
             entry = plugins[0]
             if entry.get("name") != PLUGIN_ID:
                 errors.append(f".agents/plugins/marketplace.json plugin name must be {PLUGIN_ID!r}")
-            if entry.get("version") != expected_version:
-                errors.append(
-                    f".agents/plugins/marketplace.json version {entry.get('version')!r} != {expected_version!r}"
-                )
+            if "version" in entry:
+                errors.append(".agents/plugins/marketplace.json should omit duplicate 'version'")
             source = entry.get("source")
             if not _is_str_dict(source) or source.get("path") != "./":
                 errors.append(".agents/plugins/marketplace.json source.path must be './'")
@@ -353,23 +356,53 @@ def validate_hooks(repo_root: Path, errors: list[str]) -> None:
             else:
                 hook_def = inner[0]
                 cmd_posix = hook_def.get("command")
-                cmd_win = hook_def.get("commandWindows")
                 cmd_ps = hook_def.get("powershell")
                 if not isinstance(cmd_posix, str) or "session-start.sh" not in cmd_posix:
                     errors.append("hooks/hooks-claude.json missing POSIX session-start.sh command")
-                if not isinstance(cmd_win, str) or "session-start.ps1" not in cmd_win:
-                    errors.append("hooks/hooks-claude.json missing commandWindows PowerShell entry")
-                else:
-                    if "${CLAUDE_PLUGIN_ROOT:-" in cmd_win or "${PLUGIN_ROOT:-" in cmd_win:
-                        errors.append(
-                            "hooks/hooks-claude.json commandWindows must use exact '${CLAUDE_PLUGIN_ROOT}' "
-                            "token without shell fallback syntax"
-                        )
-                    if not isinstance(cmd_ps, str) or "session-start.ps1" not in cmd_ps:
-                        errors.append(
-                            "hooks/hooks-claude.json handler with commandWindows must declare sibling "
-                            "'powershell' key for VS Code compatibility"
-                        )
+                if "commandWindows" in hook_def:
+                    errors.append("hooks/hooks-claude.json must not declare Codex-only 'commandWindows'")
+                if not isinstance(cmd_ps, str) or "session-start.ps1" not in cmd_ps:
+                    errors.append(
+                        "hooks/hooks-claude.json must declare 'powershell' key for VS Code Windows compatibility"
+                    )
+
+    codex_hooks = _load_json(repo_root / "hooks" / "hooks-codex.json", errors)
+    if codex_hooks is not None:
+        codex_table = codex_hooks.get("hooks")
+        nested_codex = codex_table.get("SessionStart") if _is_str_dict(codex_table) else None
+        if not _is_any_list(nested_codex) or not nested_codex or not _is_str_dict(nested_codex[0]):
+            errors.append("hooks/hooks-codex.json missing 'hooks.SessionStart'")
+        else:
+            inner_codex = nested_codex[0].get("hooks")
+            if not _is_any_list(inner_codex) or not inner_codex or not _is_str_dict(inner_codex[0]):
+                errors.append("hooks/hooks-codex.json missing inner hook definition")
+            else:
+                codex_def = inner_codex[0]
+                codex_posix = codex_def.get("command")
+                codex_win = codex_def.get("commandWindows")
+                if not isinstance(codex_posix, str) or "session-start.sh" not in codex_posix:
+                    errors.append("hooks/hooks-codex.json missing POSIX session-start.sh command")
+                elif "${CODEX_PLUGIN_ROOT}" in codex_posix:
+                    errors.append("hooks/hooks-codex.json must use '${PLUGIN_ROOT}', not '${CODEX_PLUGIN_ROOT}'")
+                elif "${CLAUDE_PLUGIN_ROOT}" in codex_posix:
+                    errors.append("hooks/hooks-codex.json must use '${PLUGIN_ROOT}', not '${CLAUDE_PLUGIN_ROOT}'")
+                elif "${PLUGIN_ROOT}" not in codex_posix:
+                    errors.append("hooks/hooks-codex.json command must reference '${PLUGIN_ROOT}'")
+                if not isinstance(codex_win, str) or "session-start.ps1" not in codex_win:
+                    errors.append("hooks/hooks-codex.json missing commandWindows PowerShell entry")
+                elif "${CODEX_PLUGIN_ROOT}" in codex_win:
+                    errors.append("hooks/hooks-codex.json must use '${PLUGIN_ROOT}', not '${CODEX_PLUGIN_ROOT}'")
+                elif "${CLAUDE_PLUGIN_ROOT}" in codex_win:
+                    errors.append("hooks/hooks-codex.json must use '${PLUGIN_ROOT}', not '${CLAUDE_PLUGIN_ROOT}'")
+                elif "${CLAUDE_PLUGIN_ROOT:-" in codex_win or "${PLUGIN_ROOT:-" in codex_win:
+                    errors.append(
+                        "hooks/hooks-codex.json commandWindows must use exact '${PLUGIN_ROOT}' "
+                        "token without shell fallback syntax"
+                    )
+                elif "${PLUGIN_ROOT}" not in codex_win:
+                    errors.append("hooks/hooks-codex.json commandWindows must reference '${PLUGIN_ROOT}'")
+                if "powershell" in codex_def:
+                    errors.append("hooks/hooks-codex.json must not declare VS Code-only 'powershell' key")
 
     cursor_hooks = _load_json(repo_root / "hooks" / "hooks-cursor.json", errors)
     if cursor_hooks is not None:
@@ -377,8 +410,11 @@ def validate_hooks(repo_root: Path, errors: list[str]) -> None:
         nested_cursor = cursor_table.get("sessionStart") if _is_str_dict(cursor_table) else None
         if not _is_any_list(nested_cursor) or not nested_cursor or not _is_str_dict(nested_cursor[0]):
             errors.append("hooks/hooks-cursor.json missing 'hooks.sessionStart'")
-        elif nested_cursor[0].get("command") != "sh ./hooks/session-start.sh --harness cursor":
-            errors.append("hooks/hooks-cursor.json must invoke 'sh ./hooks/session-start.sh --harness cursor'")
+        elif nested_cursor[0].get("command") != 'sh "${CURSOR_PLUGIN_ROOT:-.}/hooks/session-start.sh" --harness cursor':
+            errors.append(
+                'hooks/hooks-cursor.json must invoke \'sh "${CURSOR_PLUGIN_ROOT:-.}/hooks/session-start.sh" '
+                "--harness cursor'"
+            )
 
     sh_script = repo_root / "hooks" / "session-start.sh"
     if not sh_script.is_file():
@@ -544,11 +580,11 @@ def validate_skills(repo_root: Path, errors: list[str]) -> None:
 def validate_markdown_links(repo_root: Path, errors: list[str]) -> None:
     """Validate that relative Markdown links resolve to existing files inside repo_root."""
     md_files: list[Path] = []
-    for top_doc in ("README.md", "AGENTS.md", "CONTRIBUTING.md"):
+    for top_doc in ("README.md", "CONTRIBUTING.md"):
         candidate = repo_root / top_doc
         if candidate.is_file():
             md_files.append(candidate)
-    for folder in ("skills", "agents", "rules"):
+    for folder in ("skills", "agents", "rules", ".agents/rules"):
         base = repo_root / folder
         if base.is_dir():
             md_files.extend(sorted(base.rglob("*.md")))
@@ -703,6 +739,18 @@ def main() -> int:
         return 1
     sys.stdout.write("All manifests, hooks, subagents, skills, and links validated.\n")
     return 0
+
+
+def _validate_logo_path(repo_root: Path, manifest_label: str, logo: str, errors: list[str]) -> None:
+    """Verify a manifest logo path stays inside repo_root and points to a file."""
+    resolved = (repo_root / logo).resolve()
+    try:
+        resolved.relative_to(repo_root.resolve())
+    except ValueError:
+        errors.append(f"{manifest_label} logo path escapes repository root: {logo}")
+        return
+    if not resolved.is_file():
+        errors.append(f"{manifest_label} logo file is missing: {logo}")
 
 
 def _is_str_dict(val: object) -> TypeGuard[dict[str, Any]]:

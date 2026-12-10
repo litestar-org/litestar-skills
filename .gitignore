@@ -34,11 +34,14 @@ build/
 
 # Flow framework state — local-only per project convention.
 # `.agents/*` (NOT `.agents/`) so git descends into the directory and honors
-# the `!`-includes below for `.agents/plugins/marketplace.json`.
+# the `!`-includes below for `.agents/plugins/marketplace.json` and `.agents/rules/`.
 .agents/*
 !.agents/plugins/
 .agents/plugins/*
 !.agents/plugins/marketplace.json
+!.agents/rules/
+.agents/rules/*
+!.agents/rules/litestar-project.md
 .beads/
 
 # Beads / Dolt internals

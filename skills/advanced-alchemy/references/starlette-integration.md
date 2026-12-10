@@ -42,8 +42,8 @@ Passing `app=app` calls `alchemy.init_app(app)` for you. If you want to construc
 Per-request session handling happens in a pure ASGI middleware (`SessionMiddleware` in `advanced_alchemy.extensions.starlette.config`) that the extension adds to the app during `init_app()`. The middleware:
 
 1. Creates or reuses a session on `request.state.<session_key>` when a handler first asks for one.
-2. Observes the response's `http.response.start` status code.
-3. Commits or rolls back based on that status code and the config's `commit_mode` — see [commit-modes.md](commit-modes.md) for the full predicate and the semantics of `manual`, `autocommit`, and `autocommit_include_redirect`.
+2. Observes the response's `http.response.start` status code and commits non-generator-managed sessions before sending `http.response.start`.
+3. Commits or rolls back based on that status code and the config's `commit_mode` — see [commit-modes.md](commit-modes.md) for the full predicate and the semantics of `manual`, `autocommit`, and `autocommit_include_redirect`. Autocommit failures are logged at `ERROR`, rolled back, closed, and re-raised instead of returning a silent 2xx response.
 4. Closes the session and deletes the `request.state` attribute.
 
 The middleware intercepts `send` directly rather than using `BaseHTTPMiddleware`, so generator-managed dependencies (used by service providers on the FastAPI subclass) can cleanly own the session lifecycle when needed.

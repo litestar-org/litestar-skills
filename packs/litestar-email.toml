@@ -1,3 +1,10 @@
+retired_symbols = [
+  "HttpxTransport",
+  "HttpxResponse",
+  "ensure_httpx",
+  "litestar_email.transports.httpx",
+]
+
 [pack]
 name = "litestar-email"
 detect_dependencies = ["litestar-email"]
@@ -5,8 +12,14 @@ languages = ["python"]
 
 [rules]
 official-fake-bypass = "scored"
+retired-symbol = "required"
 
 [fakes."litestar_email.EmailService"]
 fake = "litestar_email.InMemoryBackend / EmailConfig(backend='memory')"
 note = "Use InMemoryBackend to capture outgoing messages in tests instead of mocking SMTP or HTTP transports."
+language = "python"
+
+[fakes."litestar_email.transports.HTTPTransport"]
+fake = "litestar_email.transports.Httpx2Transport(transport=httpx2.MockTransport(...))"
+note = "Use Httpx2Transport with httpx2.MockTransport to test HTTP API backends without mocking internal transport methods."
 language = "python"

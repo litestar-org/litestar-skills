@@ -113,24 +113,24 @@ When executing `litestar run` with `GranianPlugin`, the execution model consists
 └────────────────────────────────────────────────────────┘
 ```
 
-- **Default Runner (`python -m granian`):** By default, `litestar-granian` invokes `python -m granian <app_path> --interface=asgi` (and appends `--factory` automatically when the Litestar target is an application factory).
-- **Compatibility Runner (`python -m litestar_granian._runner`):** Used automatically when `--fd`, `--reload-include`, or `--reload-exclude` is passed, patching `granian.cli.Server` with `LITESTAR_GRANIAN_FILE_DESCRIPTOR`, `LITESTAR_GRANIAN_RELOAD_INCLUDES`, or `LITESTAR_GRANIAN_RELOAD_EXCLUDES`.
+- **Default Runner (`python -m granian`):** By default, `litestar-granian` invokes `python -m granian <app_path> --interface=asgi` (and appends `--factory` automatically when the Litestar target is an application factory). When `--app-dir` (`LitestarEnv.cwd`) differs from the current directory, it is forwarded via `--working-dir`, or prepended to `PYTHONPATH` when an explicit distinct `--working-dir` is supplied.
+- **Compatibility Runner (`python -m litestar_granian._runner`):** Used automatically when `--fd` or non-empty `--reload-include`/`--reload-exclude` patterns are passed, patching `granian.cli.Server` with `LITESTAR_GRANIAN_FILE_DESCRIPTOR`, `LITESTAR_GRANIAN_RELOAD_INCLUDES`, or `LITESTAR_GRANIAN_RELOAD_EXCLUDES`. Empty reload patterns are filtered before `Path.match`, candidate paths are resolved against symlinked excluded directories, and inherited `--fd` sockets on free-threaded `MTServer` call `os.set_inheritable` without creating an un-detached `_sso` socket wrapper.
 
 ### Signal Handling and Termination Deadlines
 
 1. **Process Isolation:**
-   - **POSIX:** Spawns Granian with `start_new_session=True`. Signals sent to the parent process are forwarded to the entire child process group using `os.killpg(process.pid, signum)`.
+   - **POSIX:** Spawns Granian with `start_new_session=True`. Graceful signals (`SIGHUP`, `SIGINT`, `SIGTERM`) and other non-escalation signals are forwarded directly to the Granian supervisor PID using `os.kill(process.pid, signum)` (fixing `SIGHUP` worker reloads under `spawn` and clean exit status `0` under `--reload`). Post-exit signal forwarding is guarded and supervisor exceptions reap the child process.
    - **Windows:** Spawns Granian with `CREATE_NEW_PROCESS_GROUP`. Termination is signaled via `CTRL_BREAK_EVENT`.
 
 2. **Two-Stage Graceful Shutdown:**
-   - **Stage 1 (Graceful Request Drain):** When the first `SIGINT` (Ctrl+C) or `SIGTERM` arrives, the supervisor forwards the signal to the child group and arms a deadline timer calculated as `workers_kill_timeout + 5.0` seconds (10 seconds with the CLI defaults).
-   - **Stage 2 (Forced Termination):** If a second termination signal arrives before the child exits, or if the deadline timer expires, the supervisor immediately kills the process group with `SIGKILL` (POSIX) or `taskkill /PID <pid> /T /F` (Windows).
+   - **Stage 1 (Graceful Request Drain):** When the first `SIGINT` (Ctrl+C) or `SIGTERM` arrives, the supervisor forwards the signal to the Granian supervisor PID and arms a deadline timer calculated as `workers_kill_timeout + 5.0` seconds (10 seconds with the CLI defaults).
+   - **Stage 2 (Forced Termination):** If a second termination signal arrives before the child exits, or if the deadline timer expires, the supervisor immediately kills the process group with `SIGKILL` (POSIX `os.killpg`) or `taskkill /PID <pid> /T /F` (Windows).
 
 3. **Normalized Exit Status:**
    If the child process terminates due to a signal, the supervisor translates negative return codes into standard POSIX shell exit statuses: `128 + signum`.
 
-4. **Lifespan Unwinding:**
-   Litestar server lifespans (e.g. database connection pools, queue consumers, background task schedulers) remain active for the duration of Granian's execution and are unwound in the parent process during exit stack cleanup, even after forced termination.
+4. **Lifespan & Environment Unwinding:**
+   Litestar server lifespans (e.g. database connection pools, queue consumers, background task schedulers) remain active for the duration of Granian's execution and are unwound in the parent process during exit stack cleanup, even after forced termination. `LITESTAR_APP`, `LITESTAR_HOST`, `LITESTAR_PORT`, `LITESTAR_DEBUG`, and `LITESTAR_PDB` are restored in the parent process environment after `litestar run` exits.
 
 ---
 
@@ -148,7 +148,7 @@ When `static="auto"` is configured:
    - Placement (when present) must be `"native"` (`"asgi"` placement or a truthy `fallback_reason` triggers fallback).
    - Mount routes must be local absolute URL paths starting with `/` (e.g. `/static/web/`).
    - Directories must exist on disk and contain at least one entry.
-   - All mounts must share a consistent directory index filename (e.g. `index.html` or `None`).
+   - All mounts must share a consistent directory index filename (e.g. `index.html` or `None`; `"."`, `".."`, and path-separated values containing `/` or `\` are rejected).
 4. If validation succeeds, Granian natively configures `--static-path-route`, `--static-path-mount`, `--static-path-dir-to-file` (when a directory index is set), and `--static-path-expires`.
 5. If zero or multiple static providers exist, or if validation fails, the supervisor logs an informational message (`"Using Litestar for static files"`) and falls back to Litestar's standard ASGI static routing.
 
@@ -164,8 +164,8 @@ Granian runs in child worker processes and cannot share Python logger locks, str
 
 To provide consistent log formatting without cross-process corruption:
 
-1. `litestar_granian.logging.build_logging_config` first inspects the active `"litestar"` standard-library logger's handlers (including `QueueHandler` listeners) and falls back to `app.logging_config` (or `standard_lib_logging_config` wrapped by `StructlogPlugin`).
-2. It detaches and pickles a clean copy of the active `Formatter` instance (preserving processor lists such as `processors` and `foreign_pre_chain`).
+1. `litestar_granian.logging.build_logging_config` first inspects the active `"litestar"` standard-library logger's handlers (including `QueueHandler` listeners) and falls back to `app.logging_config` (or `standard_lib_logging_config` wrapped by `StructlogPlugin`), respecting `propagate` (defaults to `True`) when falling back to root handlers.
+2. It pickles the active `Formatter` instance using a custom `pickle.Pickler` dispatch table that converts nested `logging.config.ConvertingDict`, `ConvertingList`, and `ConvertingTuple` containers into plain `dict`, `list`, and `tuple` objects (preventing `_FormatterSetupError` on `LoggingConfig` formatters using `defaults` or dict/list kwargs).
 3. It generates a temporary mode-600 JSON configuration file replacing Granian's `generic` (`_granian`) and `access` (`granian.access`) formatters with `litestar_granian.logging.load_serialized_formatter`.
 4. Granian workers reconstruct identical formatting instances locally in child processes without sharing handlers, queues, or locks.
 5. Providing an explicit `--log-config /path/to/config.json` CLI option overrides this bridge completely.

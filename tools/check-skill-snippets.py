@@ -1,7 +1,7 @@
 """Check fenced code snippets and prose hygiene across skills and agent docs.
 
-Walks shipped Markdown files under ``skills/``, ``agents/``, ``README.md``, and
-``AGENTS.md``, validating fenced Python and TypeScript/JavaScript code blocks
+Walks shipped Markdown files under ``skills/``, ``agents/``, ``.agents/rules/``,
+and ``README.md``, validating fenced Python and TypeScript/JavaScript code blocks
 (while honoring ``# pragma: prerelease-example`` and ``# pragma: legacy-example``)
 and scanning prose for retired upstream symbols, filler phrasing, count-prefixed
 headings, leaked review ceremony, and Sphinx rST roles in Markdown.
@@ -107,12 +107,18 @@ def check_file(
     *,
     repo_root: Path = REPO_ROOT,
     retired_symbols: tuple[str, ...] = (),
+    compiled_retired: tuple[tuple[str, re.Pattern[str]], ...] | None = None,
 ) -> list[Finding]:
     """Inspect a Markdown file's prose and fenced Python/TS/JS code blocks."""
     rel_posix = _relative_posix(path, repo_root)
     text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
     lines = text.splitlines()
     findings: list[Finding] = []
+    retired_patterns = (
+        compiled_retired
+        if compiled_retired is not None
+        else tuple((token, _compile_retired_pattern(token)) for token in retired_symbols)
+    )
 
     in_frontmatter = bool(lines) and lines[0].strip() == "---"
     in_fence = False
@@ -125,7 +131,7 @@ def check_file(
 
     is_docs_skill = rel_posix.startswith("skills/litestar-docs/")
     is_docs_skill_root = rel_posix == "skills/litestar-docs/SKILL.md"
-    skip_retired_scan = rel_posix in {"README.md", "AGENTS.md", "CONTRIBUTING.md"}
+    skip_retired_scan = rel_posix in {"README.md", "CONTRIBUTING.md"}
 
     for idx, line in enumerate(lines, start=1):
         stripped = line.strip()
@@ -154,7 +160,7 @@ def check_file(
                     info=fence_info,
                     start_line=fence_start,
                     buf=fence_buf,
-                    retired_symbols=() if skip_retired_scan else retired_symbols,
+                    retired_patterns=() if skip_retired_scan else retired_patterns,
                     findings=findings,
                 )
                 in_fence = False
@@ -173,8 +179,8 @@ def check_file(
             )
 
         if not skip_retired_scan:
-            for token in retired_symbols:
-                if token in line:
+            for token, pattern in retired_patterns:
+                if pattern.search(line):
                     findings.append(Finding(path, idx, "retired-symbol", f"References retired symbol {token!r}"))
 
         if not is_docs_skill and _RST_ROLE_RE.search(line):
@@ -205,18 +211,20 @@ def check_repository(repo_root: Path = REPO_ROOT) -> list[Finding]:
     """Scan all canonical skill and agent Markdown files under ``repo_root``."""
     retired = load_pack_retired_symbols(repo_root)
     targets: list[Path] = []
-    for folder in ("skills", "agents"):
+    for folder in ("skills", "agents", ".agents/rules"):
         base = repo_root / folder
         if base.is_dir():
             targets.extend(sorted(base.rglob("*.md")))
-    for root_doc in ("README.md", "AGENTS.md"):
-        candidate = repo_root / root_doc
-        if candidate.is_file():
-            targets.append(candidate)
+    readme = repo_root / "README.md"
+    if readme.is_file():
+        targets.append(readme)
 
+    compiled_retired = tuple((token, _compile_retired_pattern(token)) for token in retired)
     findings: list[Finding] = []
     for path in targets:
-        findings.extend(check_file(path, repo_root=repo_root, retired_symbols=retired))
+        findings.extend(
+            check_file(path, repo_root=repo_root, retired_symbols=retired, compiled_retired=compiled_retired)
+        )
     return findings
 
 
@@ -247,6 +255,13 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _compile_retired_pattern(token: str) -> re.Pattern[str]:
+    """Compile a boundary-aware regex for one retired symbol token."""
+    prefix = r"(?<!\w)" if token and (token[0].isalnum() or token[0] == "_") else ""
+    suffix = r"(?!\w)" if token and (token[-1].isalnum() or token[-1] == "_") else ""
+    return re.compile(f"{prefix}{re.escape(token)}{suffix}")
+
+
 def _check_fenced_block(
     *,
     path: Path,
@@ -255,7 +270,7 @@ def _check_fenced_block(
     info: str,
     start_line: int,
     buf: list[str],
-    retired_symbols: tuple[str, ...],
+    retired_patterns: tuple[tuple[str, re.Pattern[str]], ...],
     findings: list[Finding],
 ) -> None:
     """Validate one fenced code block unless exempted by a supported pragma."""
@@ -265,9 +280,9 @@ def _check_fenced_block(
     if any(pragma in info or pragma in body for pragma in EXEMPT_PRAGMAS):
         return
 
-    for token in retired_symbols:
+    for token, pattern in retired_patterns:
         for offset, line in enumerate(buf):
-            if token in line:
+            if pattern.search(line):
                 findings.append(
                     Finding(
                         path,
@@ -412,13 +427,21 @@ def _run_optional_flow_scan(repo_root: Path) -> int:
     if flow_bin is None:
         sys.stdout.write("[INFO] 'flow' not found on PATH; skipped optional flow health scan.\n")
         return 0
-    proc = subprocess.run(
-        [flow_bin, "health", "scan", "--lang", "md", "--format", "json", "skills", "agents"],
-        cwd=repo_root,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    scan_targets = [name for name in ("skills", "agents", ".agents/rules") if (repo_root / name).is_dir()]
+    if not scan_targets:
+        return 0
+    try:
+        proc = subprocess.run(
+            [flow_bin, "health", "scan", "--lang", "md", "--format", "json", *scan_targets],
+            cwd=repo_root,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except subprocess.TimeoutExpired:
+        sys.stderr.write("[FAIL] flow health scan timed out after 60s.\n")
+        return 1
     if not proc.stdout.strip():
         return 0
     try:

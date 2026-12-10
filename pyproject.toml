@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "litestar-skills"
-version = "0.16.0"
+version = "0.17.0"
 description = "Opinionated first-party agent skills, plugins, subagents, slash commands, and MCP servers for the Litestar framework ecosystem"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -43,26 +43,26 @@ dev = [
 # working environment — otherwise those checks silently run against stale or
 # missing upstreams.
 validation = [
-  "advanced-alchemy[cli,cryptography,fsspec,obstore]>=1.13.0b4",
+  "advanced-alchemy[cli,cryptography,fsspec,obstore]>=1.13.0b5",
   "argon2-cffi>=23.1",  # advanced_alchemy.types.password_hash.argon2 imports argon2 at module load
-  "dishka>=1.4",
+  "dishka>=1.10.1,<2",
   "flask>=3.0",        # advanced_alchemy.extensions.flask imports flask at module load
   "litestar[jinja,jwt]>=2.25.0",
   "litestar-autowire>=0.2.0",
-  "litestar-email>=0.4.0",
-  "litestar-granian>=0.17.0",
+  "litestar-email>=0.5.1",
+  "litestar-granian>=0.17.1",
   "litestar-htmx>=0.5.0",
-  "litestar-mcp[a2a]>=0.21.0",
-  "litestar-queues[advanced-alchemy,sqlspec]>=0.15.1",
-  "litestar-saq[psycopg]>=0.8.0",
-  "litestar-security>=0.9.5",
-  "litestar-vite>=0.34.0",
+  "litestar-mcp[a2a]>=0.22.3",
+  "litestar-queues[advanced-alchemy,dishka,sqlspec]>=0.16.2",
+  "litestar-saq[psycopg]>=0.9.1",
+  "litestar-security>=0.10.2",
+  "litestar-vite>=0.36.0",
   "msgspec>=0.23.0",
   "polyfactory[beanie,sqlalchemy]>=3.5.0",
-  "pytest-databases>=0.20.0b3",
+  "pytest-databases>=0.21.0",
   "sanic[ext]>=24.6",  # advanced_alchemy.extensions.flask/sanic imports sanic_ext at module load
   "sqlmodel>=0.0.27",
-  "sqlspec[adk,asyncpg,duckdb,oracledb,performance,psycopg]>=0.74.3",
+  "sqlspec[adk,asyncpg,duckdb,oracledb,performance,psycopg]>=0.75.2",
 ]
 
 [project.entry-points."flow.health_packs"]
@@ -90,13 +90,14 @@ include = [
   "templates",
   "hooks",
   "hooks.json",
+  "assets",
   "plugin.json",
   ".claude-plugin",
   ".codex-plugin",
   ".cursor-plugin",
   ".opencode",
-  "AGENTS.md",
   "README.md",
+  "CONTRIBUTING.md",
   "LICENSE",
 ]
 
@@ -140,6 +141,8 @@ exclude = ["\\.agents/", "\\.beads/", "node_modules/"]
 [tool.pyright]
 pythonVersion = "3.11"
 typeCheckingMode = "strict"
+venvPath = "."
+venv = ".venv"
 include = ["tools", "tests"]
 exclude = [".agents", ".beads", "node_modules", "**/__pycache__"]
 
@@ -180,7 +183,7 @@ exclude_lines = [
 # bump-my-version — atomic multi-manifest version sync
 # ============================================================
 [tool.bumpversion]
-current_version = "0.16.0"
+current_version = "0.17.0"
 commit = false
 tag = false
 tag_name = "v{new_version}"
@@ -219,10 +222,5 @@ replace = '"version": "{new_version}"'
 
 [[tool.bumpversion.files]]
 filename = ".cursor-plugin/plugin.json"
-search = '"version": "{current_version}"'
-replace = '"version": "{new_version}"'
-
-[[tool.bumpversion.files]]
-filename = ".agents/plugins/marketplace.json"
 search = '"version": "{current_version}"'
 replace = '"version": "{new_version}"'

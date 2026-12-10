@@ -6,7 +6,10 @@ as HTTP.
 ## Transport Rules
 
 - Browser cookie authentication additionally requires an **exact allowed
-  `Origin`**.
+  `Origin`** from `allowed_origins` (canonical HTTP(S) origins; port `0` is
+  rejected) or `allowed_native_origins` (canonical `scheme://host` native
+  webview origins without ports; rejects `about`, `blob`, `data`, `file`,
+  `ftp`, `http`, `https`, `javascript`, `vbscript`, `ws`, and `wss` schemes).
 - Non-browser clients may use the `Authorization` header.
 - Bearer credentials in query strings are **prohibited**.
 
@@ -24,6 +27,16 @@ request database transaction for the socket lifetime.
 One-time WebSocket connect tokens are short-lived, HMAC-digested, bound to
 route / origin / policy, and atomically consumed. They are the answer when a
 browser cannot present the normal credential transport.
+
+Redemption and session lifetime are tracked separately (`0.10.0`):
+`WebSocketConnectAuthorization.expires_at` governs the short handshake
+redemption deadline (capped at `credential_expires_at` when expiring), while
+`credential_expires_at` preserves the issuing credential's expiry (including
+explicit `None` for non-expiring credentials) so established connections are not
+closed when the redemption window elapses. Omitting `credential_expires_at`
+retains the legacy fallback to `expires_at`. Custom stores must persist
+`credential_expires_at` verbatim; `assert_websocket_connect_token_store_conformance`
+checks the explicit `None` round-trip.
 
 This is the pattern often called a WebSocket *ticket*. It is named for what it
 authorizes here, because the library already issues access and refresh tokens
@@ -83,6 +96,7 @@ from litestar_security import WebSocketSecurityConfig
 
 ws_config = WebSocketSecurityConfig(
     allowed_origins=frozenset({"https://app.example.com"}),
+    allowed_native_origins=frozenset({"tauri://localhost"}),
     connect_token_store=connect_token_store,
     current_security_epoch=fetch_user_security_epoch,
 )
@@ -92,8 +106,11 @@ ws_config = WebSocketSecurityConfig(
 
 `issue_websocket_connect_token()` and `WebSocketConnectTokenService` remain
 available when an application needs manual control of connect-token bindings or
-storage. `InMemoryWebSocketConnectTokenStore` is suitable only for a single
-worker — connect tokens must be consumed atomically across the deployment.
+storage. Pass `allowed_native_origins` to `WebSocketConnectTokenIssuer` when
+issuing tokens directly for native webviews (non-HTTP(S) origins must appear in
+`allowed_native_origins`). `InMemoryWebSocketConnectTokenStore` is suitable only
+for a single worker — connect tokens must be consumed atomically across the
+deployment.
 
 ## WebSocket Close Codes
 

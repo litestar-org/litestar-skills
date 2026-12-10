@@ -9,65 +9,65 @@ imports = ["litestar"]
 [[package]]
 pypi = "advanced-alchemy"
 version = "1.12.0"
-prerelease = "1.13.0b4"
-date = "2026-12-05"
-tag = "v1.13.0b4"
+prerelease = "1.13.0b5"
+date = "2026-12-07"
+tag = "v1.13.0b5"
 skills = ["skills/advanced-alchemy"]
 imports = ["advanced_alchemy"]
 
 [[package]]
 pypi = "sqlspec"
-version = "0.74.3"
-date = "2026-12-05"
-tag = "v0.74.3"
+version = "0.75.2"
+date = "2026-12-08"
+tag = "v0.75.2"
 skills = ["skills/sqlspec"]
 imports = ["sqlspec"]
 
 [[package]]
 pypi = "litestar-queues"
-version = "0.15.1"
-date = "2026-12-05"
-tag = "v0.15.1"
+version = "0.16.2"
+date = "2026-12-08"
+tag = "v0.16.2"
 skills = ["skills/litestar-queues"]
 imports = ["litestar_queues"]
 
 [[package]]
 pypi = "litestar-vite"
-version = "0.34.0"
-date = "2026-11-19"
-tag = "v0.34.0"
+version = "0.36.0"
+date = "2026-12-08"
+tag = "v0.36.0"
 skills = ["skills/litestar-vite"]
 imports = ["litestar_vite"]
 
 [[package]]
 pypi = "litestar-mcp"
-version = "0.21.0"
-date = "2026-12-05"
-tag = "v0.21.0"
+version = "0.22.3"
+date = "2026-12-09"
+tag = "v0.22.3"
 skills = ["skills/litestar-mcp"]
 imports = ["litestar_mcp"]
 
 [[package]]
 pypi = "litestar-saq"
-version = "0.8.0"
-date = "2026-06-03"
-tag = "v0.8.0"
+version = "0.9.1"
+date = "2026-12-08"
+tag = "v0.9.1"
 skills = ["skills/litestar-saq"]
 imports = ["litestar_saq"]
 
 [[package]]
 pypi = "litestar-granian"
-version = "0.17.0"
-date = "2026-11-01"
-tag = "v0.17.0"
+version = "0.17.1"
+date = "2026-12-08"
+tag = "v0.17.1"
 skills = ["skills/litestar-granian"]
 imports = ["litestar_granian"]
 
 [[package]]
 pypi = "litestar-email"
-version = "0.4.0"
-date = "2026-05-03"
-tag = "v0.4.0"
+version = "0.5.1"
+date = "2026-12-08"
+tag = "v0.5.1"
 skills = ["skills/litestar-email"]
 imports = ["litestar_email"]
 
@@ -81,10 +81,9 @@ imports = ["litestar_htmx"]
 
 [[package]]
 pypi = "pytest-databases"
-version = "0.19.0"
-prerelease = "0.20.0b3"
-date = "2026-12-05"
-tag = "v0.20.0b3"
+version = "0.21.0"
+date = "2026-12-08"
+tag = "v0.21.0"
 skills = ["skills/pytest-databases"]
 imports = ["pytest_databases"]
 
@@ -114,8 +113,8 @@ imports = ["litestar_autowire"]
 
 [[package]]
 pypi = "litestar-security"
-version = "0.9.5"
-date = "2026-12-05"
-tag = "v0.9.5"
+version = "0.10.2"
+date = "2026-12-08"
+tag = "v0.10.2"
 skills = ["skills/litestar-security"]
 imports = ["litestar_security"]

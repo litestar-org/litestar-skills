@@ -188,6 +188,20 @@ def test_session_start_sh_emits_valid_envelopes(tmp_path: Path, use_pwsh: bool) 
     assert "sqlspec" in payload_claude["hookSpecificOutput"]["additionalContext"]
     assert "EXTREMELY_IMPORTANT" not in payload_claude["hookSpecificOutput"]["additionalContext"]
 
+    res_codex = _run_session_hook("codex", tmp_path, use_pwsh=use_pwsh)
+    payload_codex = json.loads(res_codex.stdout)
+    assert payload_codex["continue"] is True
+    assert payload_codex["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+    assert "sqlspec" in payload_codex["hookSpecificOutput"]["additionalContext"]
+
+    res_subagent = _run_session_hook(
+        "agy",
+        tmp_path,
+        stdin_text=json.dumps({"parentConversationId": "parent-123"}),
+        use_pwsh=use_pwsh,
+    )
+    assert json.loads(res_subagent.stdout) == {}
+
     res_cursor = _run_session_hook("cursor", tmp_path, use_pwsh=use_pwsh)
     payload_cursor = json.loads(res_cursor.stdout)
     assert payload_cursor["continue"] is True
@@ -248,12 +262,130 @@ def test_session_start_quiet_in_non_litestar_workspace_and_upstream_aware(tmp_pa
     assert plugin_json["detected_skills"] == ["litestar-styleguide"]
     assert "Litestar skills plugin workspace" in plugin_json["context"]
 
+    prose_only = tmp_path / "prose-only-app"
+    prose_only.mkdir()
+    (prose_only / "pyproject.toml").write_text(
+        '[project]\nname = "notes"\ndescription = "Migrated from litestar and sqlspec"\n'
+        'authors = [{name = "Dev", email = "litestar@example.com"}]\ndependencies = ["click"]\n',
+        encoding="utf-8",
+    )
+    assert json.loads(_run_session_hook("json", prose_only, use_pwsh=use_pwsh).stdout) == {
+        "detected_skills": [],
+        "context": "",
+    }
+
+    extras_dir = tmp_path / "extras-app"
+    extras_dir.mkdir()
+    (extras_dir / "pyproject.toml").write_text(
+        '[project]\nname = "extras-app"\ndependencies = [\n'
+        '    "litestar[jinja,jwt]>=2.25.0",\n'
+        '    "sqlspec[asyncpg]>=0.75.2",\n'
+        "]\n",
+        encoding="utf-8",
+    )
+    extras_json = json.loads(_run_session_hook("json", extras_dir, use_pwsh=use_pwsh).stdout)
+    assert "litestar" in extras_json["detected_skills"]
+    assert "sqlspec" in extras_json["detected_skills"]
+
+
+def test_hooks_validation_rejects_codex_plugin_root_and_missing_logo(tmp_path: Path) -> None:
+    """Verify hooks-codex rejects ${CODEX_PLUGIN_ROOT} and plugin.json checks logo existence."""
+    _write_minimal_repo(tmp_path)
+    (tmp_path / "plugin.json").write_text(
+        json.dumps(
+            {
+                "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+                "name": PLUGIN_ID,
+                "displayName": "Litestar",
+                "version": "0.10.0",
+                "description": "Litestar skills",
+                "logo": "assets/missing.svg",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "hooks" / "hooks-codex.json").write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "SessionStart": [
+                        {
+                            "matcher": "startup",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": 'sh "${CODEX_PLUGIN_ROOT}/hooks/session-start.sh" --harness codex',
+                                    "commandWindows": (
+                                        'powershell -File "${CODEX_PLUGIN_ROOT}/hooks/session-start.ps1" '
+                                        "--harness codex"
+                                    ),
+                                    "powershell": "bad",
+                                }
+                            ],
+                        }
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    errors: list[str] = []
+    validate_manifests(tmp_path, errors)
+    validate_hooks(tmp_path, errors)
+    assert any("logo file is missing" in err for err in errors)
+    assert any("${CODEX_PLUGIN_ROOT}" in err for err in errors)
+    assert any("VS Code-only 'powershell'" in err for err in errors)
+
+    (tmp_path / "plugin.json").write_text(
+        json.dumps(
+            {
+                "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+                "name": PLUGIN_ID,
+                "displayName": "Litestar",
+                "version": "0.10.0",
+                "description": "Litestar skills",
+                "logo": "../outside.svg",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "hooks" / "hooks-codex.json").write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "SessionStart": [
+                        {
+                            "matcher": "startup",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/session-start.sh" --harness codex',
+                                    "commandWindows": (
+                                        'powershell -File "${CLAUDE_PLUGIN_ROOT}/hooks/session-start.ps1" '
+                                        "--harness codex"
+                                    ),
+                                }
+                            ],
+                        }
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    escape_errors: list[str] = []
+    validate_manifests(tmp_path, escape_errors)
+    validate_hooks(tmp_path, escape_errors)
+    assert any("logo path escapes repository root" in err for err in escape_errors)
+    assert any("not '${CLAUDE_PLUGIN_ROOT}'" in err for err in escape_errors)
+
 
 def _run_session_hook(
     harness: str,
     project_dir: Path,
     *,
     env_overrides: dict[str, str] | None = None,
+    stdin_text: str | None = None,
     use_pwsh: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Execute the POSIX sh or PowerShell SessionStart hook with a clean environment."""
@@ -297,6 +429,7 @@ def _run_session_hook(
         cmd,
         cwd=REPO_ROOT,
         env=env,
+        input=stdin_text,
         check=True,
         capture_output=True,
         text=True,
@@ -312,8 +445,7 @@ def _write_minimal_repo(root: Path, version: str = "0.10.0") -> None:
         '[[tool.bumpversion.files]]\nfilename = ".claude-plugin/plugin.json"\n'
         '[[tool.bumpversion.files]]\nfilename = ".claude-plugin/marketplace.json"\n'
         '[[tool.bumpversion.files]]\nfilename = ".codex-plugin/plugin.json"\n'
-        '[[tool.bumpversion.files]]\nfilename = ".cursor-plugin/plugin.json"\n'
-        '[[tool.bumpversion.files]]\nfilename = ".agents/plugins/marketplace.json"\n',
+        '[[tool.bumpversion.files]]\nfilename = ".cursor-plugin/plugin.json"\n',
         encoding="utf-8",
     )
     (root / "package.json").write_text(
@@ -369,7 +501,7 @@ def _write_minimal_repo(root: Path, version: str = "0.10.0") -> None:
                 "name": PLUGIN_ID,
                 "version": version,
                 "skills": "./skills/",
-                "hooks": "./hooks/hooks-claude.json",
+                "hooks": "./hooks/hooks-codex.json",
             }
         ),
         encoding="utf-8",
@@ -394,7 +526,6 @@ def _write_minimal_repo(root: Path, version: str = "0.10.0") -> None:
                     {
                         "name": PLUGIN_ID,
                         "source": {"source": "local", "path": "./"},
-                        "version": version,
                     }
                 ],
             }
@@ -432,12 +563,32 @@ def _write_minimal_repo(root: Path, version: str = "0.10.0") -> None:
                                         'sh "${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-.}}'
                                         '/hooks/session-start.sh" --harness claude'
                                     ),
-                                    "commandWindows": (
-                                        "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass "
-                                        '-File "${CLAUDE_PLUGIN_ROOT}/hooks/session-start.ps1" --harness claude'
-                                    ),
                                     "powershell": (
                                         '& "${CLAUDE_PLUGIN_ROOT}/hooks/session-start.ps1" --harness claude'
+                                    ),
+                                }
+                            ],
+                        }
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (root / "hooks" / "hooks-codex.json").write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "SessionStart": [
+                        {
+                            "matcher": "startup|clear|compact",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": 'sh "${PLUGIN_ROOT}/hooks/session-start.sh" --harness codex',
+                                    "commandWindows": (
+                                        "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass "
+                                        '-File "${PLUGIN_ROOT}/hooks/session-start.ps1" --harness codex'
                                     ),
                                 }
                             ],
@@ -452,7 +603,11 @@ def _write_minimal_repo(root: Path, version: str = "0.10.0") -> None:
         json.dumps(
             {
                 "version": 1,
-                "hooks": {"sessionStart": [{"command": "sh ./hooks/session-start.sh --harness cursor"}]},
+                "hooks": {
+                    "sessionStart": [
+                        {"command": 'sh "${CURSOR_PLUGIN_ROOT:-.}/hooks/session-start.sh" --harness cursor'}
+                    ]
+                },
             }
         ),
         encoding="utf-8",

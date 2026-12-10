@@ -24,7 +24,7 @@ Evaluate each file strictly against the detected stack. Do not flag `SQLSpecAsyn
 When read-only shell commands are available and `flow` is on `PATH`:
 
 1. Run `flow health scan --changed-only --format json` to capture diff-scoped typing, boundary, serializer, and test-discipline findings (auto-loading matching `packs/*.toml` rules).
-2. When test files changed, run `flow inspect fakes --format json` to surface official ecosystem test doubles (`AsyncTestClient`, `InMemorySecurityBackend`, `MemoryBackendConfig`, `SQLAlchemyAsyncMockRepository`, `pytest-databases` fixtures).
+2. When test files changed, run `flow inspect fakes --format json` to surface official ecosystem test doubles (`AsyncTestClient`, `InMemorySecurityBackend`, `InMemoryQueueBackend`, `ImmediateExecutionBackend`, `SQLAlchemyAsyncMockRepository`, `pytest-databases` fixtures).
 3. Merge structured findings with the framework review criteria below. When `flow` is absent or shell access is disabled, run the static checklist directly without failing.
 
 # Review Criteria

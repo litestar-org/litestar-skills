@@ -14,17 +14,21 @@ For low-level routing control (context managers, explicit bind groups), see the 
 
 ### Basic: Primary + Read Replicas
 
+Use `engines={...}` (the legacy `primary_connection_string` and `read_replicas` fields emit `DeprecationWarning` in `1.13.0` and are removed in `2.0.0`):
+
 ```python
 from advanced_alchemy.config import SQLAlchemyAsyncConfig
 from advanced_alchemy.config.routing import RoutingConfig
 
 db_config = SQLAlchemyAsyncConfig(
     routing_config=RoutingConfig(
-        primary_connection_string="postgresql+asyncpg://user:pass@primary:5432/app",
-        read_replicas=[
-            "postgresql+asyncpg://user:pass@replica1:5432/app",
-            "postgresql+asyncpg://user:pass@replica2:5432/app",
-        ],
+        engines={
+            "default": ["postgresql+asyncpg://user:pass@primary:5432/app"],
+            "read": [
+                "postgresql+asyncpg://user:pass@replica1:5432/app",
+                "postgresql+asyncpg://user:pass@replica2:5432/app",
+            ],
+        },
     ),
 )
 ```
@@ -75,8 +79,8 @@ from advanced_alchemy.config.routing import RoutingConfig, RoutingStrategy
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `primary_connection_string` | `str \| None` | `None` | Legacy shorthand for default group primary |
-| `read_replicas` | `list[str \| EngineConfig]` | `[]` | Legacy shorthand for read group engines |
+| `primary_connection_string` | `str \| None` | `None` | Deprecated in `1.13.0` (removed in `2.0.0`); use `engines["default"]` |
+| `read_replicas` | `list[str \| EngineConfig]` | `[]` | Deprecated in `1.13.0` (removed in `2.0.0`); use `engines["read"]` |
 | `engines` | `dict[str, list[str \| EngineConfig]]` | `{}` | Named engine groups |
 | `default_group` | `str` | `"default"` | Group used for write operations |
 | `read_group` | `str` | `"read"` | Group used for read operations |
@@ -96,7 +100,7 @@ from advanced_alchemy.config.routing import EngineConfig, ReplicaConfig
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `connection_string` | `str` | required | Database connection URL |
-| `weight` | `int` | `1` | Stored configuration; 1.12 selectors do not apply weights |
+| `weight` | `int` | `1` | Stored configuration; selectors do not apply weights |
 | `name` | `str` | `""` | Human-readable label |
 
 ---
@@ -140,8 +144,10 @@ from advanced_alchemy.routing import RandomSelector, RoundRobinSelector
 from advanced_alchemy.config.routing import RoutingConfig, RoutingStrategy
 
 routing = RoutingConfig(
-    primary_connection_string="postgresql+asyncpg://primary/app",
-    read_replicas=["postgresql+asyncpg://replica/app"],
+    engines={
+        "default": ["postgresql+asyncpg://primary/app"],
+        "read": ["postgresql+asyncpg://replica/app"],
+    },
     routing_strategy=RoutingStrategy.RANDOM,
 )
 ```
@@ -209,8 +215,10 @@ from sqlalchemy import select
 
 maker = RoutingAsyncSessionMaker(
     routing_config=RoutingConfig(
-        primary_connection_string="postgresql+asyncpg://primary/app",
-        read_replicas=["postgresql+asyncpg://replica1/app"],
+        engines={
+            "default": ["postgresql+asyncpg://primary/app"],
+            "read": ["postgresql+asyncpg://replica1/app"],
+        },
     ),
     engine_config={"pool_size": 20, "max_overflow": 10},
     session_config={"expire_on_commit": False},
@@ -233,8 +241,10 @@ from sqlalchemy import select
 
 maker = RoutingSyncSessionMaker(
     routing_config=RoutingConfig(
-        primary_connection_string="postgresql://primary/app",
-        read_replicas=["postgresql://replica1/app"],
+        engines={
+            "default": ["postgresql://primary/app"],
+            "read": ["postgresql://replica1/app"],
+        },
     ),
 )
 
@@ -245,7 +255,7 @@ maker.close_all()
 
 ### Disposing Session Makers & Listener Caveat
 
-`advanced_alchemy.routing` exports `dispose_session_maker_async(session_maker)` and `dispose_session_maker_sync(session_maker)`, which invoke `close_all()` when given a `RoutingAsyncSessionMaker` / `RoutingSyncSessionMaker` (disposing both primary and replica engines) and are no-ops for standard SQLAlchemy session makers. The Starlette/FastAPI and Sanic extensions call these helpers automatically during shutdown.
+`advanced_alchemy.routing` exports `dispose_session_maker_async(session_maker)` and `dispose_session_maker_sync(session_maker)`, which invoke `close_all()` when given a `RoutingAsyncSessionMaker` / `RoutingSyncSessionMaker` (disposing both primary and replica engines) and are no-ops for standard SQLAlchemy session makers. The Starlette/FastAPI and Sanic extensions call these helpers automatically during shutdown. `RoutingSyncSessionMaker.session_maker` is the sole public property (`1.13.0b5` removed the unreleased legacy alias). `RoutingConfig`, `EngineConfig`, and `GenericSQLAlchemyConfig` redact connection-string credentials in `repr()`, and `SQLAlchemy*Config(encryption_key=...)` scopes encryption keys per engine dialect including routing engines.
 
 > **Session Listeners with `routing_config`**: Because `RoutingAsyncSessionMaker` and `RoutingSyncSessionMaker` are custom callable classes rather than `async_sessionmaker` / `sessionmaker` subclasses, `SQLAlchemyAsyncConfig.create_session_maker()` / `SQLAlchemySyncConfig.create_session_maker()` skips automatic session-scoped event listener registration (`touch_updated_timestamp`, `FileObjectListener`, `CacheListener`) when `routing_config` is enabled. If your routed sessions rely on those listeners, register them on `RoutingSyncSession` or the underlying `Session` class explicitly.
 
@@ -262,8 +272,10 @@ from sqlalchemy import insert, select
 
 db_config = SQLAlchemyAsyncConfig(
     routing_config=RoutingConfig(
-        primary_connection_string="postgresql+asyncpg://primary/app",
-        read_replicas=["postgresql+asyncpg://replica/app"],
+        engines={
+            "default": ["postgresql+asyncpg://primary/app"],
+            "read": ["postgresql+asyncpg://replica/app"],
+        },
     ),
 )
 

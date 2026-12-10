@@ -214,6 +214,8 @@ async def list_users(
 
 With `count_with_window_function=True` (default in 1.x) and `LimitOffsetFilter`, an empty page triggers a fallback `COUNT` query so `total` stays accurate instead of collapsing to `0`.
 
+`ResultConverter.to_schema()` accepts standard-library and Pydantic dataclasses as `schema_type` for single items, `OffsetPagination`, and `CursorPagination`. Standard dataclasses use `msgspec.convert` when `msgspec` is installed (falling back to field extraction), and Pydantic dataclasses validate via `TypeAdapter(..., from_attributes=True)`.
+
 ## Loader Options for Eager Loading
 
 Override default lazy loading for specific queries:
@@ -383,6 +385,8 @@ try:
 except NotFoundError:
     raise HTTPException(status_code=404, detail="User not found")
 ```
+
+Non-integrity `StatementError` subclasses (`OperationalError`, `ProgrammingError`, `DataError`, `InterfaceError`, and plain `StatementError`) raise `RepositoryError` (mapped to HTTP 500 in Litestar), not `IntegrityError` (HTTP 409). Only constraint violations raise `IntegrityError` / `DuplicateKeyError` / `ForeignKeyError`.
 
 ## Slug Generation & Relationship Population in Lifecycle Hooks
 

@@ -12,6 +12,7 @@ Enable `InertiaConfig(precognition=True)` and decorate form handlers with `@prec
 
 ```python
 from litestar import Request, post
+from litestar.params import JSONBody
 from litestar_vite.inertia import InertiaConfig, InertiaRedirect, precognition
 
 inertia_config = InertiaConfig(precognition=True)
@@ -19,7 +20,7 @@ inertia_config = InertiaConfig(precognition=True)
 
 @post("/projects")
 @precognition
-async def create_project(data: ProjectCreateDTO, request: Request) -> InertiaRedirect:
+async def create_project(data: JSONBody[ProjectCreateDTO], request: Request) -> InertiaRedirect:
     """Create a project for a non-Precognition submission."""
     await project_service.create(data)
     return InertiaRedirect(request, "/projects")

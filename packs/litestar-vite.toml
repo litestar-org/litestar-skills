@@ -1,6 +1,10 @@
 retired_symbols = [
   "InertiaPlugin(",
   "hot.ssr",
+  "DefineMiddleware(ProxyHeadersMiddleware",
+  "DefineMiddleware(ViteProxyMiddleware",
+  "DefineMiddleware(SSRProxyMiddleware",
+  "DefineMiddleware(InertiaMiddleware",
 ]
 
 [pack]

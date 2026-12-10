@@ -16,18 +16,20 @@ See [`docs/roadmap.md`](docs/roadmap.md) for deferred candidates and graduation 
 
 ## Single-Root Multi-Harness Architecture
 
-`litestar-skills` uses a single-root layout with 8 synchronized manifests and zero duplicate plugin trees:
+`litestar-skills` uses a single-root layout with 7 version-synced manifests (plus the minimal Codex marketplace descriptor) and zero duplicate plugin trees:
 
 | Manifest | Purpose |
 | --- | --- |
 | `pyproject.toml` | Canonical Python package & `bump-my-version` configuration |
-| `package.json` | JavaScript/Bun tooling metadata |
-| `plugin.json` | Google Antigravity plugin manifest |
+| `package.json` | JavaScript/Bun tooling metadata (`exports`: `"."` and `"./server"`) |
+| `plugin.json` | Google Antigravity plugin manifest (`logo`, `suggestedPrompts`) |
 | `.claude-plugin/plugin.json` | Claude Code plugin manifest (`hooks: "./hooks/hooks-claude.json"`) |
 | `.claude-plugin/marketplace.json` | Claude Code marketplace (`source: "./"`) |
-| `.codex-plugin/plugin.json` | Codex CLI plugin manifest (`skills: "./skills"`) |
-| `.cursor-plugin/plugin.json` | Cursor plugin manifest (`hooks: "hooks/hooks-cursor.json"`) |
-| `.agents/plugins/marketplace.json` | Codex / Universal Agent marketplace (`path: "./"`) |
+| `.codex-plugin/plugin.json` | Codex CLI plugin manifest (`skills: "./skills/"`, `hooks: "./hooks/hooks-codex.json"`) |
+| `.cursor-plugin/plugin.json` | Cursor plugin manifest (`hooks: "./hooks/hooks-cursor.json"`, `logo`) |
+| `.agents/plugins/marketplace.json` | Minimal Codex marketplace descriptor (`path: "./"`, no duplicate `version`) |
+
+Repository contributor guidance lives here and in workspace-scoped [`.agents/rules/litestar-project.md`](.agents/rules/litestar-project.md) rather than root `AGENTS.md` so Antigravity `plugin validate --strict` passes without warnings.
 
 ## Subagent Maintenance
 
@@ -44,13 +46,14 @@ Pure-TOML packs under `packs/` register dependency-gated rules (`[pack].detect_d
 
 ## Hooks Maintenance
 
-- `hooks/session-start.sh` — pure POSIX `sh` + `awk` detector and JSON envelope emitter (`--harness agy|claude|cursor`, `--json`).
-- `hooks/session-start.ps1` — native Windows PowerShell equivalent (`-Harness agy|claude|cursor`, `-Json`) wired via `commandWindows` (Codex) and `powershell` (VS Code) in `hooks/hooks-claude.json` using exact `${CLAUDE_PLUGIN_ROOT}` expansion.
-- `.opencode/plugins/litestar.js` — in-process Node (`node:fs` / `node:path`) OpenCode V2 plugin registering bundled skills via `ctx.skill.transform` and `litestar-reviewer` via `AgentEditor`.
+- `hooks/session-start.sh` — pure POSIX `sh` + `awk` detector and JSON envelope emitter (`--harness agy|claude|codex|cursor|json`, skips subagent turns via `parentConversationId`, scopes `pyproject.toml` detection to dependency/tool tables).
+- `hooks/session-start.ps1` — native Windows PowerShell equivalent (`-Harness agy|claude|codex|cursor|json`) wired via `commandWindows` (`${PLUGIN_ROOT}`) in `hooks/hooks-codex.json` and `powershell` (`${CLAUDE_PLUGIN_ROOT}`) in `hooks/hooks-claude.json`.
+- `hooks/hooks-cursor.json` — invokes `sh "${CURSOR_PLUGIN_ROOT:-.}/hooks/session-start.sh" --harness cursor`.
+- `.opencode/plugins/litestar.js` — in-process Node (`node:fs` / `node:path`) OpenCode V2 plugin registering bundled skills via `ctx.skill.transform`, slash commands via `ctx.command.transform`, and `litestar-reviewer` via `AgentEditor`.
 
 ## Version Sync Rule
 
-All 8 manifests are tracked in `[[tool.bumpversion.files]]` in `pyproject.toml`. `uv run python tools/validate.py` verifies version parity across all 8 files on every run.
+All 7 versioned manifests are tracked in `[[tool.bumpversion.files]]` in `pyproject.toml`. `uv run python tools/validate.py` verifies version parity across all 7 files (and checks `.agents/plugins/marketplace.json` omits duplicate `version`) on every run.
 
 ## Releasing
 
@@ -62,6 +65,7 @@ git push origin HEAD --tags
 ## Code Style
 
 - **Python 3.11+**, PEP 604 unions (`T | None`), Google-style docstrings, zero inline `#` comments in repository Python code.
+- **Canonical commands via Make**: `make install`, `make lint`, `make type-check`, `make test`, `make validate`, `make check`.
 - **Linting:** `ruff` + `oxlint` + `markdownlint-cli2` (`make lint`).
 - **Type-checking:** `mypy` + `pyright` (`make type-check`).
 - **Validation:** `tools/validate.py` + `tools/check-upstream-imports.py` + `tools/check-sample-kwargs.py` + `tools/check-skill-snippets.py` (`make validate`).
