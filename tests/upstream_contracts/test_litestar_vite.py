@@ -50,7 +50,12 @@ from litestar_vite.codegen import (
 from litestar_vite.config import InertiaTypeGenConfig, LoggingConfig, PaginationContainer, SPAConfig
 from litestar_vite.doctor import ViteDoctor
 from litestar_vite.fragments import vite_fragment
-from litestar_vite.html_transform import escape_json_for_html, inject_inertia_ssr_tags
+from litestar_vite.html_transform import (
+    escape_json_for_html,
+    extract_asset_crossorigin_modes,
+    inject_inertia_ssr_tags,
+    transform_asset_urls,
+)
 from litestar_vite.inertia import (
     InertiaBack,
     InertiaExternalRedirect,
@@ -92,12 +97,13 @@ from litestar_vite.plugin import (
 )
 from litestar_vite.plugin._static import BLOCKED_STATIC_METADATA_FILES, is_blocked_static_metadata_path
 from litestar_vite.scaffolding import FrameworkTemplate, TemplateContext, generate_project, get_available_templates
-from litestar_vite.scaffolding.templates import FrameworkType, get_template
+from litestar_vite.scaffolding.templates import CURRENT_NPM_VERSION_RANGES, FrameworkType, get_template
+from litestar_vite.utils import find_node_modules_dirs, find_workspace_search_dirs
 
 
 def test_litestar_vite_032_config_contract() -> None:
-    """Verify litestar-vite 0.36.0 version and config contracts."""
-    assert version("litestar-vite") == "0.36.0"
+    """Verify litestar-vite 0.36.2 version and config contracts."""
+    assert version("litestar-vite") == "0.36.2"
     config = ViteConfig()
     assert config.mode == "template"
     assert config.enabled is None
@@ -720,3 +726,43 @@ def test_litestar_vite_035_tauri_cli_target_and_doctor_check(command_name: str) 
     assert tuple(target_param.type.choices) == ("web", "tauri")
     assert target_param.default == "web"
     assert hasattr(ViteDoctor, "_check_tauri_target")
+
+
+def test_litestar_vite_0362_workspace_hoisting_preload_crossorigin_and_asyncapi_31(tmp_path: Path) -> None:
+    """Verify 0.36.1-0.36.2 workspace hoisting, CSS preload crossorigin alignment, AsyncAPI 3.1, and npm ranges."""
+    ws_root = tmp_path / "monorepo"
+    pkg_dir = ws_root / "apps" / "web"
+    pkg_dir.mkdir(parents=True)
+    (ws_root / "package.json").write_text('{"name": "root", "workspaces": ["apps/*"]}', encoding="utf-8")
+    (ws_root / "node_modules").mkdir()
+    search_dirs = find_workspace_search_dirs(pkg_dir)
+    assert search_dirs[0] == pkg_dir.resolve()
+    assert ws_root.resolve() in search_dirs
+    assert find_node_modules_dirs(pkg_dir) == ((ws_root / "node_modules").resolve(),)
+
+    html = (
+        "<html><head>"
+        '<link rel="stylesheet" href="/static/assets/app.css" crossorigin="use-credentials">'
+        '<script type="module" src="/static/assets/app.js" crossorigin></script>'
+        '<template><link rel="stylesheet" href="/static/assets/ignored.css" crossorigin></template>'
+        "</head></html>"
+    )
+    stylesheets, scripts = extract_asset_crossorigin_modes(html)
+    assert stylesheets.get("/static/assets/app.css") == "use-credentials"
+    assert "/static/assets/ignored.css" not in stylesheets
+    assert scripts.get("/static/assets/app.js") == "anonymous"
+
+    manifest: dict[str, Any] = {
+        "static/assets/app.css": {
+            "file": "assets/app-abc123.css",
+            "integrity": "sha384-test",
+        }
+    }
+    transformed = transform_asset_urls(html, manifest, asset_url="/static/")
+    assert transformed.count('crossorigin="use-credentials"') == 1
+    assert 'crossorigin="anonymous"' not in transformed
+    assert 'integrity="sha384-test"' in transformed
+
+    assert "html" in inspect.signature(ViteAssetLoader.render_preload_headers).parameters
+    assert normalize_asyncapi_document({})["asyncapi"] == "3.1.0"
+    assert CURRENT_NPM_VERSION_RANGES["vite"] == "8.4.2"

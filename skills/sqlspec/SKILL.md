@@ -5,7 +5,7 @@ description: "Use when working with sqlspec, SQLSpec, SQLFileLoader, drivers, qu
 
 # SQLSpec Skill
 
-SQLSpec (`0.75.2`) is a **type-safe SQL query mapper for Python** -- NOT an ORM. Write raw SQL, use the builder API, or load SQL from files; statements pass through a sqlglot-powered AST pipeline for validation, parameter binding, and dialect conversion.
+SQLSpec (`0.76.2`) is a **type-safe SQL query mapper for Python** -- NOT an ORM. Write raw SQL, use the builder API, or load SQL from files; statements pass through a sqlglot-powered AST pipeline for validation, parameter binding, and dialect conversion.
 
 ## Match-Your-Framework — read first
 
@@ -218,9 +218,9 @@ async def get_user_count() -> int:
 - **[Storage Integration](references/storage.md)** — `StorageRegistry` lifecycle, `ObStoreBackend`/`FSSpecBackend`, extension storage.
 - **[Event Channels (Pub/Sub)](references/events.md)** — `AsyncEventChannel`, `notify_queue`/`aq`/`poll_queue` transports.
 - **[ADK Extension](references/adk.md)** — ADK 2 session/memory/artifact stores, Spanner hybrid RRF, Snowflake/Teradata stores.
-- **[Native Migration Runner](references/migrations.md)** — `sqlspec` CLI, timestamp versioning, `ddl_migrations`, `litestar db`.
+- **[Native Migration Runner](references/migrations.md)** — `sqlspec` CLI (`upgrade`, `verify`, `fix`, `squash`, `dump-schema`), content-only checksums, timestamp versioning, `ddl_migrations`, `litestar db`.
 - **[Observability & Tracing](references/observability.md)** — Telemetry, logging, correlation extraction, parameter redaction.
-- **[Design Patterns](references/patterns.md)** — Services, `on_conflict` expressions, JSONL/sharded fixtures, production gotchas.
+- **[Design Patterns](references/patterns.md)** — Services, `on_conflict` expressions, multi-key JSONL/sharded fixtures, production gotchas.
 - **[Service Patterns](references/service-patterns.md)** — `SQLSpecAsyncService`, named SQL templates, variadic filter wiring.
 - **[Dishka Integration](references/dishka-integration.md)** — `FromDishka` providers, REQUEST-scoped driver/services, handler injection.
 - **[Vector Search](references/vector-search.md)** — Oracle `VECTOR_DISTANCE`, Vertex AI embeddings, pgvector cross-reference.

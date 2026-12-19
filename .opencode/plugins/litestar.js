@@ -115,6 +115,7 @@ function buildReviewerPermissions() {
       { action: "shell", resource: "git diff*", effect: "allow" },
       { action: "shell", resource: "git status*", effect: "allow" },
       { action: "shell", resource: "git log*", effect: "allow" },
+      { action: "shell", resource: "ruff check*", effect: "allow" },
       { action: "shell", resource: "flow health*", effect: "allow" },
       { action: "shell", resource: "flow inspect*", effect: "allow" },
     );
@@ -407,6 +408,9 @@ const litestarPlugin = {
 
     if (ctx?.session?.hook) {
       await ctx.session.hook("context", async (event) => {
+        if (event?.parentConversationId || event?.parent_conversation_id || event?.session?.parentID) {
+          return "";
+        }
         const context = buildContext(workspaceDir);
         if (context && event && Array.isArray(event.system)) {
           event.system.push({ type: "text", text: context });

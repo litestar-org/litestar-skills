@@ -1,4 +1,4 @@
-"""Upstream contract verification for litestar-autowire 0.2.0."""
+"""Upstream contract verification for litestar-autowire 0.3.0."""
 
 import inspect
 import sys
@@ -13,6 +13,8 @@ from dishka import Provider, Scope, make_async_container
 from dishka.integrations.litestar import DishkaRouter, setup_dishka
 from litestar import Litestar, Router
 from litestar.config.app import AppConfig
+from litestar.events import EventListener
+from litestar.plugins.base import InitPlugin
 from litestar.testing import TestClient
 from litestar_autowire import (
     AutowireConfig,
@@ -21,6 +23,7 @@ from litestar_autowire import (
     AutowireLoader,
     AutowirePlugin,
     DishkaIntegration,
+    FeatureFilter,
     QueuesIntegration,
     clear_autowire_cache,
     discover_controllers,
@@ -30,6 +33,7 @@ from litestar_autowire import (
     find_controllers_in_module,
     find_listeners_in_module,
 )
+from litestar_autowire.integrations import detect_integrations, resolve_dotted_callable
 from litestar_security import Principal, SecurityConfig, SecurityPlugin
 from litestar_security.providers import APIKeyConfig
 from litestar_security.testing import InMemorySecurityBackend
@@ -70,11 +74,12 @@ def _make_contract_greeting_provider() -> Provider:
     return provider
 
 
-def test_litestar_autowire_020_version_and_exports() -> None:
-    """Verify installed version and exact public symbol exports for litestar-autowire 0.2.0."""
-    assert version("litestar-autowire") == "0.2.0"
-    assert litestar_autowire.__version__ == "0.2.0"
+def test_litestar_autowire_030_version_and_exports() -> None:
+    """Verify installed version and exact public symbol exports for litestar-autowire 0.3.0."""
+    assert version("litestar-autowire") == "0.3.0"
+    assert litestar_autowire.__version__ == "0.3.0"
     assert litestar_autowire.__project__ == "litestar-autowire"
+    assert issubclass(AutowirePlugin, InitPlugin)
     assert set(litestar_autowire.__all__) == {
         "AutowireConfig",
         "AutowireContext",
@@ -82,6 +87,7 @@ def test_litestar_autowire_020_version_and_exports() -> None:
         "AutowireLoader",
         "AutowirePlugin",
         "DishkaIntegration",
+        "FeatureFilter",
         "QueuesIntegration",
         "__project__",
         "__version__",
@@ -93,6 +99,10 @@ def test_litestar_autowire_020_version_and_exports() -> None:
         "find_controllers_in_module",
         "find_listeners_in_module",
     }
+    assert not hasattr(litestar_autowire, "detect_integrations")
+    assert callable(detect_integrations)
+    assert callable(resolve_dotted_callable)
+    assert FeatureFilter is not None
     for absent_symbol in (
         "AutowireRegistry",
         "DomainMetadata",
@@ -525,5 +535,118 @@ class BrokenController(Controller):
                     )
                 ]
             )
+    finally:
+        clear_autowire_cache()
+
+
+def test_litestar_autowire_030_feature_filtering_detection_and_validation_contract(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify 0.3.0 pre-import feature filtering, integration detection, auto-wrapping, and strict validation."""
+    clear_autowire_cache()
+    default_cfg = AutowireConfig(domain_packages="demo.domains")
+    assert default_cfg.include_features is None
+    assert default_cfg.exclude_features == ()
+    assert default_cfg.feature_filter is None
+    assert default_cfg.detect_integrations is True
+
+    with pytest.raises(TypeError):
+        AutowireConfig(feature_filter=cast("Any", "not-callable"))
+    with pytest.raises(ValueError):
+        AutowireLoader(name="   ", modules="jobs", loader=lambda _mod: None)
+    with pytest.raises(ValueError):
+        AutowireLoader(name="blank_loader", modules="jobs", loader="   ")
+    with pytest.raises(ValueError):
+        resolve_dotted_callable(".relative.mod:fn")
+
+    ctx = AutowireContext(
+        app_config=AppConfig(),
+        config=default_cfg,
+        feature_packages=(),
+        controllers=[],
+        listeners=[],
+    )
+    with pytest.raises(TypeError):
+        ctx.record_task_count(cast("Any", True))
+
+    bare_listener = EventListener("bare.event")
+    fake_mod = SimpleNamespace(bare=bare_listener)
+    assert find_listeners_in_module(cast("Any", fake_mod)) == []
+
+    root_dir = tmp_path / "autowire_v030_app" / "domains"
+    allowed_dir = root_dir / "billing"
+    skipped_dir = root_dir / "legacy"
+    allowed_dir.mkdir(parents=True)
+    skipped_dir.mkdir(parents=True)
+    (allowed_dir / "controllers.py").write_text(
+        """
+from litestar import Controller, get
+
+
+class BillingController(Controller):
+    path = "/billing"
+
+    @get()
+    async def status(self) -> dict[str, str]:
+        return {"feature": "billing"}
+""",
+        encoding="utf-8",
+    )
+    (skipped_dir / "controllers.py").write_text(
+        'raise RuntimeError("excluded feature must never be imported")\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
+
+    try:
+        filtered_cfg = AutowireConfig(
+            domain_packages="autowire_v030_app.domains",
+            include_features="billing",
+            exclude_features=["legacy"],
+        )
+        assert filtered_cfg.resolve_feature_packages() == ("autowire_v030_app.domains.billing",)
+        assert "autowire_v030_app.domains.legacy.controllers" not in sys.modules
+
+        controllers = discover_controllers(
+            "autowire_v030_app.domains",
+            include_features=["billing"],
+        )
+        assert [cls.__name__ for cls in controllers] == ["BillingController"]
+        assert "autowire_v030_app.domains.legacy.controllers" not in sys.modules
+
+        seen_before: list[str] = []
+
+        def _before_request(request: Any) -> None:
+            seen_before.append(str(request.url.path))
+
+        hook_app = Litestar(
+            plugins=[
+                AutowirePlugin(
+                    AutowireConfig(
+                        domain_packages="autowire_v030_app.domains",
+                        include_features=["billing"],
+                        before_request=_before_request,
+                    )
+                )
+            ]
+        )
+        with TestClient(app=hook_app) as client:
+            res = client.get("/billing")
+        assert res.status_code == 200
+        assert seen_before == ["/billing"]
+
+        detect_ctx = AutowireContext(
+            app_config=AppConfig(),
+            config=AutowireConfig(domain_packages="autowire_v030_app.domains", include_features=["billing"]),
+            feature_packages=("autowire_v030_app.domains.billing",),
+            controllers=controllers,
+            listeners=[],
+        )
+        assert detect_integrations(detect_ctx) == ()
+
+        monkeypatch.setitem(sys.modules, "litestar_queues", SimpleNamespace())
+        with pytest.raises(RuntimeError):
+            filtered_cfg.load_queue_tasks()
     finally:
         clear_autowire_cache()

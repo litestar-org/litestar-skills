@@ -17,7 +17,7 @@
 | Replay | Removed | `subscriptions/listen` filters |
 | `GET /.well-known/mcp-server.json` | Removed | `server/discover` |
 | `MCPConfig.register_agent_card` & MCP-owned `agent-card.json` | Removed | `LitestarA2A` (`litestar-mcp[a2a]`) or `agent_to_a2a` |
-| `litestar_mcp.auth` & `MCPConfig.register_oauth_protected_resource` | Removed | `litestar-security` (`MCPConfig(auth=required(...))`, `ProtectedResourceConfig`) |
+| Legacy top-level auth module & `MCPConfig.register_oauth_protected_resource` | Removed | Built-in `litestar_mcp.mcp.auth` (`OAuthAuthConfig`) or `litestar-security` (`MCPConfig(auth=required(...))`, `ProtectedResourceConfig`) |
 
 In `2026-07-28` mode, `/mcp` accepts only `POST` (and `OPTIONS`) — `GET` and `DELETE` are reserved for `2025-*` sessions (`enable_get_sse=True`).
 
@@ -90,10 +90,13 @@ async def call_remote_mcp() -> object:
 
 Cacheable methods are `server/discover`, `tools/list`, `resources/list`, `resources/templates/list`, `resources/read`, `prompts/list`, `skills/list`, and `skills/get`. Never set `cache_scope="public"` on responses derived from `request.user` or `request.auth`.
 
-## Tasks Extension & Skills Extension
+## Tasks, Skills, Completions, Elicitation, and AsyncAPI Metadata
 
-- **Tasks (`MCPTaskConfig`)**: `MCPConfig(tasks=MCPTaskConfig())` (or `tasks=True`) enables `io.modelcontextprotocol/tasks` backed by a Litestar `Store`. When `QueuePlugin` has no `task_dependency_provider`, `QueueTaskExecutor` is auto-wired unless `tasks=False` or `executor="in_process"` / `False`. If `QueuePlugin` configures `task_dependency_provider`, implicit `tasks=None` stays disabled with a warning, and explicit `tasks=True` / `MCPTaskConfig()` raises `ImproperlyConfiguredException`.
-- **Skills (`MCPSkillsConfig`, `SkillSource`, `FilesystemSkillSource`, `Skill.build`, `Skill.from_content`)**: `SkillCatalog.from_config` composes `paths` first (via `FilesystemSkillSource`) followed by async request-aware `sources`, advertising `capabilities.extensions["io.modelcontextprotocol/skills"]` in `server/discover` and verifying SHA-256 digests on `resources/read`.
+- **Tasks (`MCPTaskConfig`)**: `MCPConfig(tasks=MCPTaskConfig(max_tasks_per_owner=1024))` (or `tasks=True`) enables `io.modelcontextprotocol/tasks` backed by a Litestar `Store` (`MCPTaskStore` indexes tasks by owner via `list_tasks` and `get_result`). When `QueuePlugin` has no `task_dependency_provider`, `QueueTaskExecutor` is auto-wired unless `tasks=False` or `executor="in_process"` / `False`. If `QueuePlugin` configures `task_dependency_provider`, implicit `tasks=None` stays disabled with a warning, and explicit `tasks=True` / `MCPTaskConfig()` raises `ImproperlyConfiguredException`.
+- **Skills (`MCPSkillsConfig`, `SkillSource`, `FilesystemSkillSource`, `Skill.build`, `Skill.from_content`, `load_skill_from_markdown`)**: `SkillCatalog.from_config` composes `paths` first (via `FilesystemSkillSource(exclude_skills=...)`) followed by async request-aware `sources`, honoring `MCPSkillsConfig.exclude_skills`, advertising `capabilities.extensions["io.modelcontextprotocol/skills"]` in `server/discover`, and verifying SHA-256 digests on `resources/read`.
+- **Completions (`litestar_mcp.mcp.completions`)**: Register argument autocomplete handlers via `@mcp_completion(prompt=..., argument=...)` or `@mcp.completion(...)` (`CompletionRegistry`, `CompletionResult`, `MCPConfig(completions=...)`).
+- **Declarative Elicitation (`litestar_mcp.mcp.elicitation`)**: Annotate handler parameters with `Elicit(...)` and `Resolve(...)` to collect typed form or URL user input mid-call (`ElicitationDeclinedError`, `ElicitationResponse`) alongside `MCPInputRequiredResult` and `confirm_tool_call(...)`.
+- **Versioning, Subscriptions, & AsyncAPI**: `MCPOptKeys` exposes `version`, `tool_version`, `resource_version`, and `prompt_version`. `SubscriptionManager` (`litestar_mcp.core.sse`, channel `MCP_SUBSCRIPTION_BROKER_CHANNEL`) supports loop-safe synchronous `start()`. `litestar_mcp.core.typing` exposes `ASYNCAPI_INSTALLED` and `ASYNCAPI_OPT_KEY` for optional AsyncAPI documentation metadata.
 
 ## Multi-Round-Trip Results & Migrating a Client
 
@@ -108,7 +111,10 @@ To migrate legacy `2025-*` clients to `2026-07-28`:
 ## Cross-References
 
 - **[Litestar Channels & SSE](../../litestar/references/channels-and-sse.md)** — Channels backends for `subscription_channels` and `QueuedAgentChatController`.
-- **[advanced-patterns.md](advanced-patterns.md)** — `MCP(...)`, `Skill.from_content`, `LitestarA2A`, `SecurityEventSink` hooks, and `QueuedAgentChatController`.
+- **[OAuth 2.1, Middleware & Readiness](oauth-and-middleware.md)** — `OAuthAuthConfig`, `MCPMiddleware` stack, and `validate_mcp_readiness`.
+- **[Composition, Clients & CLI](composition-clients-and-cli.md)** — `mount()`, transforms, `CodeMode`, proxies, OpenAPI import, and `ClientGroup`.
+- **[ACP & A2A 1.0](acp-and-a2a.md)** — `LitestarACP`, `LitestarA2A`, `BoundedInMemoryTaskStore`, and `FileUriPolicy`.
+- **[advanced-patterns.md](advanced-patterns.md)** — `MCP(...)`, `Skill.from_content`, `SecurityEventSink` hooks, and protected tool request state.
 - **[litestar-security](../../litestar-security/SKILL.md)** — `SecurityPlugin`, `ProtectedResourceConfig`, and `required(...)` route policies.
 
 ## Official References

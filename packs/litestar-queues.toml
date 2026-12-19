@@ -26,5 +26,5 @@ language = "python"
 
 [fakes."litestar_queues.backends.base.BaseQueueBackend"]
 fake = "litestar_queues.backends.InMemoryQueueBackend"
-note = "Use InMemoryQueueBackend (queue_backend='memory') instead of mocking BaseQueueBackend methods."
+note = "Use InMemoryQueueBackend (queue_backend='memory', supports open_threaded_heartbeater) instead of mocking BaseQueueBackend methods."
 language = "python"

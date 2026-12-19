@@ -143,7 +143,7 @@ additive-only rollout.
 `RuntimeConfig` ships production HTTP header defaults (also available programmatically via `ViteAssetLoader.render_preload_headers()`, `send_early_hints()`, and `EarlyHintsASGIResponse`):
 
 - `immutable_cache_headers=True` (default): automatically attaches `Cache-Control: public, max-age=31536000, immutable` on hashed files served under `assets/`.
-- `link_preload_headers=True` (default): emits RFC 8288 `Link` `modulepreload`/`preload` headers for entry scripts, chunks, and CSS on production HTML responses.
+- `link_preload_headers=True` (default): emits RFC 8288 `Link` `modulepreload`/`preload` headers for entry scripts, chunks, and CSS on production HTML responses. `ViteAssetLoader.render_preload_headers(..., html=...)` inspects served HTML via `extract_asset_crossorigin_modes()` to match stylesheet `crossorigin` (`anonymous` / `use-credentials`) and falls back to manifest SRI `integrity` and `.html` entry detection; `AppHandler` invalidates cached preload headers whenever `index.html` reloads, Inertia prioritizes `spa_handler.get_preload_headers()` when active (otherwise passing rendered HTML), and `transform_asset_urls()` avoids adding duplicate `crossorigin` attributes.
 - `early_hints=False` (opt-in): emits an ASGI `103 Early Hints` informational frame before `200 OK` when the ASGI server advertises `http.response.early_hint`.
 
 | Asset | Cache TTL | Why |

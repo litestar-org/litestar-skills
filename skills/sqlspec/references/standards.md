@@ -38,11 +38,12 @@ if TYPE_CHECKING:
 
 **Rules:**
 
-- Requires Python `>=3.11` (`<4.0,>=3.11`)
+- Requires Python `>=3.11` (`<4.0,>=3.11`), `librt>=0.17.0`, and `sqlglot>=30.38.0`
 - ALL imports at module level by default
 - ONLY nest imports for circular import prevention
 - Third-party packages may be nested for optional dependencies only
-- **PEP 562 lazy barrel exports**: public barrel `__init__.py` modules (`sqlspec`, `sqlspec.dialects`, `sqlspec.extensions.events`, `sqlspec.extensions.adk`, `sqlspec.storage`, `sqlspec.storage.backends`) use PEP 562 `__getattr__`, `__dir__`, and an `_EXPORTS` table (and `sqlspec.utils` ships an empty barrel) so optional dependencies and heavy submodules are loaded on first attribute access rather than at package import time.
+- **PEP 562 lazy barrel exports**: public barrel `__init__.py` modules (`sqlspec`, `sqlspec.dialects`, `sqlspec.extensions.events`, `sqlspec.extensions.adk`, `sqlspec.storage`, `sqlspec.storage.backends`) use PEP 562 `__getattr__`, `__dir__`, and an `_EXPORTS` table (and `sqlspec.utils` ships an empty barrel) so optional dependencies and heavy submodules are loaded on first attribute access rather than at package import time. Package import performs no eager `_COMPILED` warmup.
+- **Serialization & runtime aliases**: `MsgspecSerializer` aligns `Decimal` encoding with the rest of SQLSpec's JSON pipeline and uses `msgspec>=0.23` `encode_lines` / `decode_lines` for JSONL (`to_jsonl` / `from_jsonl`). Shared union type aliases (`StatementParameters`, etc.) are runtime `TypeAlias` definitions compatible with both compiled and interpreted paths.
 
 ### Function Length & Style
 

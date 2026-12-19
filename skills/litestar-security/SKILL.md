@@ -1,11 +1,11 @@
 ---
 name: litestar-security
-description: "Use when working with litestar_security, SecurityPlugin, SecurityConfig, SecureController, CurrentUser, Principal, SecurityContext, or requires_role/scope/tenant/capability/assurance. Not for basic Litestar Guards."
+description: "Use when working with litestar_security, SecurityPlugin, SecurityConfig, SecureController, CurrentUser, Principal, SecurityContext, OAuthConfig, AppleOAuthProvider, GoogleIAPConfig, MFAConfig, PasskeyConfig, or requires_role/scope/tenant/capability/assurance. Not for basic Litestar Guards."
 ---
 
-# Litestar Security (`0.10.2`)
+# litestar-security
 
-`litestar-security` 0.10.2 separates authentication (*who is calling* on `auth=` / `opt={"auth": ...}`) from authorization (*what they may do* in `guards=[...]`). Policy helpers (`public`, `required`, `any_of`, `all_of`, `at_least`, `optional`, `exclude`, `mechanism`) take **mechanism names**; guard combinators (`requires_any_of`, `requires_all_of`, `requires_at_least`, `requires_one_of`) take **predicates**.
+`litestar-security` 0.12.1 separates authentication (*who is calling* on `auth=` / `opt={"auth": ...}`) from authorization (*what they may do* in `guards=[...]`). Policy helpers (`public`, `required`, `any_of`, `all_of`, `at_least`, `optional`, `exclude`, `mechanism`) take **mechanism names**; guard combinators (`requires_any_of`, `requires_all_of`, `requires_at_least`, `requires_one_of`) take **predicates**.
 
 ## Code Style Rules
 
@@ -75,18 +75,17 @@ app = Litestar(
 
 With mechanisms configured and no inherited policy, routes default to implicit `required()`.
 
-### `0.9.5–0.10.2` Provider & Capability Highlights
+### Provider & Capability Highlights
 
 | Capability | Key Symbols & Defaults | Details |
 | --- | --- | --- |
-| Multi-IAP & Federated | `SecurityConfig(iap=[...])` (`iap_configs`, accepts any non-text `Sequence`), `GoogleIAPConfig(name, issuer, subject_required, additional_claim_names, audience=GoogleIAPRequestAudience(...))`, canonical lowercase HTTPS + compressed IPv6 validation, `GoogleIAPClaims` (`workforce_identity`, `iam_principal`, `additional_claims`, nullable `subject`, `spiffe_id`), `NoCredentials` in `IdentityResolution`, `FrozenDict` blocks `__init__` re-init and attribute mutation | [Providers](references/providers.md) |
-| Hybrid CSRF & `QUERY` | `public(issue_csrf_cookie=True)`, `SecurityConfig(csrf_exempt_header_credentials=True)`, `AuthenticationMechanism(header_credential=True)`, OAuth binding cookie (`__Host-litestar-security-oauth`) preservation, `SAFE_HTTP_METHODS` includes `"QUERY"`, bare `ASGIMiddleware` `SessionMiddleware` detection | [Authentication](references/authentication.md) |
-| Local Revocation & Ops | `AccessTokenRevocationStore` (`access_token_revocation=` on `LocalAuth.tokens` / `LocalAuth.hybrid` / `LocalAuthConfig`, `revocation=` on `LocalBearerIdentityResolver`), `litestar_security.accounts.operations` | [Providers](references/providers.md) |
-| WebSocket Origins & Expiry | `WebSocketSecurityConfig(allowed_native_origins=...)`, `WebSocketConnectTokenIssuer(..., allowed_native_origins=...)`, `WebSocketConnectAuthorization.credential_expires_at`, strict native-scheme and port-`0` rejection | [WebSockets](references/websockets.md) |
-| JWKS & OIDC | `JWKSJWTVerifier`, `oidc_provider(..., jwks=...)`, per-token `audiences=` on `PyJWTVerifier.verify` / `verify_jwks_jwt`, `jwks_warmup_failure="lazy"` | [Providers](references/providers.md) |
-| API Keys | `APIKeyConfig(prefix=..., accept_authorization_bearer=True)` with automatic bearer slot exclusion and `APIKey` / `APIKeyBearer` OpenAPI schemes | [Providers](references/providers.md) |
-| OAuth & Step-Up | `OAuthConfig(callback_redirect=True, failure_redirect=...)`, `303` redirects, scoped `_CALLBACK_FAILURES`, `OAuthLifecycle.cancel_callback`, `OAuthEndpointConfig.response_scope_separator`, `encode_provider_tokens` / `decode_provider_tokens`, `StepUpOAuthAuthorizer.from_step_up_service` | [Providers](references/providers.md) |
-| Passkeys & MFA | `PasskeyConfig(discoverable_authentication=True)`, `VerifiedPasskeyAuthentication`, `MFARequired.totp_method_ids` | [Providers](references/providers.md) |
+| Sign in with Apple & `form_post` | `AppleOAuthProvider` (default `response_mode="form_post"`), `AppleClientSecretSigner` (ES256, `1s..180d`), `OAuthProviderRegistration.apple`, `OAuthFormPostCallback`, `AppleNativeExchange` / `exchange_native`, `AppleServerNotificationVerifier`, `apple_jwks_source`, `parse_apple_user`, `is_private_relay_email`, `OAuthConfig(response_mode=...)`, `OAuthEndpointConfig(use_pkce=, response_mode=, client_secret=factory)` | [OAuth & Apple](references/oauth.md) |
+| OAuth Stores, Step-Up & `httpx2` | `OAuthConfig(callback_redirect=True, failure_redirect=...)`, `oauth_transaction_associated_data`, `aware_utc`, `oauth_binding_cookie(..., samesite=...)`, `StepUpOAuthAuthorizer.from_step_up_service` (session-identity transport binding under `CookieBackendConfig`), `httpx2>=2.14.0` transports & `FakeOAuthHTTPTransport` | [OAuth & Apple](references/oauth.md) |
+| JWKS, OIDC & Untyped Access JWTs | `JWKSJWTVerifier`, `HttpxJWKSFetcher(allow_loopback_http=True)` (local `127.0.0.1`/`::1`/`localhost`), `JWTValidationConfig(allow_missing_token_type=True)` + `BearerSlotSelector(allow_missing_token_type=True)` (requires `access_token_profile=True`, max one opted-in slot per issuer), `oidc_provider(..., jwks=...)`, `jwks_warmup_failure="lazy"` | [Providers](references/providers.md) |
+| Multi-IAP & Federated | `SecurityConfig(iap=[...])` (`iap_configs`), `GoogleIAPConfig(name, issuer, subject_required, additional_claim_names, audience=GoogleIAPRequestAudience(...))`, canonical lowercase HTTPS + compressed IPv6 validation, `GoogleIAPClaims`, `NoCredentials`, `FrozenDict` | [Providers](references/providers.md) |
+| Hybrid CSRF & `QUERY` | `public(issue_csrf_cookie=True)`, `SecurityConfig(csrf_exempt_header_credentials=True)`, `AuthenticationMechanism(header_credential=True)`, `__Host-litestar-security-oauth` preservation, `SAFE_HTTP_METHODS` includes `"QUERY"`, bare `ASGIMiddleware` `SessionMiddleware` detection | [Authentication](references/authentication.md) |
+| Local Accounts, Revocation & MFA | `LocalAuth.{session,tokens,hybrid}`, `AccessTokenRevocationStore`, `litestar_security.accounts.operations`, `PasskeyConfig(discoverable_authentication=True)`, `MFARequired.totp_method_ids`, session-bound MFA step-up `transport_digest` | [Providers](references/providers.md) |
+| API Keys & WebSockets | `APIKeyConfig(prefix=..., accept_authorization_bearer=True)` (`APIKey` / `APIKeyBearer` OpenAPI), `WebSocketSecurityConfig(allowed_native_origins=..., current_security_epoch=...)`, `WebSocketConnectAuthorization.credential_expires_at` | [Providers](references/providers.md), [WebSockets](references/websockets.md) |
 
 ### Reserved Dependencies & Status Codes
 
@@ -108,7 +107,7 @@ Outcomes: authentication failure `401`, guard denial `403`, verification unavail
 2. **Configure providers**: wire local accounts, OAuth/OIDC, single/multi-IAP, API keys, passkeys, or service tokens ([Providers](references/providers.md)).
 3. **Implement `authorization_resolver`**: async `resolve(principal)` returning `AuthorizationSnapshot` (with additive tenant-role expansion), `InvalidCredentials()`, or `VerificationUnavailable()` ([Authorization](references/authorization.md)).
 4. **Register `SecurityPlugin` last**: attach app-wide `opt={"auth": ...}` only to your app router; exclude third-party plugin paths in `SecurityConfig(exclude=[...])` and verify with `litestar security routes` ([Composition](references/composition.md)).
-5. **Harden secrets and headers**: enable `SecurityHeadersConfig.hardened()`, explicit CSP, HKDF-SHA256 subkeys, `__Host-` cookies, and `forwarded_client_key(trusted_proxies=...)` ([Hardening](references/hardening.md)).
+5. **Isolate secrets and configure security headers**: enable `SecurityHeadersConfig.hardened()`, explicit CSP, HKDF-SHA256 subkeys, `__Host-` cookies, and `forwarded_client_key(trusted_proxies=...)` ([Hardening](references/hardening.md)).
 
 </workflow>
 
@@ -126,6 +125,9 @@ Outcomes: authentication failure `401`, guard denial `403`, verification unavail
 - **Do not put a layer-level policy above excluded routes, or add `/docs`, `/schema`, or `/.well-known` to `SecurityConfig.exclude`.**
 - **Do not put bearer credentials in WebSocket query strings.** Use connect tokens or HttpOnly cookies with `WebSocketSecurityConfig(current_security_epoch=...)`.
 - **Do not enable `MFAConfig(require_at_login=True)` before enrolling factors** (use `require_at_login="enrolled"`).
+- **Do not enable `allow_missing_token_type=True` without `access_token_profile=True` and matching selector/verifier opt-in.** `CompositeBearerConfig` rejects conflicting slots or multiple opted-in slots sharing an issuer, and present `typ` headers (including `""` or `null`) must still match `token_types`.
+- **Do not register a native-only `AppleOAuthProvider(client_secret=None)` in `OAuthProviderRegistration` / `.apple()`.** Reserve `client_secret=None` for direct `verify_identity_token(...)` calls.
+- **Do not pass `httpx.Response` or `httpx.AsyncBaseTransport` to `litestar-security` transports or `FakeOAuthHTTPTransport`.** Core transports use `httpx2>=2.14.0` (`httpx2.AsyncBaseTransport` / `httpx2.Response`).
 - **Do not hard-code or share raw protector keys.** Derive 32-byte subkeys with HKDF-SHA256 and retain previous keys through rotation.
 
 </guardrails>
@@ -229,9 +231,10 @@ app = Litestar(
 
 - **[Authentication](references/authentication.md)** — policy helpers, ownership layers, controller base classes, CSRF interaction.
 - **[Authorization](references/authorization.md)** — snapshots (`FrozenDict`), resolvers, predicates, combinators, tenant checks, assurance.
-- **[Providers](references/providers.md)** — 0.8–0.10.2 local accounts, access-token revocation, rate-limit operations, OAuth/OIDC, multi-IAP, API keys, JWKS, passkeys, capability tokens.
+- **[Providers](references/providers.md)** — local accounts, access-token revocation, rate-limit operations, multi-IAP, API keys, JWKS (`allow_loopback_http`), untyped access JWTs, passkeys, capability tokens.
+- **[OAuth & Sign in with Apple](references/oauth.md)** — `OAuthConfig` (`query`/`form_post`), `AppleOAuthProvider`, native iOS exchange, Server-to-Server notifications, protectors, store helpers, `StepUpOAuthAuthorizer`.
 - **[Composition](references/composition.md)** — plugin order, excluding plugin routes, `.well-known`.
-- **[Hardening](references/hardening.md)** — CSP, headers, HKDF subkeys, key rotation, client keys, MFA rollout.
+- **[Hardening](references/hardening.md)** — CSP, headers, HKDF subkeys, key rotation, client keys, MFA rollout, step-up transport binding.
 - **[WebSockets](references/websockets.md)** — connect tokens, `current_security_epoch`, close codes, snapshot refresh.
 
 ## Official References

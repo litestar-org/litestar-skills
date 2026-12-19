@@ -40,7 +40,8 @@ See `hmr.md` for the full debug checklist. Quick summary:
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `Cannot find module 'litestar-vite-plugin'` | npm package not installed | `npm install -D litestar-vite-plugin` |
+| `Cannot find module 'litestar-vite-plugin'` | npm package not installed or hoisted outside workspace/VCS boundary | Install in project or workspace root (`find_workspace_search_dirs` stops at nearest `package.json#workspaces`, `pnpm-workspace.yaml`, `deno.json#workspace`, or VCS root) |
+| Browser warns preload CSS credentials/CORS mismatch | Custom HTML response bypassed `AppHandler` / `ViteAssetLoader.render_preload_headers(html=...)` | Pass rendered HTML to `render_preload_headers(..., html=html)` so stylesheet `crossorigin` modes match `Link` headers |
 | `Rollup` / `Rolldown failed to resolve import` | `input` path in plugin doesn't match disk | Verify paths; use `path.resolve(__dirname, ...)` for absolute |
 | Build outputs to wrong dir | `build.outDir` ≠ `bundleDir` | Both must point at `bundle_dir` |
 | `emptyOutDir` warning | `outDir` is outside Vite root | Set `build.emptyOutDir: true` to acknowledge |

@@ -14,8 +14,8 @@ End-to-end type generation from the Litestar backend to TypeScript.
 | `inertia-pages.json` | Inertia handler metadata | JSON consumed by `litestar-vite-plugin` |
 | `page-props.ts` | Inertia page-prop types | Typed props for Inertia page components |
 | `static-props.ts` | `.litestar.json` `staticProps` | Typed default and named exports for static bridge values (`virtual:litestar-static-props`) |
-| `asyncapi.json` | `AsyncAPIPlugin` (`litestar-asyncapi`) + Channels / WebSocket / SSE routes (`0.32.0+`) | AsyncAPI 3.0.0 specification when `AsyncAPIPlugin` is registered and `generate_channels=True` |
-| `channels.ts` | `asyncapi.json` (`0.32.0+`) | Typed `ChannelMap` consumed by `createTypedChannels()` |
+| `asyncapi.json` | `AsyncAPIPlugin` (`litestar-asyncapi`) + Channels / WebSocket / SSE routes | AsyncAPI 3.0/3.1 specification (defaults missing `asyncapi` version to `"3.1.0"`) when `AsyncAPIPlugin` is registered and `generate_channels=True` |
+| `channels.ts` | `asyncapi.json` | Generated `RealtimeChannels`, `ChannelKey`, `ChannelAddress`, and `CHANNEL_METADATA` consumed by `createTypedChannels()` |
 
 ## Configuration
 
@@ -37,7 +37,7 @@ TypeGenConfig(
 )
 ```
 
-In `0.32.0+`, `generate_channels=True` is enabled by default and exports `asyncapi.json` and `channels.ts` whenever `AsyncAPIPlugin` (`from litestar_asyncapi import AsyncAPIPlugin`, install via `litestar-vite[asyncapi]`) is registered on the `Litestar` app (removing stale outputs when the plugin is absent):
+`generate_channels=True` is enabled by default and exports `asyncapi.json` (honoring `app.type_encoders` when `serializer=None` and recognizing `media_type="text/event-stream"` plus union/generic `ServerSentEvent` returns during stale-output checks) and `channels.ts` whenever `AsyncAPIPlugin` (`from litestar_asyncapi import AsyncAPIPlugin`, install via `litestar-vite[asyncapi]`) is registered on the `Litestar` app (removing stale outputs when absent). `normalize_asyncapi_document()` defaults missing `asyncapi` versions to `"3.1.0"`, applies RFC 6901 pointer escaping, and rewrites `#/channels/*` pointers inside messages, payloads, and `components`. The JS emitter handles Draft07 `type` arrays, `const`, tuples (`maxItems`/`additionalItems`), `MultiFormatSchema` wrappers, boolean schemas (`true` -> `unknown`, `false` -> `never`), empty objects with `additionalProperties: false` (`Record<string, never>`), `operation.reply`, and `#/components/messages/*` refs:
 
 ```python
 from litestar_vite import TypeGenConfig
@@ -61,7 +61,7 @@ litestar assets export-routes --typescript  # routes.ts only
 
 The Python pipeline exports and validates metadata first (`openapi.json`, `routes.json`, `routes.ts`, `inertia-pages.json`, and `asyncapi.json` when enabled). In `0.35.1+`, `litestar assets build` and `litestar assets generate-types` validate route names before writing `.litestar.json` or removing stale AsyncAPI outputs. It then runs `extra_commands` via the configured JS executor (`node_modules/.bin`, `npx`, `bunx`, `pnpm dlx`, `yarn dlx`, or `deno run`). Finally, it invokes `litestar-vite-typegen` directly from `node_modules/.bin` or `PATH` (in `0.34.0+`, `litestar assets generate-types` fails if the binary is absent rather than falling back to `npx`).
 
-Under Bun (`0.35.0+`), SDK generation resolves `@hey-api/openapi-ts` and `zod` from project or hoisted workspace `node_modules` directly (bypassing Bun's global auto-install cache) and prints the pinned install command when missing because `bunx` cannot invoke two pinned packages at once.
+Under monorepo workspaces, CLI commands and `ViteDoctor` search nearest-first across `find_node_modules_dirs(root)` (bounded inclusively by the nearest workspace manifest — `package.json#workspaces`, `pnpm-workspace.yaml`, `deno.json#workspace` — or VCS root `.git`/`.hg`/`.jj`; a non-JS shim in a child `.bin` stops fallback). Under Bun, SDK generation resolves `@hey-api/openapi-ts` and `zod` from local or hoisted workspace `node_modules` directly (bypassing Bun's global auto-install cache) and prints the pinned install command when missing because `bunx` cannot invoke two pinned packages at once.
 
 ### Route Name Stability & Schema-Hidden Opt-In (`0.35.0+` / `0.35.1+`)
 
@@ -129,15 +129,18 @@ type LoginCreated = SuccessResponse<"auth:login">
 type LoginBadRequest = FormResponse<"auth:login", 400>
 ```
 
-### Typed Realtime Channels (`0.32.0+`)
+### Typed Realtime Channels
 
-When `generate_channels=True`, `channels.ts` exports a `ChannelMap` interface derived from `ChannelsPlugin`, `@websocket`, `websocket_listener`, and `ServerSentEvent` routes:
+When `generate_channels=True`, `channels.ts` exports `RealtimeChannels`, `ChannelKey`, `ChannelAddress`, and `CHANNEL_METADATA` derived from `ChannelsPlugin`, `@websocket`, `websocket_listener`, and `ServerSentEvent` routes. Pass `CHANNEL_METADATA` directly or wrap it in `TypedChannelsConfig` (`{ basePath, metadata: CHANNEL_METADATA }`):
 
 ```ts
 import { createTypedChannels } from "litestar-vite-plugin/helpers"
-import type { ChannelMap } from "@/generated/channels"
+import { CHANNEL_METADATA, type RealtimeChannels } from "@/generated/channels"
 
-const channels = createTypedChannels<ChannelMap>({ basePath: "/ws" })
+const channels = createTypedChannels<RealtimeChannels>({
+  basePath: "/ws",
+  metadata: CHANNEL_METADATA,
+})
 const stream = channels.stream("notifications", {
   onEvent: (event) => console.log(event),
 })

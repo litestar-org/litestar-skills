@@ -42,7 +42,7 @@ queue_config = QueueConfig(
 )
 ```
 
-Each claimed record triggers an isolated Cloud Run Job execution (`litestar queues run-task`). Use `profiles` for per-task resource shapes (`@task(..., execution_profile="heavy")`) and `fallback_execution_backend` to degrade when the API is unavailable. `await queue_service.cancel_task(task_id, include_running=True)` cancels the active Cloud Run Job execution before writing durable cancellation state.
+Each claimed record triggers an isolated Cloud Run Job execution (`litestar queues run-task`). Use `profiles` for per-task resource shapes (`@task(..., execution_profile="heavy")`), `fallback_execution_backend` to degrade when the API is unavailable, and `deferred_scheduler="cloudtasks"` (requiring a typed `CloudTasksExecutionConfig` in `QueueConfig.execution_backends`) to schedule delayed Cloud Run Jobs up to the 30-day `CLOUD_TASKS_MAX_SCHEDULE_HORIZON` via `CloudTasksExecutionBackend.schedule_deferred_wakeup()` (with cancellation delegation and `reconcile()` ignoring wakeup refs). `await queue_service.cancel_task(task_id, include_running=True)` cancels active Cloud Run Job executions and deferred wakeups before writing durable cancellation state.
 
 ## Google Cloud Tasks & Serverless Hybrid Topologies
 
@@ -56,7 +56,8 @@ Split public web replicas from private Cloud Tasks consumer replicas:
 
 - **Producer-only `web`**: Set `mount_route=False` on `CloudTasksExecutionConfig` and `QueueMaintenanceConfig` so the public service never exposes delivery or maintenance endpoints.
 - **Private `worker` / consumer**: Set `mount_route=True` with `verify_oidc=True` (in-process Google OIDC token verification via `CloudTasksOIDCGuard`) or `trust_platform_auth=True` behind Cloud Run IAM, and enable `QueueMaintenanceConfig(mount_route=True, verify_oidc=True, oidc_audience=..., oidc_service_account_email=...)` for Cloud Scheduler sweeps.
-- **Request-billed inline delivery status codes**: The Cloud Tasks route (`build_cloud_tasks_route()`, annotating payloads with `JSONBody[CloudTasksDelivery]` on `litestar>=2.25.0`) executes the task inline and returns HTTP `204 No Content` on completion, terminal duplicate, or permanent failure, or HTTP `503 Service Unavailable` on transient failure/timeout so Cloud Tasks backs off and redelivers.
+- **Request-billed inline delivery status codes & route `opt`**: The Cloud Tasks route (`build_cloud_tasks_route()`, annotating payloads with `JSONBody[CloudTasksDelivery]`) executes the task inline (or hands off deferred Cloud Run wakeups to the `"cloudrun"` backend) and returns HTTP `204 No Content` on completion, terminal duplicate, or permanent failure, or HTTP `503 Service Unavailable` on transient failure/timeout so Cloud Tasks backs off and redelivers. Pass `CloudTasksExecutionConfig(opt={...})` to merge custom route metadata over `{"exclude_from_csrf": True, "exclude_from_auth": True}`.
+- **Automatic overflow routing**: Set `overflow_execution_backend` (must name a registered non-`"cloudtasks"` backend in `QueueConfig.execution_backends`, such as `"cloudrun"`) and optional `overflow_profiles=(...)`. `QueueService` automatically routes tasks to the overflow backend across `enqueue()`, `initialize_schedules()`, and `reassert_schedules()` whenever `effective_timeout + response_margin > dispatch_deadline` or `execution_profile` matches `overflow_profiles` or the target backend's `profiles`.
 
 ```python
 from typing import Any, Literal
@@ -114,8 +115,8 @@ def build_cloud_tasks_queue_config(
 ### Hybrid Patterns: Short DB Scopes & Deferred Cloud Run Jobs
 
 - **Short DB lookup/commit scopes around external dispatch**: Commit the SQL task row (or complete the read transaction) before making external Cloud Tasks / Cloud Run HTTP calls so connection pools are never held open across network RPCs. On `QueueDispatchError` with `exc.committed is True`, surface pending status and let the advisory-locked maintenance sweeper repair delivery.
-- **Deferred Cloud Run Jobs via Cloud Tasks**: For workloads exceeding Cloud Tasks' `1800`s HTTP `dispatch_deadline`, route lightweight/short jobs to inline Cloud Tasks delivery and long-running jobs (`execution_backend="cloudrun"` or an orchestrator task enqueued over Cloud Tasks) to `CloudRunExecutionConfig`, which dispatches an isolated Cloud Run Job (`litestar queues run-task`) and returns `204` immediately.
-- **Advisory-locked bounded sweepers**: Trigger `POST /_litestar-queues/maintenance` from Cloud Scheduler (or `litestar queues run-maintenance --json`); `QueueMaintenanceService` coordinates ownership via `coordination_timeout`, repairs missed deliveries (`external_limit`), expires overdue queued jobs, and cleans terminal rows (`terminal_retention` / `terminal_ttl`).
+- **Overflow & deferred Cloud Run Jobs via Cloud Tasks**: Pair `CloudTasksExecutionConfig(overflow_execution_backend="cloudrun", overflow_profiles=("heavy",))` with `CloudRunExecutionConfig(deferred_scheduler="cloudtasks")` in `QueueConfig.execution_backends`: short tasks execute inline on Cloud Tasks, long/heavy tasks overflow to Cloud Run Jobs (`litestar queues run-task`), and delayed Cloud Run tasks (within 30 days) schedule an ID-only Cloud Tasks wakeup that dispatches Cloud Run and returns `204` (`503` on transient dispatch error).
+- **Coordinated bounded sweepers**: Trigger `POST /_litestar-queues/maintenance` from Cloud Scheduler (or `litestar queues run-maintenance --json`); `QueueMaintenanceService` coordinates ownership via `coordination_timeout` (`queue_maintenance` table or PostgreSQL `maintenance_coordination="advisory_lock"`), repairs missed deliveries (`external_limit`), expires overdue queued jobs, and cleans terminal rows (`terminal_retention` / `terminal_ttl`).
 
 ## Apache Kafka, Google Cloud Pub/Sub, RabbitMQ, and Amazon SQS
 

@@ -90,7 +90,7 @@ Use this skill for core **Litestar 2.25.0** subsystems and to route to standalon
 - [ ] Contracts use `msgspec.Struct` or `MsgspecDTO` / `SQLAlchemyDTO` with explicit exclusions and `status_code` declarations.
 - [ ] Authorization lives in `Guard` callables or `litestar-security` decorators; domain errors map via `exception_handlers` or `ProblemDetailsPlugin`.
 - [ ] Plugins follow canonical order (`SecurityPlugin` last) using `InitPlugin` / `CLIPlugin` and built-in middleware configs.
-- [ ] Validation commands use `make` targets when editing skills in this repository.
+- [ ] Tests exercise routes through `AsyncTestClient` context managers with official test doubles and `@pytest.mark.parametrize`.
 
 </validation>
 

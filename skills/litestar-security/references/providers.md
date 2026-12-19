@@ -1,16 +1,16 @@
-# litestar-security — Providers Reference (`0.10.2`)
+# litestar-security — Providers Reference (`0.12.1`)
 
 A provider is where identity is established. Adding one makes its
 authentication mechanism available; route policy decides where that mechanism
 is accepted, and the application `authorization_resolver` loads grants for the
-verified principal.
+verified principal. Core HTTP transports use `httpx2>=2.14.0`.
 
 ## Choosing a Provider
 
 | Provider | Use for | Configuration |
 | --- | --- | --- |
 | Local accounts | Session cookies, bearer tokens, or hybrid; requires `[argon2]` (plus `[mfa]` for TOTP) | `SecurityConfig(local_auth=LocalAuth.session(...) / .tokens(...) / .hybrid(...))` |
-| OAuth / OpenID Connect | Browser sign-in, account linking, OIDC identity, `303` callback redirects | `SecurityConfig(oauth=OAuthConfig(...))` |
+| OAuth / OIDC / Apple | Browser sign-in (`query`/`form_post`), Sign in with Apple (web/native/S2S), account linking, `303` redirects | `SecurityConfig(oauth=OAuthConfig(...))` — see [OAuth & Apple](oauth.md) |
 | OAuth Protected Resource | RFC 9728 `/.well-known/oauth-protected-resource` metadata and `WWW-Authenticate` challenges | `SecurityConfig(protected_resource=ProtectedResourceConfig(...))` |
 | Google IAP | Single or multi-IAP verification (`GoogleIAPConfig`, `GoogleIAPRequestAudience`, federated claims) | `SecurityConfig(iap=GoogleIAPConfig(...) \| [GoogleIAPConfig(...), ...])` |
 | API keys | Machine/service clients with digest-only storage and optional `Bearer` prefix routing | `SecurityConfig(api_key=APIKeyConfig(...))` |
@@ -21,89 +21,18 @@ verified principal.
 
 ## Installation Extras
 
-Core install covers JWT/JWKS validation, API-key authentication, IAP
-verification, and OIDC token verification.
+Core install (`httpx2>=2.14.0`, `litestar>=2.24.0`, `pyjwt[crypto]>=2.13`) covers JWT/JWKS validation, API-key authentication, IAP verification, and OIDC/Apple token verification.
 
 | Install | Enables |
 | --- | --- |
-| `litestar-security[mfa]` | TOTP (`pyotp`), recovery codes, step-up; reference `AESGCMSecretProtector` uses core `cryptography` |
-| `litestar-security[passkeys]` | WebAuthn passkeys |
-| `litestar-security[oauth]` | OAuth/OIDC provider tree |
-| `litestar-security[argon2]` | Argon2-backed local-password authentication |
+| `litestar-security[mfa]` | TOTP (`pyotp>=2.10`), recovery codes, step-up; reference `AESGCMSecretProtector` uses core `cryptography` |
+| `litestar-security[passkeys]` | WebAuthn passkeys (`webauthn>=3`) |
+| `litestar-security[oauth]` | OAuth/OIDC extra marker (core OAuth/Apple stack has no extra runtime dependency) |
+| `litestar-security[argon2]` | Argon2-backed local-password authentication (`argon2-cffi>=25.1`) |
 
 Combine extras directly when multiple capabilities are needed (for example `litestar-security[argon2,mfa,passkeys]`); `litestar-security` defines no `[all]` extra.
 
-## OAuth (`0.9.5` Callbacks, Scopes, Tokens & Step-Up)
-
-`OAuthConfig` and `OAuthEndpointConfig` govern interactive OAuth/OIDC login, linking, and step-up flows:
-
-- **`callback_redirect: bool = True` & `failure_redirect: str | None = None`**: Generated OAuth callbacks respond to browsers with `303 See Other` redirects to the transaction's `return_to` path (or `failure_redirect` with `?error=...` on callback failure). Set `callback_redirect=False` for JSON API responses.
-- **Scoped `_CALLBACK_FAILURES` (`0.9.5`)**: Only expected OAuth callback failures (`InvalidOAuthCallback`, `OAuthProviderError`, `OAuthTransactionUnavailable`, `OAuthAccountError`, `NotAuthorizedException`, `ServiceUnavailableException`) map to `failure_redirect` redirects; unrelated `5xx`, `429`, or `403` errors propagate normally to Litestar exception handlers.
-- **Cancelled provider callbacks**: Call `await oauth_service.cancel_callback(provider=..., state=..., request=...)` when the provider returns an error query param (`?error=access_denied`) so the transaction burns and redirects safely to its stored `return_to`.
-- **Comma-delimited scope providers**: Set `OAuthEndpointConfig(response_scope_separator=",")` for providers (such as GitHub) that return comma-separated scope strings rather than space-separated scopes.
-- **Protectors & token envelope serialization**: Wrap `ProviderTokenSet` values with `encode_provider_tokens(tokens)` / `decode_provider_tokens(payload)` before storing them behind an `OAuthTransactionProtector`, and build step-up OAuth authorizers via `StepUpOAuthAuthorizer.from_step_up_service(step_up_service, epochs=epoch_store)`.
-
-```python
-from litestar_security.providers import OAuthConfig
-from litestar_security.providers.oauth import (
-    AESGCMOAuthTransactionProtector,
-    MemoryOAuthAccountStore,
-    MemoryOAuthTransactionStore,
-    OAuthClientAuth,
-    OAuthEndpointConfig,
-    OAuthTransactionProtectorKey,
-    StepUpOAuthAuthorizer,
-    decode_provider_tokens,
-    encode_provider_tokens,
-)
-
-protector = AESGCMOAuthTransactionProtector(
-    active_key=OAuthTransactionProtectorKey(
-        "v2",
-        application_secret_store.get_bytes("oauth-transaction-protector/v2"),
-    ),
-    retained_keys=(
-        OAuthTransactionProtectorKey(
-            "v1",
-            application_secret_store.get_bytes("oauth-transaction-protector/v1"),
-        ),
-    ),
-)
-transactions = MemoryOAuthTransactionStore(protector=protector)
-account_store = MemoryOAuthAccountStore(
-    provider="github",
-    client_id="github-client-id",
-    protector=protector,
-)
-
-github_endpoint = OAuthEndpointConfig(
-    name="github",
-    client_id="github-client-id",
-    client_secret=application_secret_store.get_secret("github-client-secret"),
-    client_auth=OAuthClientAuth.CLIENT_SECRET_POST,
-    authorization_endpoint="https://github.com/login/oauth/authorize",
-    token_endpoint="https://github.com/login/oauth/access_token",
-    revocation_endpoint=None,
-    allowed_scopes=frozenset({"read:user", "user:email"}),
-    required_scopes=frozenset({"read:user"}),
-    response_scope_separator=",",
-)
-
-oauth_config = OAuthConfig(
-    oauth_service=oauth_lifecycle,
-    route_prefix="/auth",
-    register_routes=True,
-    callback_redirect=True,
-    failure_redirect="/login",
-)
-
-step_up_authorizer = StepUpOAuthAuthorizer.from_step_up_service(
-    step_up_service,
-    epochs=security_epoch_store,
-)
-```
-
-Retain the previous `OAuthTransactionProtectorKey` in `retained_keys` **before** promoting a new `active_key`, and verify custom protectors with `litestar_security.testing.assert_oauth_transaction_protector_conformance`.
+For browser OAuth, `form_post` callbacks, Sign in with Apple (web, native iOS, and Server-to-Server notifications), transaction protectors, store helpers (`aware_utc`, `oauth_transaction_associated_data`), and `StepUpOAuthAuthorizer`, see **[OAuth & Sign in with Apple](oauth.md)**.
 
 ## Local Accounts, Session Binding, MFA, and Passkeys
 
@@ -264,24 +193,40 @@ security_config = SecurityConfig(
 )
 ```
 
-## JWKS, OIDC, and Per-Token Audience Verification
+## JWKS, OIDC, and Untyped Access-Token JWTs
 
+- **`HttpxJWKSFetcher` (`httpx2` + `allow_loopback_http`)**: Accepts `transport: httpx2.AsyncBaseTransport | None = None`, `allow_private_hosts: bool = False`, and `allow_loopback_http: bool = False` (strict `bool` validation). Setting `allow_loopback_http=True` allows plain `http://` strictly for `127.0.0.1`, `::1`, and `localhost` (resolving `localhost` and verifying every address is loopback unless `allow_private_hosts=True`) for local OIDC emulators without relaxing HTTPS for remote hosts.
 - **`JWKSJWTVerifier` & `oidc_provider(..., jwks=...)`**: Share a single `CachedJWKSProvider` across `JWKSJWTVerifier` and `oidc_provider(..., jwks=jwks_provider)` so discovery keys reuse one cache and fetcher lifecycle. Set `SecurityConfig(jwks_warmup_failure="lazy")` when startup must succeed if external JWKS endpoints are temporarily unreachable.
-- **Per-token `audiences=`**: Pass `audiences=frozenset({...})` to `PyJWTVerifier.verify(token, now=..., audiences=...)` (or `verify_jwks_jwt(..., audiences=...)`) to narrow accepted audiences per route or tenant without instantiating separate verifier caches.
+- **Per-token `audiences=`**: Pass `audiences=frozenset({...})` to `PyJWTVerifier.verify(token, now=..., audiences=...)` to narrow accepted audiences per route or tenant without instantiating separate verifier caches.
+- **Untyped access tokens (`allow_missing_token_type=True`)**: For IdPs (such as WorkOS AuthKit) that omit the `typ` header on access tokens, set `allow_missing_token_type=True` on `JWTValidationConfig` (requires `access_token_profile=True`) and mirror it on `BearerSlotSelector(allow_missing_token_type=True)` inside `BearerTokenSlot`. Present `typ` headers (including `null` or `""`) must still match `token_types`, and `CompositeBearerConfig` rejects conflicting slots or two opted-in slots sharing an issuer.
 
 ```python
 from datetime import UTC, datetime
 
-from litestar_security.providers import JWKSJWTVerifier, oidc_provider
-from litestar_security.providers.jwt import JWTValidationConfig, PyJWTVerifier
+from litestar_security.providers import HttpxJWKSFetcher, JWKSJWTVerifier, oidc_provider
+from litestar_security.providers.jwt import (
+    BearerSlotSelector,
+    JWTValidationConfig,
+    PyJWTVerifier,
+)
+
+local_fetcher = HttpxJWKSFetcher(allow_loopback_http=True)
 
 jwt_verifier = JWKSJWTVerifier(
     config=JWTValidationConfig(
         issuer="https://auth.example.com",
         audiences=frozenset({"https://api.example.com"}),
+        algorithms=frozenset({"RS256"}),
+        access_token_profile=True,
+        allow_missing_token_type=True,
     ),
     jwks=jwks_provider,
     jwks_uri="https://auth.example.com/.well-known/jwks.json",
+)
+
+bearer_selector = BearerSlotSelector(
+    issuers=frozenset({"https://auth.example.com"}),
+    allow_missing_token_type=True,
 )
 
 oidc = oidc_provider(
@@ -292,7 +237,6 @@ oidc = oidc_provider(
     jwks=jwks_provider,
 )
 
-# Narrow audience check on a single PyJWTVerifier instance:
 outcome = py_jwt_verifier.verify(
     raw_token,
     now=datetime.now(UTC),
@@ -403,6 +347,7 @@ the intersection of what each carries.
 
 ## Cross-References
 
+- **[OAuth & Sign in with Apple](oauth.md)** — `query`/`form_post` callbacks, Apple Sign-In, protectors, and step-up OAuth.
 - **[Authentication](authentication.md)** — naming these mechanisms in policy.
 - **[Authorization](authorization.md)** — turning a verified principal into grants.
 - **[Hardening](hardening.md)** — pinning issuers, audiences, HKDF keys, and JWKS behavior.

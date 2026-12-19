@@ -1,4 +1,4 @@
-"""Upstream API contract tests for pytest-databases 0.21.0."""
+"""Upstream API contract tests for pytest-databases 0.22.0."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ import pytest_databases.docker as docker_pkg
 import pytest_databases.embedded as embedded_pkg
 import pytest_databases.types as core_types
 from packaging.version import Version
+from pytest_databases import ServiceReadinessTimeoutError
 from pytest_databases._service import ContainerService, DockerService
 from pytest_databases.docker import (
     azure_blob,
@@ -26,8 +27,10 @@ from pytest_databases.docker import (
     dolt,
     elastic_search,
     floci,
+    garage,
     gizmosql,
     hardcharger,
+    maildotnull,
     mailpit,
     mariadb,
     minio,
@@ -39,6 +42,7 @@ from pytest_databases.docker import (
     postgres,
     redis,
     rustfs,
+    seaweedfs,
     spanner,
     sqlanywhere,
     teradata,
@@ -49,11 +53,16 @@ from pytest_databases.embedded import duckdb as embedded_duckdb
 from pytest_databases.embedded import postgres as embedded_postgres
 from pytest_databases.embedded import sqlite as embedded_sqlite
 from pytest_databases.helpers import (
+    S3ServiceSupport,
     get_xdist_worker_count,
     get_xdist_worker_id,
     get_xdist_worker_num,
 )
-from pytest_databases.types import PostgresXdistIsolationLevel, ServiceContainer, XdistIsolationLevel
+from pytest_databases.types import (
+    PostgresXdistIsolationLevel,
+    ServiceContainer,
+    XdistIsolationLevel,
+)
 
 EXPECTED_DOCKER_MODULES = (
     "azure_blob",
@@ -65,9 +74,11 @@ EXPECTED_DOCKER_MODULES = (
     "doltgres",
     "elastic_search",
     "floci",
+    "garage",
     "gizmosql",
     "hardcharger",
     "localstack",
+    "maildotnull",
     "mailpit",
     "mariadb",
     "minio",
@@ -82,6 +93,7 @@ EXPECTED_DOCKER_MODULES = (
     "redis",
     "redpanda",
     "rustfs",
+    "seaweedfs",
     "snowflake",
     "spanner",
     "sqlanywhere",
@@ -133,8 +145,8 @@ def _ast_top_level_imports(module_name: str) -> set[str]:
 
 
 def test_pytest_databases_021_plugin_modules_and_core_hooks_contract() -> None:
-    """Verify the 33 docker modules, 3 embedded modules, and core exports in 0.21.0."""
-    assert Version(version("pytest-databases")) == Version("0.21.0")
+    """Verify the 36 docker modules, 3 embedded modules, and core exports in 0.22.0."""
+    assert Version(version("pytest-databases")) == Version("0.22.0")
     docker_file = docker_pkg.__file__
     assert docker_file is not None
     docker_dir = Path(docker_file).parent
@@ -204,9 +216,9 @@ def test_pytest_databases_021_postgres_provider_and_xdist_contract() -> None:
     assert hasattr(postgres, "alloydb_omni_18_connection")
     assert hasattr(postgres, "alloydb_omni_18_port")
     assert hasattr(postgres, "xdist_postgres_isolation_level")
-    assert inspect.unwrap(postgres.postgres_image)() == "postgres:18"
-    assert inspect.unwrap(postgres.pgvector_image)() == "pgvector/pgvector:pg18"
-    assert inspect.unwrap(postgres.paradedb_image)() == "paradedb/paradedb:latest-pg18"
+    assert inspect.unwrap(postgres.postgres_image)() == "postgres:19"
+    assert inspect.unwrap(postgres.pgvector_image)() == "pgvector/pgvector:pg19"
+    assert inspect.unwrap(postgres.paradedb_image)() == "paradedb/paradedb:latest-pg19"
     assert inspect.unwrap(postgres.alloydb_omni_image)() == "gcr.io/alloydb-omni/alloydbomni:18"
     assert inspect.unwrap(mysql.mysql_image)() == "mysql:8.4"
     assert inspect.unwrap(mariadb.mariadb_image)() == "mariadb:11.4"
@@ -236,6 +248,7 @@ def test_pytest_databases_021_postgres_provider_and_xdist_contract() -> None:
     [
         (bigquery.xdist_bigquery_isolation_level, "server"),
         (elastic_search.xdist_elasticsearch_isolation_level, "server"),
+        (maildotnull.xdist_maildotnull_isolation_level, "server"),
         (mailpit.xdist_mailpit_isolation_level, "server"),
         (sqlanywhere.xdist_sqlanywhere_isolation_level, "server"),
         (teradata.xdist_teradata_isolation_level, "server"),
@@ -252,15 +265,19 @@ def test_pytest_databases_021_non_database_xdist_defaults(fixture_fn: Any, expec
     [
         azure_blob.AzureBlobService,
         floci.FlociAWSService,
+        floci.FlociAzureService,
         floci.FlociGCPService,
+        garage.GarageService,
         minio.MinioService,
         rustfs.RustfsService,
+        seaweedfs.SeaweedFSService,
     ],
 )
 def test_pytest_databases_021_object_storage_kwargs_properties(service_cls: type[ServiceContainer]) -> None:
     """Verify object storage services expose fsspec_kwargs and obstore_kwargs."""
-    assert isinstance(service_cls.__dict__["fsspec_kwargs"], property)
-    assert isinstance(service_cls.__dict__["obstore_kwargs"], property)
+    cls_any: Any = service_cls
+    assert isinstance(cls_any.fsspec_kwargs, property)
+    assert isinstance(cls_any.obstore_kwargs, property)
 
 
 def test_pytest_databases_021_mailpit_and_pgbouncer_contract() -> None:
@@ -289,7 +306,7 @@ def test_pytest_databases_021_mailpit_and_pgbouncer_contract() -> None:
         "database",
         "upstream",
     }
-    assert inspect.unwrap(pgbouncer.pgbouncer_image)() == "edoburu/pgbouncer:v1.26.0-p0"
+    assert inspect.unwrap(pgbouncer.pgbouncer_image)() == "edoburu/pgbouncer:v1.26.1-p1"
     assert inspect.unwrap(pgbouncer.pgbouncer_pool_mode)() == "transaction"
     assert hasattr(pgbouncer, "pgbouncer_port")
     assert hasattr(pgbouncer, "pgbouncer_service")
@@ -355,3 +372,66 @@ def test_pytest_databases_021_service_modules_contract() -> None:
     assert issubclass(spanner.SpannerService, ServiceContainer)
     assert issubclass(gizmosql.GizmoSQLService, ServiceContainer)
     assert issubclass(azure_blob.AzureBlobService, ServiceContainer)
+
+
+def test_pytest_databases_022_new_modules_replication_and_runtime_contract() -> None:
+    """Verify 0.22.0 MailDotNull, SeaweedFS, Garage, PG 19, replication, S3ServiceSupport, and runtime helpers."""
+    assert issubclass(ServiceReadinessTimeoutError, TimeoutError)
+    assert issubclass(ServiceReadinessTimeoutError, ValueError)
+    assert top_level.CONTAINER_HOST_OVERRIDE_ENV == "PYTEST_DATABASES_HOST"
+    assert hasattr(core_service, "postgres_any_service")
+    assert not hasattr(postgres, "postgres_any_service")
+    assert not hasattr(embedded_postgres, "postgres_any_service")
+    assert callable(ContainerService.ensure_network)
+    assert {"network", "network_aliases"} <= set(inspect.signature(ContainerService.run).parameters)
+    assert callable(top_level.remove_owned_networks)
+    assert callable(top_level.has_active_owner_sessions)
+    assert hasattr(ServiceContainer, "container_port")
+
+    assert issubclass(maildotnull.MailDotNullService, ServiceContainer)
+    assert inspect.unwrap(maildotnull.maildotnull_image)() == "maildotnull/maildotnull:0.1.18"
+    assert maildotnull.MAILDOTNULL_PROVIDERS == ("resend", "sendgrid", "mailgun", "postmark", "brevo", "mailjet", "ses")
+    assert hasattr(maildotnull, "maildotnull_service")
+    assert hasattr(maildotnull, "maildotnull_inbox")
+    assert callable(maildotnull.provide_maildotnull_service)
+    assert callable(maildotnull.is_maildotnull_ready)
+
+    for s3_cls in (minio.MinioService, rustfs.RustfsService, seaweedfs.SeaweedFSService, garage.GarageService):
+        assert issubclass(s3_cls, ServiceContainer)
+        assert issubclass(s3_cls, S3ServiceSupport)
+    assert inspect.unwrap(seaweedfs.seaweedfs_image)() == "chrislusf/seaweedfs:latest"
+    assert inspect.unwrap(garage.garage_image)() == "dxflrs/garage:v2.6.0"
+    assert hasattr(seaweedfs, "seaweedfs_service")
+    assert hasattr(garage, "garage_service")
+
+    assert hasattr(postgres, "postgres_19_service")
+    assert hasattr(postgres, "pgvector_19_service")
+    assert hasattr(postgres, "paradedb_19_service")
+    assert hasattr(postgres, "postgres_replication_service")
+    assert callable(postgres.provide_postgres_replication_service)
+    assert {f.name for f in fields(postgres.PostgresReplicationService)} >= {"primary", "replica", "network"}
+    assert hasattr(postgres, "postgres_gucs")
+    assert hasattr(postgres, "postgres_init_sql")
+    assert hasattr(postgres, "xdist_pgvector_isolation_level")
+    assert hasattr(postgres, "xdist_paradedb_isolation_level")
+    assert hasattr(postgres, "xdist_alloydb_omni_isolation_level")
+    assert hasattr(postgres, "xdist_postgres_logical_isolation_level")
+
+    assert hasattr(mysql, "mysql_2610_service")
+    assert hasattr(mysql, "mysql_replication_service")
+    assert callable(mysql.provide_mysql_replication_service)
+    assert {f.name for f in fields(mysql.MySQLReplicationService)} >= {"primary", "replica", "network"}
+    assert hasattr(mariadb, "mariadb_131_service")
+
+    assert hasattr(embedded_postgres, "embedded_postgres_conf")
+    assert hasattr(embedded_postgres, "embedded_postgres_init_sql")
+    assert hasattr(embedded_postgres, "embedded_postgres_initdb_args")
+    assert hasattr(embedded_postgres, "embedded_postgres_locale")
+    assert hasattr(embedded_postgres, "embedded_postgres_startup_timeout")
+
+    assert isinstance(oracle.OracleADBService.mtls_connection_config, property)
+    assert hasattr(floci.FlociAzureService, "connection_string")
+    assert callable(floci.FlociAzureService.ensure_container)
+    assert hasattr(azure_blob, "xdist_azure_blob_isolation_level")
+    assert hasattr(azure_blob, "azure_blob_image")
+    assert bigquery.DEFAULT_BIGQUERY_DATASET == "test_dataset"
