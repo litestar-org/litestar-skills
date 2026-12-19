@@ -12,7 +12,7 @@ Litestar testing patterns built on `pytest` + `anyio`: `AsyncTestClient` / `Test
 - Follow [`../litestar-styleguide/references/python.md`](../litestar-styleguide/references/python.md) and [`../litestar-styleguide/references/testing.md`](../litestar-styleguide/references/testing.md) (function-based tests, `@pytest.mark.parametrize` over loops, one assertion concern per test).
 - Use `@pytest.mark.anyio` with a **session-scoped** `anyio_backend` fixture returning `"asyncio"`; never mix AnyIO and `pytest-asyncio` auto modes.
 - Prefer `AsyncTestClient[Litestar]` for new tests; always enter `AsyncTestClient` / `TestClient` as a context manager (`async with` / `with`) so `LifeSpanHandler` runs `on_startup`, `on_shutdown`, and plugin `lifespan` hooks.
-- Prefer official test doubles (`AsyncTestClient`, `RequestFactory`, `MemoryChannelsBackend`, `MemoryStore`, `InMemoryBackend`, `InMemoryQueueBackend`, `ImmediateExecutionBackend`, `InMemorySecurityBackend`, `pytest-databases`) over ad-hoc mocks. When `flow` is installed, run `flow inspect fakes` to list registered ecosystem fakes and `flow health scan --changed-only --format json` before opening a PR (both are optional; fall back to `pytest` / `ruff` when `flow` is absent).
+- Follow the test-double ladder at public seams: prefer real ASGI/in-memory implementations and first-party ecosystem test doubles (`AsyncTestClient`, `RequestFactory`, `MemoryChannelsBackend`, `MemoryStore`, `InMemoryBackend`, `InMemoryQueueBackend`, `ImmediateExecutionBackend`, `InMemorySecurityBackend`, `FakeOAuthHTTPTransport`, `MockModelClient`, `StaticTokenVerifier`, `MemorySessionStore`, `pytest-databases` including `maildotnull_inbox` / `seaweedfs_service` / `garage_service`) over ad-hoc mocks.
 
 ## Quick Reference
 
@@ -63,7 +63,7 @@ See [Async Testing](references/async_testing.md) for runnable fixtures and [Isol
 3. Layer in `pytest-databases` fixtures (`postgres_service`, `redis_service`, etc.) lazily only for tests that request them — never from unconditional `autouse=True` fixtures.
 4. Override external I/O via DI (`Provide` or Dishka `Provider`) and use first-party test doubles (`InMemoryBackend`, `InMemoryQueueBackend`, `InMemorySecurityBackend`).
 5. Parametrize input variations with `@pytest.mark.parametrize` (no `for` loops inside test bodies) and cover both HTMX (`HX-Request: true`) and error paths.
-6. Run `pytest --cov=src --cov-fail-under=90` (plus optional `flow health scan --changed-only --format json` when `flow` is available).
+6. Run `pytest --cov=src --cov-fail-under=90` alongside the repository's configured static and code-health checks (`ruff`, `mypy`, `pyright`).
 
 </workflow>
 
@@ -91,7 +91,7 @@ See [Async Testing](references/async_testing.md) for runnable fixtures and [Isol
 - [ ] `AsyncTestClient[Litestar]` / `create_async_test_client` is entered via `async with`
 - [ ] `session_config` is supplied whenever `get_session_data` / `set_session_data` is used
 - [ ] WebSocket tests use `with await client.websocket_connect(...) as ws:`
-- [ ] External dependencies are overridden via DI or official test doubles (`flow inspect fakes` when available)
+- [ ] External dependencies are overridden via DI or first-party test doubles (no mock-echo tests or private-API coupling)
 - [ ] Variations use `@pytest.mark.parametrize` rather than `for` loops
 - [ ] `pytest --cov=src --cov-fail-under=90` passes cleanly
 

@@ -1,6 +1,6 @@
 {
   "name": "litestar-skills",
-  "version": "0.17.0",
+  "version": "0.18.0",
   "description": "Opinionated first-party agent skills, plugins, subagents, slash commands, and MCP servers for the Litestar framework ecosystem",
   "main": ".opencode/plugins/litestar.js",
   "exports": {
@@ -43,7 +43,7 @@
   ],
   "devDependencies": {
     "markdownlint-cli2": "^0.22.1",
-    "oxlint": "^1.93.0"
+    "oxlint": "^1.98.0"
   },
   "scripts": {
     "lint:js": "oxlint",

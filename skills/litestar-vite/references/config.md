@@ -149,8 +149,8 @@ static_cfg: StaticServerConfig = plugin.get_static_server_config()
 | `http2` | `True` | Enable HTTP/2 proxy support when `h2` is installed |
 | `trusted_proxies` | `LITESTAR_TRUSTED_PROXIES` or `None` | Trusted proxy hosts/CIDRs (`"*"` or comma-separated) for `ProxyHeadersMiddleware` |
 | `csp_nonce` | `None` | CSP nonce injected into script tags |
-| `link_preload_headers` | `True` | Emit RFC 8288 `Link` `modulepreload`/`preload` headers on production HTML responses (`0.33.0+`) |
-| `early_hints` | `False` | Emit ASGI `103 Early Hints` frames when server advertises `http.response.early_hint` (`0.33.0+`) |
+| `link_preload_headers` | `True` | Emit RFC 8288 `Link` `modulepreload`/`preload` headers on production HTML responses, aligning stylesheet `crossorigin` via `extract_asset_crossorigin_modes` |
+| `early_hints` | `False` | Emit ASGI `103 Early Hints` frames when server advertises `http.response.early_hint` |
 | `immutable_cache_headers` | `True` | Attach `Cache-Control: public, max-age=31536000, immutable` on hashed `assets/*` files (`0.33.0+`) |
 | `spa_handler` | `True` | Enable SPA catch-all route handler |
 
@@ -184,8 +184,8 @@ Import `SPAConfig` from `litestar_vite.config`.
 | `routes_ts_path` | `output / "routes.ts"` | Typed route helper + `CSRF_COOKIE_NAME` / `CSRF_HEADER_NAME` constants (`0.31.0+`) |
 | `page_props_path` | `output / "inertia-pages.json"` | Inertia page-props metadata consumed by the JS plugin |
 | `schemas_ts_path` | `output / "schemas.ts"` | Ergonomic form/response helper types |
-| `asyncapi_path` | `output / "asyncapi.json"` | Exported AsyncAPI 3.0 document path (`0.32.0+`) |
-| `channels_ts_path` | `output / "channels.ts"` | Generated `ChannelMap` TypeScript definitions (`0.32.0+`) |
+| `asyncapi_path` | `output / "asyncapi.json"` | Exported AsyncAPI 3.0/3.1 document path (defaults missing version to `"3.1.0"`) |
+| `channels_ts_path` | `output / "channels.ts"` | Generated `RealtimeChannels` / `CHANNEL_METADATA` TypeScript definitions |
 | `generate_sdk` | `True` | TypeScript API client (`@hey-api/openapi-ts`) |
 | `generate_zod` | `False` | Zod schemas through the hey-api `zod` plugin |
 | `generate_routes` | `True` | `routes.ts` typed URL builder |

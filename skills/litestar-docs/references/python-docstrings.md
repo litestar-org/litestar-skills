@@ -9,7 +9,7 @@ Universal Google-style docstring conventions, type annotation rules, and inline 
    - Repeating type names in `Args:` parameter descriptions causes drift and duplicate rendering (e.g., `param (str): description` vs `param: str`).
 2. **Never attach a docstring to `@typing.overload` stubs**:
    - Both engines prioritize overload docstrings if present, leading to duplicate or fragmented documentation cards.
-   - Place a single comprehensive docstring on the concrete implementation function or method.
+   - Place a single complete docstring on the concrete implementation function or method.
 3. **Never leak internal compiler or implementation details into public docstrings**:
    - Banned phrases: `mypyc`, `compiled C extension`, `PyCapsule`, `use_mypyc`, `Cython`, `Sentinel.UNSET`.
    - Internal optimization details belong in internal design notes, not public API contracts.

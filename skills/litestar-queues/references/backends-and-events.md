@@ -105,7 +105,7 @@ def build_dishka_app() -> Litestar:
     return app
 ```
 
-- `DishkaTaskDependencyProvider(scope=Scope.REQUEST, container_factory=None)` opens a fresh child container per attempt, invalidates the active `ContextVar` containers during teardown, and reuses `dishka.integrations.base.default_parse_dependency` (matching standard and deprecated Dishka markers).
+- `DishkaTaskDependencyProvider(scope=Scope.REQUEST, container_factory=None)` opens a fresh child container per attempt, invalidates the active `ContextVar` containers during teardown, and reuses `dishka.integrations.base.default_parse_dependency`. `QueuePlugin` automatically borrows `app.state["dishka_container"]` via `bind_app_state(app.state)` on startup (when neither `bind()` nor `container_factory` is set) and releases it via `unbind_app_state()` on shutdown once open services drain — so apps using `setup_dishka(container, app)` do not need a manual post-init `dependencies.bind(container)` call.
 - It resolves quoted inner forward references (such as `FromDishka["Service"]` and `FromDishka[list["Service"]]`) and class-callable `__init__` globals while skipping `Literal[...]` string arguments; unresolved references raise `QueueConfigurationError`.
 - For standalone workers (`placement="server"` or `"external"`), pass `container_factory=make_container`: the factory runs lazily on the first task attempt in the worker process and closes on queue shutdown. A root supplied through `bind(container)` remains caller-owned.
 - `QueueServiceProvider(queue_plugin, scope=Scope.REQUEST)` exposes `QueueService` and `QueueEventProducer` via `queue_plugin.get_running_service()` and raises `RuntimeError` outside the running lifecycle. Helpers can call `get_current_task_container()` and `get_current_app_container()` inside an attempt.
@@ -113,11 +113,18 @@ def build_dishka_app() -> Litestar:
 
 `error_sanitizer` converts a raw exception into the task's persisted error string. `stale_requeue_priority` controls priority on stale task recovery (`"preserve"`, an `int`, or a `Callable[[int], int]`).
 
+### Payload Protection, Final Failure Hooks, and Resident-Only Schedules
+
+- **At-rest payload sealing (`TaskPayloadProtector`)**: Pass an object implementing runtime-checkable `TaskPayloadProtector` (`seal(task_name, kwargs)` and `unseal(task_name, kwargs)`, sync or async) to `QueueConfig(payload_protector=...)`. `QueueService.enqueue()` seals kwargs before persistence, and `claim_task()` / `claim_tasks()` unseal records (preserving unsealed kwargs through `Worker` assignment).
+- **Terminal failure callback (`FinalFailureHandler`)**: Set `on_final_failure=handler` on `@task(...)` or `task.using(on_final_failure=...)` (`Callable[[QueuedTaskRecord, BaseException], object | Awaitable[object]]`). Runs once when a task fails permanently (non-retryable error or retries exhausted); sync handlers execute via the sync executor, and callback exceptions are logged as warnings without masking the task failure.
+- **Resident-only schedules (`ScheduleConfig.resident_only`)**: Set `@task(..., resident_only=True)` (or `ScheduleConfig(..., resident_only=True)`) for schedules that must only execute in resident worker processes. Push consumers, `QueueMaintenanceService`, and `QueuePlugin` lifespan under `placement="external"` pass `include_resident_only=False` to `initialize_schedules`, `has_registered_schedules`, `reassert_schedules`, and `execute_record`.
+
 ## Worker Configuration, Standalone Lifespans, and Role-Aware Factory
 
 `WorkerConfig` exposes durability and lifecycle controls for both in-process and standalone workers:
 
 - `cancel_on_claim_loss=True`: cancels the local task coroutine when heartbeat ownership is lost so duplicate execution windows close immediately.
+- `threaded_heartbeat=False`: moves heartbeat renewal onto a dedicated daemon thread via `BaseQueueBackend.open_threaded_heartbeater() -> ThreadedHeartbeater` so CPU-bound or blocked event loops do not lose claims. Supported by `InMemoryQueueBackend`, `EphemeralQueueBackend`, and `SQLSpecQueueBackend`; unsupported on `RedisQueueBackend`, `ValkeyQueueBackend`, and `SQLAlchemyBackend` (raises `QueueConfigurationError`). On async SQLSpec adapters, `SQLSpecBackendConfig.heartbeat_pool_config` is required so the heartbeat thread owns an isolated pool and event loop.
 - `expiry_check_interval=60.0`: interval between pending-job deadline sweeps (`None` disables).
 - `terminal_retention=None` / `terminal_check_interval=300.0`: worker-side terminal record cleanup age (inherits `SQLSpecBackendConfig.terminal_ttl` when `None`).
 - `run_app_lifespan=True`: controls whether `QueuePlugin.open_worker_service(app)` and `QueuePlugin.standalone_app_lifespan(app)` enter `app.lifespan()` for standalone workers, consumers, and maintenance runners.
@@ -261,6 +268,7 @@ configure_queue_migration_extension(
 ```
 
 - When `manage_schema=True`, `QueuePlugin` registers `"litestar_queues"` (`0001_create_queue_tasks`) and `"events"` extension migrations using `migration_mode="reconcile"` by default (pass `migration_mode="versioned"` for explicit versioned tracking; requires `sqlspec>=0.72.2`).
+- **Maintenance coordination (`maintenance_coordination`)**: `SQLSpecBackendConfig.maintenance_coordination` (`MaintenanceCoordinationMode = Literal["table", "advisory_lock"]`, default `"table"`) selects between table-backed lease rows (`queue_maintenance`) and PostgreSQL session advisory locks (`pg_try_advisory_lock` / `pg_advisory_unlock` via `advisory_lock_keys(namespace, name)` on `ADVISORY_LOCK_ADAPTERS = {"asyncpg", "psycopg", "psqlpy"}`). `"advisory_lock"` rejects non-PostgreSQL adapters with `QueueConfigurationError` and omits `queue_maintenance` DDL across `create_schema()`, `0001_create_queue_tasks`, and `reconcile` (also pass `maintenance_coordination="advisory_lock"` to `configure_queue_migration_extension(...)`).
 - `validate_queue_sqlspec_config` (`litestar_queues.backends.sqlspec.config` / `.schema`) runs against `sqlspec=`, `sqlspec_config=`, and `heartbeat_pool_config=`, rejecting read-replica configs (`is_replica=True`) and `driver_features["tenant_strategy"]`.
 - `SQLSpecBackendConfig.terminal_ttl` sets filtered row-level expiration on CockroachDB and Cloud Spanner schemas and propagates as default retention to `WorkerConfig`.
 - `SQLSpecBackendConfig.worker_wakeups` defaults to `SQLSpecWorkerWakeupConfig` (`notify_queue` on PostgreSQL, `poll_queue` on DuckDB); set `worker_wakeups=None` for Cloud Tasks.
@@ -341,9 +349,9 @@ async def process_import(path: str, tenant_id: str) -> None:
         )
 ```
 
-## Observability, Advisory-Locked Sweepers, and HTTP Maintenance
+## Observability, Coordinated Sweepers, and HTTP Maintenance
 
-`QueueMaintenanceService` acquires a distributed coordination lease (`coordination_timeout > time_budget`) in `queue_maintenance` (advisory-locked / fenced so concurrent schedulers cannot overlap) and runs bounded batches across `expire`, `external`, `stale`, `schedules`, `terminal`, and `events`:
+`QueueMaintenanceService` acquires a distributed coordination lease (`coordination_timeout > time_budget`) via the `queue_maintenance` table (default `"table"` mode) or PostgreSQL session advisory locks (`SQLSpecBackendConfig(maintenance_coordination="advisory_lock")`) so concurrent schedulers do not overlap, then runs bounded batches across `expire`, `external`, `stale`, `schedules`, `terminal`, and `events`:
 
 ```python
 from litestar_queues import QueueConfig, QueueMaintenanceConfig, build_maintenance_route
@@ -375,4 +383,4 @@ queue_config = QueueConfig(
 maintenance_handler = build_maintenance_route(queue_config)
 ```
 
-When `mount_route=True`, `QueuePlugin` mounts `POST` at `route_path` (default `/_litestar-queues/maintenance`) returning `200` on clean/partial completion or `503` if any phase or external repair failed. Protection is mandatory (`verify_oidc=True` with `oidc_audience`, `trust_platform_auth=True`, or `guards`).
+When `mount_route=True`, `QueuePlugin` mounts `POST` at `route_path` (default `/_litestar-queues/maintenance`) returning `200` on clean/partial completion or `503` if any phase or external repair failed. Protection is mandatory (`verify_oidc=True` with `oidc_audience`, `trust_platform_auth=True`, or `guards`). Pass `QueueMaintenanceConfig(opt={...})` to merge custom route metadata over the default `{"exclude_from_csrf": True, "exclude_from_auth": True}`.

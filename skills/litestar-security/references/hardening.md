@@ -53,35 +53,7 @@ authentication or Origin validation.
 
 ## CSRF
 
-Browser sessions require native CSRF coverage, derived automatically for
-session-capable policies.
-
-- `auth=public()` (including `PublicController`) excludes a stateless route from
-  native CSRF (`exclude_from_csrf=True`). Setting `opt={"exclude_from_csrf": False}`
-  on a handler under `public()` raises
-  `ImproperlyConfiguredException: Native CSRF exclusions must be exactly True`.
-- To keep a public controller's cookie-session `POST` routes protected by native
-  Litestar CSRF, subclass `SecureController` with
-  `auth: ClassVar[AuthenticationPolicy] = exclude()` on the controller and set
-  `opt={"exclude_from_csrf": False}` on the `POST` handlers (or declare
-  `opt={"csrf_required": True}` on individual HTTP handlers under `public()`).
-- A public handler that establishes cookie-authenticated state must declare
-  `csrf_required=True` (`CSRF_REQUIRED_OPT_KEY`, HTTP-only). Safe public HTTP
-  handlers can instead pass `auth=public(issue_csrf_cookie=True)` to bootstrap
-  the native CSRF cookie for SPAs (requires native `CSRFConfig` and rejects
-  unsafe HTTP, WebSocket, and ASGI routes).
-- `SecurityConfig(csrf_exempt_header_credentials=True)` (requires native
-  `CSRFConfig`) exempts unsafe hybrid routes presenting verified
-  `header_credential=True` credentials only when `scope["session"]` is empty,
-  at most one `Cookie` header is sent, and no CSRF, session, chunked-session,
-  cookie-scheme mechanism, or OAuth browser-binding cookie
-  (`__Host-litestar-security-oauth`) is present.
-- `SAFE_HTTP_METHODS` includes `"QUERY"` (`0.10.2`), so default `CSRFConfig`
-  values containing `"QUERY"` pass startup validation while keeping `GET`,
-  `HEAD`, and `OPTIONS` required.
-- `auth=exclude()` derives no CSRF demand from default mechanisms and writes no
-  native CSRF exclusion, leaving the route to Litestar's own CSRF middleware
-  unless `csrf_required=True` is declared.
+Browser sessions require native CSRF coverage, derived automatically for session-capable policies. See [Authentication — CSRF Interaction](authentication.md#csrf-interaction) for the full rule set (`public(issue_csrf_cookie=True)`, `exclude()` vs `public()` on cookie-session `POST` routes, `csrf_exempt_header_credentials=True` with `__Host-litestar-security-oauth` preservation, `"QUERY"` in `SAFE_HTTP_METHODS`, and `form_post` OAuth callback coexistence).
 
 ## Rate Limiting
 
@@ -105,8 +77,9 @@ network egress, and IAP ingress.
 
 JWKS fresh hits are lock-free; misses use single-flight refresh, bounded
 documents, negative caching, stale policy, and explicit sync-worker
-normalization. **Keep retired verification keys through the maximum issued-token
-lifetime.**
+normalization. Keep `allow_loopback_http=False` (default) on `HttpxJWKSFetcher`
+outside local emulator testing (`127.0.0.1` / `::1` / `localhost` only). **Keep
+retired verification keys through the maximum issued-token lifetime.**
 
 ## Secrets and HKDF Subkey Derivation
 
@@ -160,13 +133,22 @@ material — each an exact 32-byte key from a KMS or secret store.
 
 Rotate without invalidating still-live envelopes: add the former active
 `SecretProtectorKey` or `OAuthTransactionProtectorKey` to `retained_keys`
-**before** promoting a new `active_key`.
+**before** promoting a new `active_key`. Custom OAuth stores should build AEAD
+associated data with `oauth_transaction_associated_data(...)` and normalize
+timestamps with `aware_utc(...)`.
 
 Check an application-owned replacement with
 `litestar_security.testing.assert_secret_protector_conformance` or
 `assert_oauth_transaction_protector_conformance`.
 
-## MFA Rollout
+## MFA Rollout & Step-Up Transport Binding
+
+MFA step-up routes and `StepUpOAuthAuthorizer.from_step_up_service` bind
+`transport_digest` to stable session identity before falling back to the raw
+`Cookie` header (`Authorization` -> native security session identity ->
+`connection.get_session_id()` -> deterministic JSON of non-empty
+`scope["session"]` -> raw `Cookie`), so Litestar `CookieBackendConfig` AES-GCM
+nonce re-encryption does not invalidate step-up grants across responses.
 
 `MFAConfig.require_at_login` supports three modes:
 

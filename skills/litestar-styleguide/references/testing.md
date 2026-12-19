@@ -51,7 +51,8 @@ async def test_async_endpoint(async_client: AsyncTestClient) -> None:
 
 - Always enter `AsyncTestClient` (`async with`) or `TestClient` (`with`) inside the fixture so Litestar's `LifeSpanHandler` runs `on_startup` / `on_shutdown` and `lifespan` context managers. See [litestar-testing](../../litestar-testing/SKILL.md) for canonical client, Dishka container, `RequestFactory`, WebSocket, session, and `subprocess_async_client` fixtures.
 - Prefer overriding DI providers (`Provide` or Dishka `Provider`) over `unittest.mock.patch` for Litestar route/service dependencies.
-- Never write mock-echo tests that only assert a `MagicMock` / `AsyncMock` returned the value the test itself configured. Assert real behavioral side effects, wire payloads, or database state (and run `flow inspect fakes --format json` when `flow` is installed to detect mock-only tests).
+- Test through public behavioral seams (HTTP routes, public service methods, real SQL/queue state) and follow the test-double ladder: (1) real implementation (`AsyncTestClient`, in-memory SQLite/DuckDB), (2) first-party fake or ephemeral container (`InMemoryBackend`, `InMemoryQueueBackend`, `ImmediateExecutionBackend`, `InMemorySecurityBackend`, `FakeOAuthHTTPTransport`, `MockModelClient`, `StaticTokenVerifier`, `SQLAlchemyAsyncMockRepository`, `pytest-databases`), (3) narrow owned stub implementing the public protocol, (4) constrained `spec`/`autospec` mock only as a last resort.
+- Never write mock-echo tests that only assert a `MagicMock` / `AsyncMock` returned the value the test itself configured, and avoid coupling assertions to private `_` helpers.
 - Use `@pytest.mark.parametrize` and parameterized `@pytest.fixture(params=...)` instead of `for` loops inside test functions so every case reports independently on failure.
 
 ```python

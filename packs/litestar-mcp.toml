@@ -24,6 +24,31 @@ note = "Test MCP tools, resources, and prompts over real ASGI transport via Asyn
 language = "python"
 
 [fakes."litestar_mcp.a2a.TaskStore"]
-fake = "a2a.server.tasks.InMemoryTaskStore"
-note = "Use InMemoryTaskStore for A2A unit and integration tests."
+fake = "litestar_mcp.a2a.BoundedInMemoryTaskStore / a2a.server.tasks.InMemoryTaskStore"
+note = "Use BoundedInMemoryTaskStore or InMemoryTaskStore for A2A unit and integration tests."
+language = "python"
+
+[fakes."litestar_mcp.agent.ModelClient"]
+fake = "litestar_mcp.agent.MockModelClient"
+note = "Use MockModelClient for repeatable unit tests instead of mocking HTTP provider transports."
+language = "python"
+
+[fakes."litestar_mcp.agent.SessionStore"]
+fake = "litestar_mcp.agent.sessions.MemorySessionStore"
+note = "Use MemorySessionStore (or BufferedSessionStore) for agent session tests."
+language = "python"
+
+[fakes."litestar_mcp.mcp.auth.TokenVerifier"]
+fake = "litestar_mcp.mcp.auth.StaticTokenVerifier"
+note = "Use StaticTokenVerifier with explicit token fixtures instead of mocking JWT or introspection verifiers."
+language = "python"
+
+[fakes."litestar_mcp.mcp.transports.OAuthTokenStorage"]
+fake = "litestar_mcp.mcp.transports.MemoryOAuthTokenStorage"
+note = "Use MemoryOAuthTokenStorage for MCP client OAuth tests."
+language = "python"
+
+[fakes."litestar_mcp.mcp.providers.Provider"]
+fake = "litestar_mcp.mcp.providers.LocalProvider"
+note = "Use LocalProvider to test MCP composition and transforms without spawning external servers."
 language = "python"

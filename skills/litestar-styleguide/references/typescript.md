@@ -167,6 +167,9 @@ function parseJson<T>(raw: string): Result<T> {
 export { UserService };
 export type { User, UserCreate };
 
+// Use explicit node: specifiers for Node built-ins
+import path from 'node:path';
+
 // Group imports
 import { useState, useEffect, useCallback } from 'react';
 

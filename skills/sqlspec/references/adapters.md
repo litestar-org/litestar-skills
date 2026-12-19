@@ -130,7 +130,7 @@ All 27 adapters support `ReplicaGroup` / `ReplicaSpec` read-replica configuratio
   - **GizmoSQL (`adbc-driver-gizmosql`)**: `gizmosql://` / `gizmo://` URIs or `driver_name="gizmosql"` / `"gizmo"`, preferring `adbc_driver_gizmosql.dbapi.connect` when installed with fallback to `adbc_driver_flightsql.dbapi.connect`. Supports `auth_type="external"` (`adbc.gizmosql.auth_type`) for OAuth/SSO and `gizmosql_backend="duckdb" | "sqlite"` dialect selection.
   - **Quack (`adbc-driver-quack`)**: `quack://` / `quack+tls://` URIs or `driver_name="quack"`, resolved via `adbc_driver_quack.dbapi.connect` with `token` (`adbc.quack.token`) authentication for remote DuckDB `quack` servers.
 - FlightSQL supports TLS/mTLS, RPC timeouts, message size, cookies, and headers via connection parameters (with native `db_kwargs` taking precedence).
-- **Clone pooling (`AdbcConnectionPool`)**: supports `adbc-driver-postgresql>=1.12.0` (`reset_mode="postgres"`), plus `adbc-driver-snowflake>=1.11.0`, `adbc-driver-sqlite>=1.12.0` (skips unshared in-memory URIs), `duckdb>=1.0.0`, `adbc-driver-flightsql>=1.12.0`, `adbc-driver-oracle>=1.0.0`, and `adbc-driver-db2>=0.3.0` (`reset_mode="rollback"`). Pooled DuckDB connections call `disable_adbc_duckdb_profiling(connection)` before release.
+- **Clone pooling (`AdbcConnectionPool`)**: supports `adbc-driver-postgresql>=1.12.0` (`reset_mode="postgres"`), plus `adbc-driver-snowflake>=1.11.0`, `adbc-driver-sqlite>=1.12.0` (skips unshared in-memory URIs), `duckdb>=1.0.0`, `adbc-driver-flightsql>=1.12.0`, `adbc-driver-oracle>=1.0.0`, and `adbc-driver-db2>=0.3.0` (`reset_mode="rollback"`). Pooled DuckDB connections call `disable_adbc_duckdb_profiling(connection)` before release. `AdbcConfig.derive_pool()` preserves `StatementConfig` identity and its shared statement cache holder, and `AdbcDriver` chunks DuckDB `adbc_ingest` batches to 2,048 rows to stay within DuckDB memory limits.
 
 ### AsyncPG, Psycopg & PostgreSQL Extension Dialects
 
@@ -155,6 +155,7 @@ Every adapter normalizes common `connection_config` parameter aliases and DSN st
 - **Unified native `fetchall()` Python type contract**: `sqlspec.adapters.duckdb.core` enforces `ARROW_MIN_ROWS = 64` and `description_has_arrow_divergent_types(description)`. Result sets containing Arrow-divergent types (`HUGEINT`, `UHUGEINT`, `BIT`, `TIMETZ`, `TIMESTAMP_NS`, `INTERVAL`, `MAP`, `BIGNUM`, `VARINT`, fixed-size arrays, or nested `UUID`) always use `fetchall()` so native Python types are preserved; safe scalar queries use Arrow materialization only when the row count reaches `ARROW_MIN_ROWS` (64).
 - Direct object-store routing for `load_from_storage()` and `select_to_storage()` (`s3://`, `gs://`, `gcs://`, `r2://`) when native DuckDB secrets are configured.
 - `DuckDBExtensionConfig` separates install and load lifecycle: `install=True` forces an `install_extension()` call, `force_install=True` reinstalls, and `required=True` turns load/install failures from best-effort warnings into exceptions.
+- `DuckDBPoolParams.max_idle_task_connections` bounds idle task connections (default `8`; set `0` to disable caching). `DuckDBDriverFeatures.enable_arrow_ingest` defaults to `True` so plain multi-row `INSERT` batches with `>= 64` rows take the Arrow ingest path automatically. Pool shutdown leaves externally provided app-owned DuckDB connections open.
 
 ### Cloud Spanner (`sqlspec.adapters.spanner` & `sqlspec.dialects.spanner`)
 
@@ -188,12 +189,13 @@ Every adapter normalizes common `connection_config` parameter aliases and DSN st
 - Single-row `INSERT` statements populate `SQLResult.last_inserted_id` via Oracle `ROWID` when available.
 - Native JSON, `IS JSON` CLOB/BLOB, and OSON columns decode through metadata-aware handlers. Plain CLOB/BLOB values are never JSON-decoded by content heuristics.
 - `sql.merge(..., dialect="oracle")` sizes `JSON_TABLE` string projections by UTF-8 byte length (`len(value.encode("utf-8")) > 4000` -> `CLOB`, otherwise `VARCHAR2(4000)`).
+- Oracle 19c Thick mode falls back gracefully on `DPI-1050`, `DPI-1066`, and `DPY-3043` when probing transaction priority (`get_oracle_transaction_priority()`) and maps those errors consistently to `OperationalError`.
 - Event channels support opt-in `aq` and `txeventq`; `poll_queue` remains the Oracle default.
 
 ### SQL Server / Sybase / SQL Anywhere (`mssql_python`, `pymssql`, `sybase`, `sqlanywhere`)
 
 - Parameter scanning for `tsql`, `mssql`, `sqlserver`, `sybase`, `ase`, and `sqlanywhere` detects `DECLARE @var ...` declarations outside strings, comments, and quoted identifiers and preserves `@var` references instead of rewriting them as bind placeholders.
-- `sqlspec.adapters.pymssql.core` and `sqlspec.adapters.sybase.core` replace `escape_literal_percent` with `has_literal_percent`, `prepare_execution_statement`, `prepare_execute_many_statement`, and `resolve_column_types` (`pymssql.core` also exports `describe_tsql_column_types`). `PymssqlDriver.select_to_arrow()` queries `sys.dm_exec_describe_first_result_set` once when `arrow_schema` is omitted and any column has an ambiguous `BINARY`/`NUMBER` type code with all `None` values.
+- `sqlspec.adapters.pymssql.core` and `sqlspec.adapters.sybase.core` replace `escape_literal_percent` with `has_literal_percent`, `prepare_execution_statement`, `prepare_execute_many_statement`, and `resolve_column_types` (`pymssql.core` also exports `describe_tsql_column_types`). `PymssqlDriver.select_to_arrow()` queries `sys.dm_exec_describe_first_result_set` once when `arrow_schema` is omitted and any column has an ambiguous `BINARY`/`NUMBER` type code with all `None` values. `SybaseDriverFeatures.enable_lowercase_column_names` defaults to `False` and can be enabled when normalizing uppercase Sybase result headers.
 
 ### Pure-Python PostgreSQL (`sqlspec.adapters.pg8000`)
 

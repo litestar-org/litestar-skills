@@ -42,7 +42,7 @@ Native PostgreSQL listeners hold one dedicated pool connection for the backend l
 
 ## Publish and Consume
 
-`AsyncEventChannel` is not an async context manager and has no `subscribe()` API. Construct it, use `iter_events()` or `listen()`, and call `shutdown()`.
+`AsyncEventChannel` is not an async context manager. Construct it, optionally call `await channel.subscribe("user_events")` when you need to wait until a native listener backend has registered before publishing, consume with `iter_events()` or `listen()`, and call `await channel.shutdown()` in a `finally` block. `SyncEventChannel` does not expose `subscribe()`.
 
 ```python
 from sqlspec.extensions.events import AsyncEventChannel
@@ -126,7 +126,7 @@ For custom queue stores or extensions, `sqlspec.extensions.events` exports diale
 
 ## Framework Fan-Out (`SQLSpecChannelsBackend`)
 
-Database event queues are competing-consumer transports, not browser broadcast buses. When a Litestar application needs WebSocket or SSE fan-out backed by SQLSpec's event channel (`notify`, `notify_queue`, or `poll_queue`), wrap `AsyncEventChannel(config)` in `SQLSpecChannelsBackend` from `sqlspec.extensions.litestar.channels`:
+Database event queues are competing-consumer transports, not browser broadcast buses. When a Litestar application needs WebSocket or SSE fan-out backed by SQLSpec's event channel (`notify`, `notify_queue`, or `poll_queue`), wrap `AsyncEventChannel(config)` in `SQLSpecChannelsBackend` from `sqlspec.extensions.litestar.channels`. `SQLSpecChannelsBackend.subscribe()` awaits listener registration readiness via `AsyncEventChannel.subscribe()` and cleans up subscriptions on cancellation or error:
 
 ```python
 from litestar.channels import ChannelsPlugin

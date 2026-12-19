@@ -7,6 +7,7 @@ Core principles that apply across all languages and frameworks.
 ### Simplicity Over Cleverness
 
 - Prefer straightforward solutions over clever abstractions
+- Favor deep modules with narrow public interfaces over shallow pass-through wrappers
 - Only add complexity when it solves a real problem
 - Three similar lines of code is better than a premature abstraction
 
@@ -89,7 +90,8 @@ Alphabetize within each group.
 ## What NOT to Do
 
 - Don't add docstrings/comments to code you didn't change
-- Don't add backwards-compatibility hacks for unused code
+- Don't add backwards-compatibility hacks, re-export aliases, or dead shims for unused code
+- Don't add production `.get()` or `try/except` fallbacks solely to appease synthetic test mocks — fix the test double to match the real contract
 - Don't use feature flags or shims when you can just change the code
 - Don't add configuration for things that don't need it
 - Don't create abstractions until you have 3+ use cases

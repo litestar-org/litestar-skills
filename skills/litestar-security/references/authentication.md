@@ -199,6 +199,11 @@ class PublicFormController(SecureController):
   `exclude_from_auth=True`) derives no CSRF demand from default mechanisms and
   writes no native CSRF exclusion either, leaving the route to Litestar's own
   CSRF middleware unless `csrf_required=True` is declared.
+- Generated `POST /oauth/{provider}/callback` handlers (`OAuthConfig` with
+  `form_post`, such as Sign in with Apple) mount with `auth=public()` so native
+  CSRF does not reject the cross-site IdP form POST, while
+  `__Host-litestar-security-oauth` uses `SameSite=None; Secure; HttpOnly` to
+  bind the browser transaction. See [OAuth & Sign in with Apple](oauth.md).
 - A native CSRF exclusion key such as `exclude_from_csrf=True` is accepted only
   when the derived policy is not session-capable.
 
