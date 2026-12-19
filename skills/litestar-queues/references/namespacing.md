@@ -51,7 +51,7 @@ The deadline is enforced **atomically by every backend**. `expired` is reported 
 
 ## Event Streaming Configuration
 
-`_stream_queue_events_sse`, `_stream_queue_events_ws`, and `_build_stream_router` are private with no aliases. Configure streaming through `EventStreamConfig`, which owns the path, transports, guards, channel authorizer, scopes, heartbeat interval, and replay limit.
+`_stream_queue_events_sse`, `_stream_queue_events_ws`, and `_build_stream_router` are private with no aliases. Configure streaming through `EventStreamConfig`, which owns the path, transports, guards, channel authorizer, scopes, heartbeat interval, and replay limit. All 10 live stream handlers (5 WebSocket + 5 SSE across `task`, `queue`, `worker`, `global`, and `custom`, with explicit `-> ServerSentEvent` return annotations on SSE handlers) carry lazy `@asyncapi_message` metadata (`litestar_queues.typing.ASYNCAPI_INSTALLED`, no-op when `litestar-asyncapi` is absent).
 
 Set `replay_limit > 0` (the default is `0`) when browser clients must recover missed events across a reconnect; on the browser side, consume the stream with `createQueueEventStream` from `litestar-vite-plugin/helpers` (covered in [litestar-vite streams](../../litestar-vite/references/streams.md)).
 

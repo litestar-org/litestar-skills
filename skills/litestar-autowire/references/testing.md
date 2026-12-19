@@ -129,41 +129,49 @@ Use a unique dependency name and assert `exc_info.value.name`. Do not broadly
 match error text; the missing-module name proves Autowire did not misclassify an
 internal dependency as an optional target.
 
+## Test feature filtering & worker helpers
+
+Verify pre-import filtering by placing an invalid import (or import counter) in
+an excluded sibling package and asserting the excluded package never enters
+`sys.modules`:
+
+```python
+from litestar_autowire import AutowireConfig
+
+config = AutowireConfig(
+    domain_packages=["sample_app.domains"],
+    include_features=["accounts"],
+    exclude_features=["legacy"],
+)
+assert config.resolve_feature_packages() == ("sample_app.domains.accounts",)
+```
+
+Test `config.load_queue_tasks()` directly for worker/CLI parity, and test
+`detect_integrations=True` vs `detect_integrations=False` with a Dishka
+controller or `QueuePlugin` registered on `Litestar(plugins=[...])`.
+
 ## Test optional integrations
 
-- Dishka: provide or monkeypatch `dishka.integrations.litestar.DishkaRouter`;
-  assert controllers are reachable through the selected router.
-- Dishka `Controller.get_route_handlers` mutation: `DishkaRouter.register`
-  monkey-patches `ControllerSubclass.get_route_handlers` in-place on the
-  controller class (`ControllerSubclass.__dict__["get_route_handlers"]`). If an
-  earlier test registers a `Controller` with `DishkaRouter` (for example via
-  `create_app()`) and a later unit test mounts that same `Controller` class on
-  an isolated `Litestar(route_handlers=[AccountController])` app without
-  `setup_dishka`, requests fail with
-  `AttributeError: 'State' object has no attribute 'dishka_container'` because
-  the wrapped route handler reads `request.state.dishka_container`. Isolate
-  tests by:
+- **Dishka**: provide or monkeypatch `dishka.integrations.litestar.DishkaRouter`;
+  assert controllers are reachable through the selected router. Because
+  `DishkaRouter.register` mutates `ControllerSubclass.get_route_handlers`
+  in-place (see [Integrations — Dishka controller gotchas](integrations.md#dishka-controller-gotchas)),
+  isolate reused controller classes by:
   1. Snapshotting `get_route_handlers` with
      `monkeypatch.setattr(AccountController, "get_route_handlers", AccountController.get_route_handlers)`
-     before constructing the Dishka app (or deleting `"get_route_handlers"` from
-     `AccountController.__dict__` in teardown);
+     before constructing the Dishka app;
   2. Calling `setup_dishka(container, app)` or attaching a lightweight ASGI
-     middleware that sets `scope.setdefault("state", {})["dishka_container"]` on
-     isolated test apps; or
+     middleware setting `scope.setdefault("state", {})["dishka_container"]`; or
   3. Generating isolated controller modules under `tmp_path` per test.
-- Dishka and `from __future__ import annotations` (`# noqa: TC001, TC002`):
-  `DishkaRouter.register` evaluates handler annotations at registration time via
-  `typing.get_type_hints(func)`. Keep `FromDishka[...]`, `Request`, and injected
-  service classes in module-level runtime globals (`func.__globals__`) with
-  `# noqa: TC001, TC002` (or `"**/controllers.py" = ["TC001", "TC002", "TC003"]`
-  in `[tool.ruff.lint.per-file-ignores]`) rather than inside
-  `if TYPE_CHECKING:` or local test-function scopes when
-  `from __future__ import annotations` is active.
-- Queues: provide or monkeypatch `litestar_queues.discover_tasks`; assert the
-  calls contain `(domain_package, task_module, force_reload_tasks)`.
-- Missing extras: remove only the top-level optional package and assert the
+  Under `from __future__ import annotations`, keep injected types at module
+  top-level (`# noqa: TC001, TC002`) so `typing.get_type_hints()` resolves them.
+- **Queues**: for unfiltered roots, monkeypatch `litestar_queues.discover_tasks`
+  and assert `(domain_package, task_module, force_reload_tasks)`; for filtered
+  roots (`include_features` / `exclude_features` / `feature_filter`), stub both
+  `litestar_queues.load_task_modules` and `litestar_queues.get_task_registry`.
+- **Missing extras**: remove only the top-level optional package and assert the
   documented `RuntimeError`.
-- Broken optional dependencies: raise `ModuleNotFoundError` for a nested
+- **Broken optional dependencies**: raise `ModuleNotFoundError` for a nested
   dependency and assert it propagates unchanged.
 
 ## Related references
@@ -175,4 +183,4 @@ internal dependency as an optional target.
 
 ## Tagged tests
 
-- <https://github.com/cofin/litestar-autowire/blob/v0.2.0/tests/unit/test_autowire_plugin.py>
+- <https://github.com/cofin/litestar-autowire/blob/v0.3.0/tests/unit/test_autowire_plugin.py>

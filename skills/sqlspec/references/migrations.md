@@ -14,11 +14,12 @@ The canonical command group is `sqlspec` (wired up in `sqlspec/cli.py`). When Li
 | --- | --- |
 | `sqlspec init` | Scaffold the migrations directory + README |
 | `sqlspec create-migration -m "msg"` | Generate a timestamped migration file |
-| `sqlspec upgrade [revision]` | Apply pending migrations up to `head` or target |
-| `sqlspec downgrade [revision]` | Revert to a target revision |
+| `sqlspec upgrade [revision]` | Apply pending migrations up to `head` or target (`--no-verify-checksums` skips drift checks) |
+| `sqlspec downgrade [revision]` | Revert to a target revision (`--no-verify-checksums` skips drift checks) |
+| `sqlspec verify` | Verify applied checksums against disk or a Git ref (`--strict`, `--fail-on-pending`, `--against-ref <ref>`, `--json`) |
 | `sqlspec show-current-revision` | Print the applied head version |
 | `sqlspec stamp <revision>` | Mark the DB at a revision without running SQL |
-| `sqlspec fix` | Convert timestamp migrations to sequential |
+| `sqlspec fix` | Convert timestamp migrations to sequential (`--accept-checksums` and `--versions` explicitly accept drifted checksums; bare `fix -y` does not) |
 | `sqlspec squash START:END -m "msg"` | Collapse a range of migrations into one (`--canonical` folds canonical DDL via `MigrationSquasher.fold_canonical_ddl`) |
 | `sqlspec dump-schema` | Introspect live schema via the data dictionary and emit canonical `CreateTable` / `CreateIndex` DDL (`MigrationCommands.dump_schema`) |
 | `sqlspec show-config` | List all configs with migrations enabled |
@@ -94,12 +95,19 @@ Python migrations receive a `MigrationContext` that exposes `context.config` (th
 
 ## Version Tracking
 
-The runner stores applied versions in a tracking table (default name `ddl_migrations`, overridable via `migration_config["version_table_name"]`, including schema-qualified and quoted identifiers such as `"app_schema"."DdlMigrations"`). Applied migrations record SHA-256 checksums (while maintaining read compatibility with pre-v0.67.0 MD5 checksums) and coordinate concurrency via lease locks. `sqlspec.migrations.tracker.AsyncMigrationTracker` / `SyncMigrationTracker` own the schema and expose:
+The runner stores applied versions in a tracking table (default name `ddl_migrations`, overridable via `migration_config["version_table_name"]`, including schema-qualified and quoted identifiers such as `"app_schema"."DdlMigrations"`). Applied migrations record content-only SHA-256 checksums for both `up` and `down` sections (ignoring comments and whitespace formatting changes while preserving read compatibility with legacy raw-file SHA-256 and pre-v0.67.0 MD5 checksums) and coordinate concurrency via lease locks.
+
+`upgrade()` and `downgrade()` verify checksums before applying changes by default. Override this programmatically via `verify_checksums=False`, via `--no-verify-checksums` on the CLI, or via `SQLSPEC_MIGRATIONS_VERIFY_CHECKSUMS`. Audit drift in CI with `sqlspec verify --against-ref origin/main --json`. Re-accepting drifted checksums requires `sqlspec fix --accept-checksums` (optionally scoped with `--versions`); bare `sqlspec fix -y` refuses to overwrite drifted checksums silently.
+
+`sqlspec.migrations.checksum` exports `AuditDirection`, `ChecksumFormat`, `ChecksumMatch`, `DriftSection`, `MigrationChecksums`, `canonicalize_sql_sections`, `canonicalize_python_sections`, and `match_migration_checksums`; `sqlspec.migrations.utils.read_git_ref_migration_files(migrations_path, git_ref)` loads migration files from a Git ref for drift comparisons.
+
+`sqlspec.migrations.tracker.AsyncMigrationTracker` / `SyncMigrationTracker` own the tracking schema (with `include_down_checksum=True` by default) and expose:
 
 - `ensure_tracking_table(driver)` — create the table if missing; auto-migrate the schema if columns have been added upstream.
-- `record_migration(driver, version, description, duration_ms, applied_by)` — insert a row when an upgrade succeeds.
+- `record_migration(driver, version, description, execution_time_ms, checksum, *, down_checksum=None, commit=True, replaces=None)` — insert a row when an upgrade succeeds.
+- `update_checksum(driver, version, checksum, down_checksum=None, *, description=None)` — update stored `up` and optional `down` checksums.
 - `get_current_version(driver)` — return the latest applied version (or `None`).
-- `get_applied_migrations(driver)` — full list with timestamps, durations, and authors.
+- `get_applied_migrations(driver)` — full list with timestamps, durations, checksums, and authors.
 
 `sqlspec.migrations.version.MigrationVersion` models both version formats (`VersionType.SEQUENTIAL` for legacy `0001`-style, `VersionType.TIMESTAMP` for UTC timestamps) and orders mixed sets correctly so legacy migrations always sort before timestamp ones.
 

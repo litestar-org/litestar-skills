@@ -27,3 +27,13 @@ language = "python"
 fake = "litestar_security.providers.LocalKeyRing"
 note = "Sign test JWTs with LocalKeyRing instead of mocking JWKS HTTP fetchers."
 language = "python"
+
+[fakes."litestar_security.providers.oauth.OAuthProviderClient"]
+fake = "litestar_security.testing.FakeOAuthHTTPTransport(responses=[httpx2.Response(...)])"
+note = "Use FakeOAuthHTTPTransport (an httpx2.AsyncBaseTransport) to test OAuth/OIDC and Apple HTTP exchanges without mocking clients."
+language = "python"
+
+[fakes."litestar_security.providers.oauth.OAuthProvider"]
+fake = "litestar_security.testing.FakeOAuthProvider"
+note = "Use FakeOAuthProvider alongside MemoryOAuthTransactionStore and MemoryOAuthAccountStore for OAuth lifecycle tests."
+language = "python"

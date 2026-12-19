@@ -25,3 +25,13 @@ language = "python"
 fake = "pytest_databases.embedded.sqlite.sqlite_service"
 note = "Use embedded sqlite_service or sqlite_function_service fixtures for isolated SQLite tests."
 language = "python"
+
+[fakes."smtplib.SMTP"]
+fake = "pytest_databases.docker.maildotnull.maildotnull_inbox / pytest_databases.docker.mailpit.mailpit_inbox"
+note = "Use ephemeral maildotnull_inbox or mailpit_inbox containers instead of mocking SMTP or email-provider clients."
+language = "python"
+
+[fakes."obstore.store.S3Store"]
+fake = "pytest_databases.docker.minio.minio_service / rustfs_service / seaweedfs_service / garage_service"
+note = "Use S3ServiceSupport-backed MinIO, RustFS, SeaweedFS, or Garage containers instead of mocking S3 object stores."
+language = "python"

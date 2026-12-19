@@ -243,6 +243,14 @@ async def test_fetch_user(async_client: AsyncTestClient) -> None:
     assert response.status_code == 200
 ```
 
+## Module & Class Layout
+
+- **Module order**: module docstring -> grouped top-level imports (stdlib, third-party, local, `if TYPE_CHECKING:`) -> `__all__` -> public classes and functions -> module-scoped private `_...` helpers only when shared across multiple public units.
+- **Class order**: class attributes -> `__init__` -> properties -> public methods -> private `_...` methods strictly below public methods. Merge single-class private `_...` helpers onto their owning class rather than leaving loose module-level functions.
+- **Comments**: Keep production and test Python free of inline `#` comments (excluding linter directives such as `# noqa:` or `# type: ignore`); explain *why* in Google-style docstrings.
+- **Structured data & serialization**: Prefer `msgspec.Struct` (or typed dataclasses) over untyped multi-key `dict` payloads; never set `gc=False` on a `Struct` holding mutable container fields (`dict`, `list`, `set`); route JSON I/O through centralized serializer utilities (`utils/serialization.py` or `sqlspec.utils.serializers`) rather than scattered `json.dumps` / `json.loads` calls.
+- **Error handling & SQL**: Never catch broad exceptions silently (`except Exception: pass`) or branch on `str(exc).lower()` when typed exception classes exist. In SQL files and query strings, avoid correlated scalar subqueries in `SELECT` lists — use `JOIN` / `LEFT JOIN` with `GROUP BY` or derived tables.
+
 ## Tooling & Configuration (`ruff`, `mypy`, `pyright`, `prek`)
 
 - **Package & environment manager**: `uv` (`uv sync`, `uv run ...`, `uvx ...`)
@@ -251,7 +259,7 @@ async def test_fetch_user(async_client: AsyncTestClient) -> None:
 - **Pre-commit runner**: `prek` (Rust-based drop-in replacement for `pre-commit` that executes `.pre-commit-config.yaml` hooks with zero Python bootstrap overhead: `uv tool install prek`, `prek install`, `prek run --all-files`)
 - **Test runner**: `pytest` + `anyio` (see [testing.md](testing.md) and [litestar-testing](../../litestar-testing/SKILL.md))
 - **Build & packaging**: `hatchling` / `uv_build` / `uv build` / PyApp (see [litestar-build](../../litestar-build/SKILL.md))
-- **Optional health scan (`flow`)**: When `flow` is installed, pair `ruff` + `mypy` + `pyright` with `flow health scan --changed-only --format json` (discovers `litestar-skills` `packs/*.toml` automatically) and `flow review --mode simplify` to flag deprecated APIs, unsafe `gc=False` structs, and redundant wrappers.
+- **Workspace code-health checks**: Pair `ruff`, `mypy`, and `pyright` with any configured code-health scanner or declarative rule pack in the workspace to flag retired APIs, unsafe `gc=False` structs, bypassed serializers, and redundant wrappers on changed files.
 
 ### Canonical `pyproject.toml` Tool Configuration
 

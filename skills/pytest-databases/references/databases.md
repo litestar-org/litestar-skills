@@ -1,6 +1,6 @@
 # Supported Database Patterns
 
-Every provider in `pytest-databases` (`>=0.21.0`) is clientless at startup and readiness check time. Consume the `*_service` fixture and construct the project's own database, cache, storage, SMTP, or message broker client from its coordinates.
+Every provider in `pytest-databases` (`>=0.22.0`) is clientless at startup and readiness check time. Consume the `*_service` fixture and construct the project's own database, cache, storage, SMTP, or message broker client from its coordinates.
 
 ## Service-first pattern: PostgreSQL & AlloyDB Omni 18
 
@@ -29,11 +29,13 @@ async def test_alloydb_omni_18(
 
 `pytest_databases.docker.postgres` provides:
 
-- PostgreSQL 11–18 (`postgres_service`, `postgres_11_service`–`postgres_18_service`, default `postgres:18`, overridable via `POSTGRES_IMAGE` or `POSTGRES_VERSION`)
+- PostgreSQL 11–19 (`postgres_service`, `postgres_11_service`–`postgres_19_service`, default `postgres:19`, overridable via `POSTGRES_IMAGE` or `POSTGRES_VERSION`)
+- Primary + streaming replica (`postgres_replication_service`, `provide_postgres_replication_service`, returning `PostgresReplicationService` with `.primary`, `.replica`, and a managed Docker network)
 - Logical replication / CDC (`postgres_logical_service`, `provide_postgres_logical_service`, configured with `wal_level=logical`)
-- pgvector 13–18 (`pgvector_service`, `pgvector_13_service`–`pgvector_18_service`, default `pgvector/pgvector:pg18`)
-- ParadeDB 15–18 (`paradedb_service`, `paradedb_15_service`–`paradedb_18_service`, default `paradedb/paradedb:latest-pg18`)
+- pgvector 13–19 (`pgvector_service`, `pgvector_13_service`–`pgvector_19_service`, default `pgvector/pgvector:pg19`)
+- ParadeDB 15–19 (`paradedb_service`, `paradedb_15_service`–`paradedb_19_service`, default `paradedb/paradedb:latest-pg19`)
 - AlloyDB Omni 15–18 (`alloydb_omni_service`, `alloydb_omni_15_service`–`alloydb_omni_18_service`, default `gcr.io/alloydb-omni/alloydbomni:18`)
+- Flavor-specific overrides (`postgres_gucs`, `postgres_init_sql`, `{pgvector,paradedb,alloydb_omni,postgres_logical}_{command,shm_size,template_*}`, and `xdist_{pgvector,paradedb,alloydb_omni,postgres_logical}_isolation_level`)
 
 ### Preloading `pg_textsearch` and customizing GUCs on AlloyDB Omni 18
 
@@ -56,7 +58,7 @@ def alloydb_omni_command() -> list[str]:
 
 ## PgBouncer connection pooling
 
-`pytest_databases.docker.pgbouncer` fronts `postgres_service` with `edoburu/pgbouncer:v1.26.0-p0` verified by a stdlib PostgreSQL `SSLRequest` probe. Enable both `pytest_databases.docker.postgres` and `pytest_databases.docker.pgbouncer`, then request `pgbouncer_service` (`pgbouncer_pool_mode`, default `"transaction"`), `pgbouncer_transaction_service`, or `pgbouncer_statement_service`.
+`pytest_databases.docker.pgbouncer` fronts `postgres_service` with `edoburu/pgbouncer:v1.26.1-p1` verified by a stdlib PostgreSQL `SSLRequest` probe. Enable both `pytest_databases.docker.postgres` and `pytest_databases.docker.pgbouncer`, then request `pgbouncer_service` (`pgbouncer_pool_mode`, default `"transaction"`), `pgbouncer_transaction_service`, or `pgbouncer_statement_service`.
 
 ## Embedded PostgreSQL, SQLite, and DuckDB (no container daemon required)
 
@@ -97,7 +99,7 @@ def test_sqlite_isolated(sqlite_function_service: SqliteService) -> None:
         assert conn.execute("SELECT count(*) FROM users").fetchone() == (0,)
 ```
 
-## Mailpit SMTP and email testing
+## Mailpit and MailDotNull email testing
 
 `pytest_databases.docker.mailpit` starts `axllent/mailpit:latest` with dynamic SMTP (`1025`) and HTTP API (`8025`) ports and stdlib REST helpers (`info`, `list_messages`, `search_messages`, `get_message`, `get_message_headers`, `get_message_raw`, `delete_messages`, `clear`, `wait_for_messages`):
 
@@ -127,13 +129,30 @@ def test_send_email(mailpit_inbox: MailpitService) -> None:
 
 Use `mailpit_inbox` (function-scoped, cleared before and after each test) for isolated tests or `mailpit_service` (session-scoped) for shared state. `mailpit_inbox.connection_config` returns `{"host", "port", "use_tls": False}`.
 
-## S3-compatible object storage: MinIO & RustFS
+For HTTP email-provider APIs (`resend`, `sendgrid`, `mailgun`, `postmark`, `brevo`, `mailjet`, `ses`) alongside SMTP, STARTTLS, and SMTPS, use `pytest_databases.docker.maildotnull` (`maildotnull_service` / `maildotnull_inbox`, `maildotnull/maildotnull:0.1.18`):
 
-`MinioService` (Chainguard `cgr.dev/chainguard/minio:latest`) and `RustfsService` (`rustfs/rustfs:latest`) pre-create their default bucket via stdlib AWS SigV4 HTTP calls without sidecar containers and expose `.endpoint_url`, `.fsspec_kwargs`, `.obstore_kwargs`, and `.ensure_bucket(name)`. (`AzureBlobService`, `FlociAWSService`, and `FlociGCPService` also expose `.fsspec_kwargs` and `.obstore_kwargs`.)
+```python
+from pytest_databases.docker.maildotnull import MailDotNullService
+
+pytest_plugins = ["pytest_databases.docker.maildotnull"]
+
+
+def test_resend_api_capture(maildotnull_inbox: MailDotNullService) -> None:
+    maildotnull_inbox.send_provider_email(
+        "resend",
+        {"from": "noreply@example.com", "to": ["user@example.com"], "subject": "Hello", "text": "Hi"},
+    )
+    messages = maildotnull_inbox.list_messages()
+    assert len(messages) == 1
+```
+
+## S3-compatible object storage: MinIO, RustFS, SeaweedFS, & Garage
+
+`MinioService` (`cgr.dev/chainguard/minio:latest`), `RustfsService` (`rustfs/rustfs:latest`), `SeaweedFSService` (`chrislusf/seaweedfs:latest`), and `GarageService` (`dxflrs/garage:v2.6.0`) all inherit `pytest_databases.helpers.S3ServiceSupport`, pre-create their default bucket via stdlib AWS SigV4 HTTP calls without sidecar containers, and expose `.endpoint_url`, `.fsspec_kwargs`, `.obstore_kwargs`, and `.ensure_bucket(name)`. (`AzureBlobService`, `FlociAWSService`, `FlociGCPService`, and `FlociAzureService` also expose `.fsspec_kwargs` and `.obstore_kwargs`.)
 
 ## Cloud, analytics, & broker emulators
 
-- **Oracle Autonomous Database Free (`oracle_adb_service`)**: Extracts mTLS wallets to `oracle_adb_wallet_dir`, exposes `build_wallet_zip(..., p12_only=False)`, and applies `oracle_adb_filesystemio_options="NONE"` by default so 4Kn/overlayfs hosts work out of the box. `OracleService` adds `grant_aq_privileges()`, `.easy_connect`, `.connection_config`, and `.url()`; `oracle_processes` raises `SPFILE` `processes` once per container.
+- **Oracle Autonomous Database Free (`oracle_adb_service`)**: Extracts mTLS wallets to `oracle_adb_wallet_dir`, exposes `.mtls_connection_config` and `build_wallet_zip(..., p12_only=False)`, and applies `oracle_adb_filesystemio_options="NONE"` by default so 4Kn/overlayfs hosts work out of the box. `OracleService` adds `grant_aq_privileges()`, `.easy_connect`, `.connection_config`, and `.url()`; `oracle_processes` raises `SPFILE` `processes` once per container.
 - **SQL Server (`mssql_service`)**: Supports `MSSQL_IMAGE` / `MSSQL_VERSION` (default 2022), `.connection_config`, `.url()`, and `ensure_login()` (`ensure_mssql_login`).
 - **IBM Db2 (`db2_service`)**: Applies `db2_4k_device_support=True` (`DB2_4K_DEVICE_SUPPORT=ON` / `DB2_DIRECT_IO=NO`) by default.
 - **Sybase ASE (`sybase_service`) & SAP SQL Anywhere (`sqlanywhere_service`)**: Clientless TDS/SQL Anywhere containers (`sqlanywhere_service` defaults to `"server"` xdist isolation).
@@ -141,7 +160,7 @@ Use `mailpit_inbox` (function-scoped, cleared before and after each test) for is
 - **Doltgres (`doltgres_service`)**: PostgreSQL-wire Dolt (`dolthub/doltgresql:latest`).
 - **Hardcharger (`hardcharger_service`)**: DuckDB Chargewire HTTP/Arrow analytics server (`ghcr.io/gizmodata/hardcharger:latest`).
 - **Snowflake (`snowflake_service`)**: Embucket Snowflake REST v1 emulator (`embucket/embucket:0.2.2`) with wire-compat proxy support for `describeOnly` requests and multi-row array `VALUES` bindings.
-- **Floci (`floci_aws_service`, `floci_gcp_service`, `floci_az_service`, `floci_oci_service`)**: Lightweight GraalVM native multi-cloud emulators (`4566` gateway; GCP compat proxy optional) with worker-isolated `floci_{aws,gcp,oci}_default_bucket_name` fixtures.
+- **Floci (`floci_aws_service`, `floci_gcp_service`, `floci_az_service`, `floci_oci_service`)**: Lightweight GraalVM native multi-cloud emulators (`4566` gateway; GCP compat proxy optional) with worker-isolated `floci_{aws,gcp,oci}_default_bucket_name` and `floci_az_default_container_name` fixtures (`FlociAzureService` exposes `.connection_string`, `.fsspec_kwargs`, `.obstore_kwargs`, and `ensure_container()`).
 - **LocalStack / MiniStack (`localstack_service`)**: Tokenless `ministackorg/ministack:latest` default (LocalStack opt-in via `LOCALSTACK_IMAGE` + optional `LOCALSTACK_AUTH_TOKEN`).
 - **Cloudflare (`cloudflare_service`)**: Miniflare 5 local explorer + R2 S3 SigV4 endpoint for KV, R2, and D1.
 - **Redpanda (`redpanda_service`), RabbitMQ (`rabbitmq_service`), Pub/Sub (`pubsub_service`)**: Clientless message broker fixtures with dynamic host port discovery.

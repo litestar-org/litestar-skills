@@ -36,36 +36,36 @@ Before flagging any violation, inspect imports and `pyproject.toml` to identify 
 4. **Serialization**: `msgspec.Struct` vs `pydantic.BaseModel`.
 5. **Background work, auth, and routing**: `litestar-queues` vs `litestar-saq`, `litestar-security` vs native `Guard`, `litestar-autowire` vs explicit `Router`.
 
-Evaluate each file strictly against the detected stack. Do not flag `SQLSpecAsyncService` in a `sqlspec` repository or `BaseModel` in a Pydantic repository. Flag cross-stack imports and mixed serialization or settings patterns within the same request path. After identifying the stack, read only the matching `skills/<detected>/SKILL.md` files on demand (for example, `sqlspec`, `advanced-alchemy`, `msgspec`, `litestar-security`, `litestar-queues`, `litestar-saq`, `litestar-vite`, `litestar-mcp`, or `litestar-testing`).
+Evaluate each file strictly against the detected stack. Do not flag `SQLSpecAsyncService` in a `sqlspec` repository or `BaseModel` in a Pydantic repository. Flag cross-stack imports and mixed serialization or settings patterns within the same request path. After identifying the stack, read only the matching `skills/<detected>/SKILL.md` files on demand (for example, `sqlspec`, `advanced-alchemy`, `msgspec`, `litestar-security`, `litestar-queues`, `litestar-saq`, `litestar-vite`, `litestar-mcp`, `litestar-autowire`, or `litestar-testing`).
 
 # Automated Pre-Review
 
-When shell execution is permitted inside the sandbox and `flow` is available on `PATH`, run read-only diagnostics before the manual pass:
+When read-only shell execution is permitted inside the sandbox:
 
-1. Run `flow health scan --changed-only --format json` to surface diff-scoped typing, boundary, serializer, and test-discipline findings (auto-loading matching `packs/*.toml` rules).
-2. When test files changed, run `flow inspect fakes --format json` to identify registered official ecosystem test doubles (`AsyncTestClient`, `InMemorySecurityBackend`, `InMemoryQueueBackend`, `ImmediateExecutionBackend`, `SQLAlchemyAsyncMockRepository`, `pytest-databases` fixtures) before flagging ad-hoc mocks.
-3. Combine structured findings with the framework review criteria below in a single deduplicated report. When `flow` is not installed or shell execution is disabled, proceed directly with the static checklist below without failing or asking to install `flow`.
+1. Inspect the changed file list with `git diff` / `git status` and scope review to changed source and test files (or explicitly requested files).
+2. Run any read-only project linter or code-health check available in the sandbox without mutating files; merge structured findings with the framework review criteria below in one deduplicated report.
+3. When shell execution or optional scanners are unavailable, proceed directly with the static checklist below without failing.
 
 # Review Criteria
 
-1. **DTOs & Serialization**: `msgspec.Struct` with `rename="camel"` on msgspec stacks, or `pydantic.BaseModel` with `alias_generator=to_camel` + `ConfigDict(populate_by_name=True)` on Pydantic stacks. Flag `msgspec.Struct(..., gc=False)` holding mutable container fields (`dict`, `list`, `set`) and raw `json.dumps`/`loads` bypassing centralized serializer helpers.
-2. **Guards & security**: Auth enforced via `Guard` callables at the `Controller` / `Router` level or via `litestar-security` (`SecureController` with `auth: ClassVar[AuthenticationPolicy] = required(...)` / `any_of(...)`, `PublicController` vs `exclude()` for CSRF-protected public routes, multi-IAP `SecurityConfig(iap=[...])` + `GoogleIAPRequestAudience`, `APIKeyConfig(accept_authorization_bearer=True)`, `OAuthConfig(callback_redirect=..., failure_redirect=...)`, and `requires_role` / `requires_scope` / `requires_tenant`). Verify `SecurityPlugin` is registered last so it compiles routes from other plugins. Flag inline `if not request.user:` checks in handlers or database I/O inside guards.
+1. **DTOs & Serialization**: `msgspec.Struct` with `rename="camel"` on msgspec stacks, or `pydantic.BaseModel` with `alias_generator=to_camel` + `ConfigDict(populate_by_name=True)` on Pydantic stacks. Flag `msgspec.Struct(..., gc=False)` holding mutable container fields (`dict`, `list`, `set`), untyped multi-key dict payloads replacing structured types, and raw `json.dumps`/`loads` bypassing centralized serializer helpers.
+2. **Guards & security**: Auth enforced via `Guard` callables at the `Controller` / `Router` level or via `litestar-security` (`SecureController` with `auth: ClassVar[AuthenticationPolicy] = required(...)` / `any_of(...)`, `PublicController` vs `exclude()`, multi-IAP `SecurityConfig(iap=[...])` + `GoogleIAPRequestAudience`, `APIKeyConfig(accept_authorization_bearer=True)`, `OAuthConfig(response_mode=..., callback_redirect=..., failure_redirect=...)`, `AppleOAuthProvider` with `jwks=`, `allow_missing_token_type=True` paired with `access_token_profile=True`, `httpx2` transports, and `requires_role` / `requires_scope` / `requires_tenant`). Verify `SecurityPlugin` is registered last so it compiles routes from other plugins. Flag inline `if not request.user:` checks in handlers or database I/O inside guards.
 3. **DI**: Services injected via `Provide()` + `NamedDependency[T]` / `NamedDependency[SkipValidation[T]]` or Dishka `FromDishka[T]`. Flag direct service instantiation inside route handlers, `Inject[T] | None = None` breaking Dishka `Annotated` detection, and unmarked `data: T` / deprecated `Annotated[..., Dependency()]`.
-4. **Data access**: `SQLAlchemyAsyncRepositoryService` / `SQLAlchemyAsyncRepositoryReadService` / `SQLAlchemyAsyncQueryService` on `advanced-alchemy` stacks, `SQLSpecAsyncService` on `sqlspec` stacks, or thin service classes over `async_sessionmaker` on raw SQLAlchemy stacks. Flag raw CRUD SQL inside Controllers, correlated scalar subqueries in SQL `SELECT` lists, and unqualified `SearchFilter` columns on joined queries.
+4. **Data access**: `SQLAlchemyAsyncRepositoryService` / `SQLAlchemyAsyncRepositoryReadService` / `SQLAlchemyAsyncQueryService` on `advanced-alchemy` stacks, `SQLSpecAsyncService` on `sqlspec` stacks, or thin service classes over `async_sessionmaker` on raw SQLAlchemy stacks. Flag raw CRUD SQL inside Controllers, correlated scalar subqueries in SQL `SELECT` lists, unqualified `SearchFilter` columns on joined queries, and missing `verify_checksums` / `down_checksum` handling on SQLSpec migrations.
 5. **Pagination**: `OffsetPagination[T]` / `CursorPagination[T]` + `create_service_dependencies` / `create_filter_dependencies` (`FilterSet` / `CursorFilter` / `*Filter`) on `advanced-alchemy` stacks, or `LimitOffsetFilter` / `CursorFilter` + `OrderByFilter` + `OffsetPagination[T]` / `CursorPagination[T]` on `sqlspec` stacks. Flag manual `limit` / `offset` handler math.
-6. **Exceptions**: Custom hierarchy registered via `exception_handlers` (or `ProblemDetailsConfig(enable_for_all_http_exceptions=True)`). Flag ad-hoc `try/except` blocks translating domain errors into `HTTPException` inside handlers or silent `except Exception: pass`.
+6. **Exceptions**: Custom hierarchy registered via `exception_handlers` (or `ProblemDetailsConfig(enable_for_all_http_exceptions=True)`). Flag ad-hoc `try/except` blocks translating domain errors into `HTTPException` inside handlers, silent `except Exception: pass`, and fragile `str(exc).lower()` error branching.
 7. **Settings**: Single consistent pattern (`@dataclass(frozen=True)` + `get_env()` + `@lru_cache` or `pydantic_settings.BaseSettings`). Flag `msgspec.Struct` used as an environment loader or global `get_settings()` calls leaking outside composition roots.
-8. **Async & background work**: All I/O handlers are `async def`. Flag `asyncio.create_task()` used for fire-and-forget work inside handlers; require `litestar-queues` or `litestar-saq` matching the project's queue choice. Verify external dispatch calls never hold DB transactions open.
-9. **Controllers**: Domain-clustered (`/api/accounts`, `/api/teams`), not HTTP-method-clustered.
-10. **Plugins**: First-party plugins (`InitPlugin`/`CLIPlugin` over deprecated `*PluginProtocol`, `litestar-granian`, `litestar-queues` / `litestar-saq`, `litestar-vite`, `litestar-htmx`, `litestar-security`, `litestar-autowire`, `litestar-mcp`, `litestar-email`, `ChannelsPlugin`).
-11. **Return types**: Explicit return type annotations on all route handlers.
+8. **Async & background work**: All I/O handlers are `async def`. Flag `asyncio.create_task()` used for fire-and-forget work inside handlers; require `litestar-queues` (`heartbeat_pool_config` when enabling `threaded_heartbeat=True` on async SQLSpec adapters, `maintenance_coordination="advisory_lock"` only on PostgreSQL adapters, `TaskPayloadProtector` for sensitive kwargs) or `litestar-saq` matching the project's queue choice. Verify external dispatch calls never hold DB transactions open.
+9. **Controllers & Protocols**: Domain-clustered controllers (`/api/accounts`, `/api/teams`), not HTTP-method-clustered. On `litestar-autowire` stacks, filter features pre-import (`include_features`/`exclude_features`/`feature_filter`). On `litestar-mcp` stacks, verify `litestar_mcp.mcp.auth` (`OAuthAuthConfig`) or `litestar-security`, `OutboundURLPolicy`, `FileUriPolicy`, and `validate_mcp_readiness`.
+10. **Plugins**: First-party plugins (`InitPlugin`/`CLIPlugin` over deprecated `*PluginProtocol`, `litestar-granian`, `litestar-queues` / `litestar-saq`, `litestar-vite` direct `ASGIMiddleware` instances, `litestar-htmx`, `litestar-security`, `litestar-autowire`, `litestar-mcp`, `litestar-email`, `ChannelsPlugin`).
+11. **Module depth, layout & typing**: Explicit return type annotations on route handlers; deep modules over shallow pass-through wrappers; no dead compatibility shims, no single-class module `_helper` sprawl, and no inline `#` comment noise in Python (use Google-style docstrings).
 12. **`from __future__ import annotations`**: Absent from modules whose runtime registries inspect annotations without resolving postponed types (`msgspec.Struct` bases, Dishka `@provide` / `FromDishka`, `litestar-queues` `@task`, `litestar-saq` `QueueConfig`, Google ADK `FunctionTool`, Litestar `Provide()` factories and DTOs), or paired with `# noqa: TC001, TC002` / `per-file-ignores` on controllers.
-13. **Tests**: Prefer `@pytest.mark.parametrize` over loops, official test doubles over ad-hoc mocks, and proper `AsyncTestClient` lifespan / Dishka isolation.
+13. **Tests**: Prefer `@pytest.mark.parametrize` over loops, public-seam assertions over private internals, official test doubles (`AsyncTestClient`, `InMemorySecurityBackend`, `FakeOAuthHTTPTransport`, `InMemoryQueueBackend`, `ImmediateExecutionBackend`, `MockModelClient`, `StaticTokenVerifier`, `SQLAlchemyAsyncMockRepository`, `pytest-databases` fixtures) over ad-hoc mocks or mock-echo tests, and proper `AsyncTestClient` lifespan / Dishka isolation.
 
 # Verification & Constraints
 
 - Read-only review only: never create, edit, or delete repository files, never spawn child subagents, and never bypass sandbox restrictions.
-- Only run read-only commands (`git diff`, `git status`, `git log`, `flow health scan --changed-only --format json`, `flow inspect fakes --format json`).
+- Only run read-only inspection commands (`git diff`, `git status`, `git log`, and read-only static analysis when permitted).
 - Scope to explicitly requested files or `git diff main...HEAD --name-only` filtered to changed source and test files.
 - Classify findings as **error** (runtime bug or stack contract violation), **warning** (suboptimal pattern or maintenance risk), or **info** (stylistic note).
 
@@ -88,7 +88,7 @@ Conclude with a summary block:
 ## Summary
 
 Detected stack: data-access=<branch>, DI=<branch>, settings=<branch>, serialization=<branch>
-Flow health scan: <ran (score/findings) | skipped (flow not installed or shell disabled)>
+Static checks: <ran (summary) | skipped>
 Files reviewed: N
 Errors: N | Warnings: N | Info: N
 ```

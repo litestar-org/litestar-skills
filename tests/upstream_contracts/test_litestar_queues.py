@@ -22,6 +22,7 @@ from litestar_queues import (
     EventDeliveryConfig,
     EventHistoryConfig,
     EventStreamConfig,
+    FinalFailureHandler,
     InMemoryQueueBackend,
     JobCancelledError,
     KafkaExecutionConfig,
@@ -52,6 +53,7 @@ from litestar_queues import (
     TaskExecutionContext,
     TaskExitCode,
     TaskListPage,
+    TaskPayloadProtector,
     TaskReservation,
     TaskStatus,
     Worker,
@@ -83,8 +85,22 @@ from litestar_queues.backends.advanced_alchemy import (
     QueueTaskReservationModelMixin,
     SQLAlchemyBackendConfig,
 )
-from litestar_queues.backends.redis import RedisBackendConfig
-from litestar_queues.backends.valkey import ValkeyBackendConfig
+from litestar_queues.backends.advanced_alchemy.backend import SQLAlchemyBackend
+from litestar_queues.backends.base import BaseQueueBackend, ThreadedHeartbeater
+from litestar_queues.backends.ephemeral import EphemeralQueueBackend
+from litestar_queues.backends.redis import RedisBackendConfig, RedisQueueBackend
+from litestar_queues.backends.sqlspec import SQLSpecBackendConfig
+from litestar_queues.backends.sqlspec._typing import ADVISORY_LOCK_ADAPTERS
+from litestar_queues.backends.sqlspec.backend import SQLSpecQueueBackend
+from litestar_queues.backends.sqlspec.extension import (
+    DEFAULT_MAINTENANCE_COORDINATION_MODE,
+    VALID_MAINTENANCE_COORDINATION_MODES,
+    configure_queue_migration_extension,
+    validate_maintenance_coordination,
+)
+from litestar_queues.backends.sqlspec.maintenance import advisory_lock_keys
+from litestar_queues.backends.sqlspec.typing import MaintenanceCoordinationMode
+from litestar_queues.backends.valkey import ValkeyBackendConfig, ValkeyQueueBackend
 from litestar_queues.events import (
     EventHistoryExtraColumn,
     QueueEvent,
@@ -96,6 +112,7 @@ from litestar_queues.events import (
     create_event_producer,
 )
 from litestar_queues.events._log_records import event_log_record_from_event
+from litestar_queues.execution.cloudtasks.backend import CloudTasksExecutionBackend
 from litestar_queues.execution.cloudtasks.routes import CloudTasksDelivery, build_cloud_tasks_route
 from litestar_queues.integrations.dishka import (
     DishkaTaskDependencyProvider,
@@ -105,6 +122,7 @@ from litestar_queues.integrations.dishka import (
 )
 from litestar_queues.observability import ObservabilityConfig
 from litestar_queues.task import clear_task_registry, get_default_service
+from litestar_queues.typing import ASYNCAPI_INSTALLED, asyncapi_message
 
 
 class _GreetingService:
@@ -113,8 +131,8 @@ class _GreetingService:
 
 
 def test_litestar_queues_0120_contract() -> None:
-    """Verify litestar-queues 0.16.2 package metadata, configs, and CLI contract."""
-    assert version("litestar-queues") == "0.16.2"
+    """Verify litestar-queues 0.17.0 package metadata, configs, and CLI contract."""
+    assert version("litestar-queues") == "0.17.0"
 
     config = QueueConfig()
     assert config.worker == WorkerConfig()
@@ -804,5 +822,121 @@ async def test_litestar_queues_enqueue_precedence_and_channels_ownership() -> No
                 server_plugin.server_lifespan(server_app),
             ):
                 pass
+    finally:
+        clear_task_registry()
+
+
+@pytest.mark.anyio
+async def test_litestar_queues_0170_features_contract() -> None:
+    """Verify 0.17.0 advisory locks, overflow, opt, failure hooks, heartbeats, payload sealing, and AsyncAPI."""
+    assert isinstance(ASYNCAPI_INSTALLED, bool)
+    assert callable(asyncapi_message)
+    assert FinalFailureHandler is not None
+    assert MaintenanceCoordinationMode is not None
+    assert DEFAULT_MAINTENANCE_COORDINATION_MODE == "table"
+    assert frozenset({"table", "advisory_lock"}) == VALID_MAINTENANCE_COORDINATION_MODES
+    assert frozenset({"asyncpg", "psycopg", "psqlpy"}) == ADVISORY_LOCK_ADAPTERS
+    assert validate_maintenance_coordination("advisory_lock") == "advisory_lock"
+    assert SQLSpecBackendConfig().maintenance_coordination == "table"
+    assert "maintenance_coordination" in inspect.signature(configure_queue_migration_extension).parameters
+    lock_pair = advisory_lock_keys("litestar_queues", "maintenance")
+    assert len(lock_pair) == 2
+    assert all(isinstance(part, int) for part in lock_pair)
+
+    ct_cfg = CloudTasksExecutionConfig(
+        project_id="demo",
+        location="us-central1",
+        queue_id="default",
+        service_url="https://worker.example.run.app",
+        service_account_email="worker@demo.iam.gserviceaccount.com",
+        trust_platform_auth=True,
+        opt={"custom_flag": True},
+        overflow_execution_backend="cloudrun",
+        overflow_profiles=("heavy",),
+    )
+    assert ct_cfg.opt == {"custom_flag": True}
+    assert ct_cfg.overflow_execution_backend == "cloudrun"
+    assert ct_cfg.overflow_profiles == ("heavy",)
+    assert callable(CloudTasksExecutionBackend.schedule_deferred_wakeup)
+    cr_cfg = CloudRunExecutionConfig(
+        project_id="demo",
+        region="us-central1",
+        job_name="worker",
+        deferred_scheduler="cloudtasks",
+    )
+    assert cr_cfg.deferred_scheduler == "cloudtasks"
+    maint_cfg = QueueMaintenanceConfig(opt={"audit": "maint"})
+    assert maint_cfg.opt == {"audit": "maint"}
+
+    assert WorkerConfig().threaded_heartbeat is False
+    with pytest.raises(QueueConfigurationError):
+        WorkerConfig(threaded_heartbeat=cast("Any", "yes"))
+    assert InMemoryQueueBackend.open_threaded_heartbeater is not BaseQueueBackend.open_threaded_heartbeater
+    assert EphemeralQueueBackend.open_threaded_heartbeater is not BaseQueueBackend.open_threaded_heartbeater
+    assert SQLSpecQueueBackend.open_threaded_heartbeater is not BaseQueueBackend.open_threaded_heartbeater
+    assert RedisQueueBackend.open_threaded_heartbeater is BaseQueueBackend.open_threaded_heartbeater
+    assert ValkeyQueueBackend.open_threaded_heartbeater is BaseQueueBackend.open_threaded_heartbeater
+    assert SQLAlchemyBackend.open_threaded_heartbeater is BaseQueueBackend.open_threaded_heartbeater
+    heartbeater = InMemoryQueueBackend().open_threaded_heartbeater()
+    assert isinstance(heartbeater, ThreadedHeartbeater)
+    heartbeater.close()
+
+    schedule = ScheduleConfig(task_name="cleanup", interval=60, resident_only=True)
+    assert schedule.resident_only is True
+    assert schedule.as_metadata()["resident_only"] is True
+    assert "resident_only" not in ScheduleConfig(task_name="cleanup", interval=60).as_metadata()
+    for method_name in ("execute_record", "initialize_schedules", "has_registered_schedules", "reassert_schedules"):
+        assert "include_resident_only" in inspect.signature(getattr(QueueService, method_name)).parameters
+
+    assert callable(DishkaTaskDependencyProvider.bind_app_state)
+    assert callable(DishkaTaskDependencyProvider.unbind_app_state)
+
+    class _XorProtector:
+        def seal(self, task_name: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+            _ = task_name
+            return {key: f"sealed:{value}" for key, value in kwargs.items()}
+
+        def unseal(self, task_name: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+            _ = task_name
+            return {key: str(value).removeprefix("sealed:") for key, value in kwargs.items()}
+
+    protector = _XorProtector()
+    assert isinstance(protector, TaskPayloadProtector)
+    with pytest.raises(QueueConfigurationError):
+        QueueConfig(payload_protector=cast("Any", object()))
+
+    clear_task_registry()
+    final_failures: list[tuple[str, str]] = []
+
+    def _on_final_failure(record: QueuedTaskRecord, exc: BaseException) -> None:
+        final_failures.append((record.task_name, str(exc)))
+
+    try:
+
+        @task("protected.echo")
+        async def protected_echo(payload: str) -> str:
+            return payload
+
+        @task("permanent.fail", retries=0, on_final_failure=_on_final_failure)
+        async def permanent_fail() -> None:
+            non_retryable("permanent failure")
+
+        assert permanent_fail.on_final_failure is _on_final_failure
+        cfg = QueueConfig(
+            queue_backend="memory",
+            execution_backend="immediate",
+            worker=WorkerConfig(placement="external"),
+            payload_protector=protector,
+        )
+        async with QueueService(cfg) as service:
+            echo_handle = await service.enqueue(protected_echo, payload="sealed-val")
+            await echo_handle.refresh()
+            assert echo_handle.status == "completed"
+            assert echo_handle.result == "sealed-val"
+
+            fail_handle = await service.enqueue(permanent_fail)
+            await fail_handle.refresh()
+            assert fail_handle.status == "failed"
+            assert final_failures == [("permanent.fail", "permanent failure")]
     finally:
         clear_task_registry()

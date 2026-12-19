@@ -1,11 +1,11 @@
 ---
 name: litestar-mcp
-description: "Use when working with litestar_mcp, LitestarMCP, MCP, MCPConfig, MCPSkillsConfig, LitestarA2A, A2AConfig, @mcp.tool/resource/prompt, mcp_tool=, or stdio MCP. Not for non-Litestar MCP SDK servers."
+description: "Use when working with litestar_mcp, LitestarMCP, MCP, MCPConfig, MCPSkillsConfig, LitestarA2A, A2AConfig, LitestarACP, ACPConfig, A2UIConfig, OAuthAuthConfig, MCPMiddleware, CodeMode, OpenAPIProvider, @mcp.tool/resource/prompt/completion, mcp_tool=, or stdio MCP. Not for non-Litestar MCP SDK servers."
 ---
 
 # litestar-mcp
 
-`litestar-mcp` 0.22.3 exposes explicitly marked Litestar route handlers as [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) tools, resources, and prompts over JSON-RPC 2.0, and provides an optional [A2A 1.0](https://a2a-protocol.org/) adapter (`LitestarA2A` / `agent_to_a2a`) backed by `a2a-sdk`.
+`litestar-mcp` 0.25.0 exposes explicitly marked Litestar route handlers as [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) tools, resources, prompts, completions, and A2UI v1.0 surfaces over JSON-RPC 2.0, alongside optional [A2A 1.0](https://a2a-protocol.org/) (`LitestarA2A` / `agent_to_a2a`), [ACP](https://agentclientprotocol.com/) (`LitestarACP` / `agent_to_acp`), and an `httpx2`-backed multi-provider agent and graph-workflow runtime.
 
 It implements Streamable HTTP `2026-07-28` (stateless default via `server/discover` and `subscriptions/listen` on `POST /mcp`) plus `2025-11-25`, `2025-06-18`, and `2025-03-26` session compatibility (`Mcp-Session-Id`, `initialize`, `GET`/`DELETE /mcp`).
 
@@ -18,24 +18,30 @@ It implements Streamable HTTP `2026-07-28` (stateless default via `server/discov
 ## Quick Reference
 
 ```bash
-pip install litestar-mcp          # core + httpx2 stdio bridge + streaming providers
-pip install "litestar-mcp[a2a]"   # optional A2A 1.0 adapter (a2a-sdk)
+pip install litestar-mcp                    # core + httpx2 stdio bridge + streaming providers
+pip install "litestar-mcp[oauth]"           # built-in OAuth 2.1 JWT/proxy (pyjwt[crypto])
+pip install "litestar-mcp[a2a]"             # A2A 1.0 adapter (a2a-sdk>=1.4.1)
+pip install "litestar-mcp[acp]"             # ACP WebSocket/stdio server & bridge (websockets)
+pip install "litestar-mcp[opentelemetry]"   # OpenTelemetry spans & TelemetryMiddleware
+pip install "litestar-mcp[google-genai]"    # GoogleGenAIClient SDK extra
+pip install "litestar-mcp[queues]"          # durable MCP tasks & queued agent workflows
 ```
 
 ### Capability & Transport Routing
 
-| Need | Primary Surface | Endpoint / Notes |
+| Need | Primary Surface | Reference |
 | --- | --- | --- |
-| Add MCP to existing Litestar app | `LitestarMCP(MCPConfig(...))` | `POST /mcp` (`GET`/`DELETE` for `2025-*` sessions only) |
-| Standalone MCP or stdio server | `MCP(...)` + `@mcp.tool` / `resource` / `prompt` | `app = mcp.app` or `mcp.run(transport="stdio")` |
-| Serve `SKILL.md` bundles (`skill://`) | `MCPSkillsConfig` / `Skill.from_content` | `skills/list`, `skills/get`, `resources/directory/read` |
-| Reusable tool/prompt bundles | `SkillController` / `PromptController` | Registered via `MCPConfig` or routers |
-| A2A 1.0 agent adapter | `LitestarA2A` / `agent_to_a2a(..., enable_http_json=True)` | `POST /a2a`, HTTP+JSON REST, `/.well-known/agent-card.json` |
-| Durable MCP tasks & workflows | `QueueTaskExecutor` / `DurableWorkflowEngine` | Auto-enabled when `QueuePlugin` is registered |
-| Distributed agent chat SSE | `QueuedAgentChatController` + `agent_turn_channel` | Owner-scoped channels via `emit_agent_frame` |
-| Model provider streaming (`httpx2`) | `litestar_mcp.agent.providers` | Lazy exports (`AnthropicProvider`, `OpenAIProvider`, etc.) |
-| Route auth & RFC 9728 metadata | `MCPConfig(auth=required(...))` + `SecurityPlugin` | `/.well-known/oauth-protected-resource` |
-| Protected interactive tool state | `MCPRequestStateConfig` / `confirm_tool_call` | Single-use handles; `RedisRequestStateStore` for multi-worker |
+| Add MCP to existing Litestar app | `LitestarMCP(MCPConfig(...))` on `POST /mcp` | [Stateless Protocol](references/stateless-protocol.md) |
+| Standalone MCP, stdio, or bridge | `MCP(...)` + `@mcp.tool` / `resource` / `prompt` / `completion` | [Advanced Patterns](references/advanced-patterns.md) |
+| Serve `SKILL.md` bundles (`skill://`) | `MCPSkillsConfig` / `Skill.from_content` / `load_skill_from_markdown` | [Advanced Patterns](references/advanced-patterns.md) |
+| Built-in OAuth 2.1 or `litestar-security` | `OAuthAuthConfig` (`JWTVerifier`, `OAuthProxyConfig`) or `MCPConfig(auth=required(...))` | [OAuth & Middleware](references/oauth-and-middleware.md) |
+| JSON-RPC middleware & readiness checks | `MCPConfig(middleware=[...])` + `validate_mcp_readiness` | [OAuth & Middleware](references/oauth-and-middleware.md) |
+| Composition, transforms, CodeMode, proxy, OpenAPI | `mount()`, `Namespace`, `VersionFilter`, `CodeMode`, `create_proxy`, `MCP.from_openapi` | [Composition, Clients & CLI](references/composition-clients-and-cli.md) |
+| Multi-transport MCP clients | `StreamableHTTPTransport`, `StdioClientTransport`, `ClientGroup`, `OAuthClientProvider` | [Composition, Clients & CLI](references/composition-clients-and-cli.md) |
+| Declarative A2UI v1.0 & AI Studio export | `A2UIConfig`, `UISurface`, `register_dual_ui_surface`, `export_aistudio_project` | [A2UI & AI Studio](references/ui-and-aistudio.md) |
+| Agents, classifiers, hooks, & graph workflows | `Agent`, `AgentGroup`, `litestar_mcp.agent.classifiers`, `hooks`, `DynamicWorkflow` | [Agents, Workflows & Providers](references/agents-workflows-and-providers.md) |
+| ACP WebSocket/stdio & A2A 1.0 adapters | `LitestarACP` / `agent_to_acp`, `LitestarA2A` / `agent_to_a2a` | [ACP & A2A](references/acp-and-a2a.md) |
+| Protected interactive tool state & elicitation | `MCPRequestStateConfig`, `confirm_tool_call`, `Elicit`, `Resolve` | [Advanced Patterns](references/advanced-patterns.md) |
 
 ### Core `MCPConfig` Options
 
@@ -43,23 +49,25 @@ pip install "litestar-mcp[a2a]"   # optional A2A 1.0 adapter (a2a-sdk)
 | --- | --- | --- |
 | `base_path` | `"/mcp"` | URL prefix for the MCP endpoint |
 | `name` / `instructions` | `None` | Server name (defaults to OpenAPI title) and instructions |
-| `auth` / `guards` / `route_opt` | `None` | Auth policy (`auth` overrides `route_opt["auth"]`), guards, and `opt` inherited by MCP routes |
+| `auth` / `oauth` / `guards` / `route_opt` | `None` | Route auth (`auth` overrides `route_opt["auth"]`), built-in `OAuthAuthConfig`, guards, and `opt` |
 | `allowed_hosts` / `allowed_origins` | `None` | Host allowlist (HTTP `403` on mismatch) and `Origin` allowlist |
 | `include_*` / `exclude_*` | `None` | Operation and OpenAPI tag allow/deny filters (`list` + `call`) |
-| `tasks` | `None` | `bool \| MCPTaskConfig \| None` (auto-uses `QueueTaskExecutor` if `QueuePlugin` lacks `task_dependency_provider`) |
+| `providers` / `transforms` | `()` | Composed `Provider` catalogs (`mount`, proxy, OpenAPI) and `Transform` pipeline (`Namespace`, `VersionFilter`, `CodeMode`) |
+| `middleware` / `telemetry` | `()` / `None` | `MCPMiddleware` stack and OpenTelemetry `TelemetryConfig` |
+| `a2ui` / `completions` | `None` | `A2UIConfig` for `org.a2ui/ui` surfaces and `CompletionRegistry` |
+| `tasks` | `None` | `bool \| MCPTaskConfig \| None` (`max_tasks_per_owner=1024`; auto-uses `QueueTaskExecutor` when eligible) |
 | `tool_request_state` | `None` | `MCPRequestStateConfig` for single-use continuation handles and `confirm_tool_call` |
-| `skills` | `None` | `MCPSkillsConfig` for `io.modelcontextprotocol/skills` |
+| `skills` | `None` | `MCPSkillsConfig` (`exclude_skills=frozenset()`) for `io.modelcontextprotocol/skills` |
 | `prompt_controllers` / `skill_controllers` | `()` | `PromptController` / `SkillController` classes or instances |
 | `before_tool_call` / `after_tool_call` | `None` | Redacted dispatch observation hooks (errors logged and swallowed) |
 | `subscription_channels` / `max_subscriptions_per_session` | `None` / `1024` | Channels fan-out backend and per-session subscription cap |
-| `auto_output_schema` | `False` | Synthesize `outputSchema` from return types |
-| `include_in_schema` | `False` | Include `/mcp` in generated OpenAPI |
+| `auto_output_schema` / `include_in_schema` | `False` | Synthesize `outputSchema` from return types; include `/mcp` in OpenAPI |
 
-Numeric and timeout fields reject booleans, non-finite floats (`nan`/`inf`), and non-positive values (`list_page_size`, `subscription_max_streams`, `max_subscriptions_per_session`, `stream_queue_capacity`, `session_ttl_seconds`, `subscription_keepalive_seconds`, `stream_cleanup_timeout`, and description caps). See [Stateless Protocol](references/stateless-protocol.md) and [Advanced Patterns](references/advanced-patterns.md) for protocol, stream, caching, and description-cap options.
+Numeric and timeout fields reject booleans, non-finite floats (`nan`/`inf`), and non-positive values. See [Stateless Protocol](references/stateless-protocol.md) for stream, cache, and protocol options.
 
 ### Route Marking & Tool Metadata
 
-Mark routes directly in decorators, or attach `@mcp_tool` / `@mcp_prompt` for schemas, instructions, scopes, and task policies (`@mcp_prompt` + `LitestarMCP(prompts=[...])` registers standalone prompts):
+Mark routes directly in decorators, or attach `@mcp_tool` / `@mcp_resource` / `@mcp_prompt` for schemas, instructions, scopes, `version=`, and task policies (`MCPOptKeys` supports `version`, `tool_version`, `resource_version`, and `prompt_version`):
 
 ```python
 import msgspec
@@ -90,15 +98,16 @@ async def get_product(product_id: int) -> dict[str, int | str]:
     returns="Updated cart status.",
     scopes=["cart:write"],
     task_support="optional",
+    version="1.0.0",
 )
 async def add_to_cart(data: JSONBody[CartItem]) -> dict[str, int | str]:
     """Add an item to the cart."""
     return {"product_id": data.product_id, "quantity": data.quantity, "status": "added"}
 ```
 
-Successful non-error `dict` tool returns automatically emit both serialized JSON `content` and `structuredContent`, without requiring `auto_output_schema=True`. Return `MCPResourceLink` (or bounded `MCPBlobResource`) for binary data, or `MCPInputRequiredResult` / `confirm_tool_call(...)` for multi-round-trip input. HTTP method annotation inference maps `GET`, `HEAD`, and RFC 10008 `QUERY` routes (and combinations of those three) to `readOnlyHint: True`, `destructiveHint: False`, and `idempotentHint: True`.
+Successful non-error `dict` tool returns emit both serialized JSON `content` and `structuredContent` automatically. Return `MCPResourceLink` (or bounded `MCPBlobResource`) for binary data, `a2ui_tool_result(...)` for A2UI surfaces, or `MCPInputRequiredResult` / `confirm_tool_call(...)` / declarative `Elicit` for interactive input. HTTP method annotation inference maps `GET`, `HEAD`, and RFC 10008 `QUERY` routes to `readOnlyHint: True`, `destructiveHint: False`, and `idempotentHint: True`.
 
-### Request Context, DI, and Tool Execution
+### Request Context, DI, and CLI
 
 ```python
 from litestar import post
@@ -114,39 +123,28 @@ async def record_session(note: str) -> dict[str, str]:
     return {"client_id": ctx.client_id, "owner_id": ctx.owner_id or "anonymous", "note": note}
 ```
 
-- **DI, Standalone Tools & `Tool.execute`**: Litestar `Provide(...)` and Dishka `app.state.dishka_container` dependencies are resolved at runtime and excluded from tool `inputSchema`. Synthesized typed tools (including standalone `@mcp.tool()`) dispatch inputs as JSON bodies preserving nested structs, lists, mappings, `None`, empty lists, reserved parameter names, `type_encoders`, and validation errors. Callers passing injected or unknown parameter names raise `ToolArgumentError` (`Tool.execute(arguments, resolved_dependencies=...)` and direct `execute_tool(...)`).
-- **Skills (`MCPSkillsConfig` & `Skill.from_content`)**: Scans non-symlink directories and non-symlink regular files, rejects YAML aliases in `SKILL.md` frontmatter, and checks SHA-256 digests on `resources/read` (`SkillIntegrityError`).
-- **Interactive State, Queues, Agents & A2A (`0.22.x`)**:
-  - `MCPConfig(tool_request_state=MCPRequestStateConfig())` binds single-use continuation handles to caller owner, tool name, and canonicalized arguments (normalizing finite integer-valued floats, keeping `bool` distinct from `int`, rejecting non-finite floats). Use `RedisRequestStateStore` (with a `>= 32`-byte `secret` and non-blank `namespace`) across workers, and `confirm_tool_call(message, confirmation_id=...)` for explicit form-elicitation approval.
-  - `MCPRequestContext.meta` exposes a read-only (`MappingProxyType` / `tuple`) snapshot of client-supplied `params._meta` on `tools/call` (inline calls and in-process tasks; `None` on `QueueTaskExecutor` workers).
-  - `QueuedAgentChatController` sets `allow_client_dynamic_context = False` by default and matches `stream_turn()` owner resolution via `ToolContext._resolve_user_id()` (including `user_id` and rejecting `bool`).
-  - `agent_turn_channel(turn_id, owner=...)` scopes live turn channels by owner; `emit_agent_frame` awaits `channels.wait_published(...)` when available so short-lived queue jobs flush frames before exiting.
-  - `QueueTaskExecutor(principal_loader=...)` fails closed when `owner_id` is set and `principal_loader` raises or returns `None`. When `QueuePlugin` configures `task_dependency_provider`, `tasks=None` stays disabled with a warning while explicit `tasks=True` or `MCPTaskConfig()` raises `ImproperlyConfiguredException` (use `tasks=False` or `tasks=MCPTaskConfig(executor="in_process")`). `MCPTaskConfig` rejects `executor=True` and unrecognized strings.
-  - `DurableWorkflowEngine(..., store_ttl_seconds=...)` pins run/node store TTLs (defaulting to `max(86_400, run_timeout_seconds + watchdog headroom)`).
-  - `agent_to_a2a(..., tenant_header="X-A2A-Tenant", enable_http_json=True, owner_resolver=..., context_builder=..., task_store=...)` mounts JSON-RPC + HTTP+JSON A2A routes with tenant and owner isolation. MCP and A2A routes inherit the application's CSRF policy (no automatic `exclude_from_csrf=True`).
-  - `litestar_mcp.agent.providers` lazily exports `httpx2`-backed streaming providers (`AnthropicProvider`, `OpenAIProvider`, `AzureOpenAIProvider`, `OpenRouterProvider`, `BedrockProvider`, `OllamaProvider`, `OpenAICompatibleProvider`); `ProviderTransport` adds `timeout=` with a streaming-safe default (`read=300.0`).
-
-### CLI & JSON-RPC Transport
+Litestar `Provide(...)` and Dishka `app.state.dishka_container` dependencies are resolved at runtime and excluded from tool `inputSchema`. Callers passing injected or unknown parameter names raise `ToolArgumentError`. `MCPRequestContext.meta` exposes a deeply frozen (`MappingProxyType` / `tuple`) snapshot of client-supplied `params._meta` on `tools/call` (inline and in-process tasks; `None` on `QueueTaskExecutor` workers).
 
 ```bash
 litestar mcp list-tools
+litestar mcp validate --strict
+litestar mcp inspect
+litestar mcp install claude-code --dry-run
 litestar mcp export-tool-spec --strict-bounds
-litestar mcp run add_to_cart
 litestar mcp stdio
 litestar mcp bridge --endpoint https://api.example.com/mcp --bearer-env MCP_ACCESS_TOKEN
+litestar acp stdio
 ```
-
-Stateless `2026-07-28` calls require matching `MCP-Protocol-Version: 2026-07-28`, `Mcp-Method`, and `Mcp-Name` headers plus `params._meta` (`io.modelcontextprotocol/protocolVersion`, `io.modelcontextprotocol/clientCapabilities`).
 
 <workflow>
 
 ## Workflow
 
-1. **Install**: Run `pip install litestar-mcp` (plus `"litestar-mcp[a2a]"` for `LitestarA2A` / `agent_to_a2a`).
-2. **Mark Surfaces**: Mark intended handlers with `mcp_tool=`, `mcp_resource=` (and `mcp_resource_template=`), or `mcp_prompt=`, using `JSONBody[Struct]` payloads.
-3. **Configure Plugin**: Wire `LitestarMCP(MCPConfig(...))` (or standalone `MCP(...)` -> `app = mcp.app`), adding `skills=MCPSkillsConfig(...)`, `tasks=MCPTaskConfig(...)`, and `subscription_channels=...` for multi-replica SSE.
-4. **Harden Access**: Set `MCPConfig(auth=required(...))` (overrides `route_opt["auth"]`), `allowed_hosts=[...]` in public deployments, `allowed_origins=[...]` for browsers, `tool_request_state=MCPRequestStateConfig()` for interactive tools, and `SecurityConfig(protected_resource=ProtectedResourceConfig(...))`. For custom auth middleware, subclass `litestar.middleware.ASGIMiddleware`.
-5. **Verify**: Exercise `server/discover`, `tools/list`, `tools/call` (`structuredContent` on `dict` outputs), `resources/read`, and `skills/*`; confirm unmarked routes and disallowed hosts (`403`) fail.
+1. **Install**: Run `pip install litestar-mcp` plus only the extras needed (`oauth`, `a2a`, `acp`, `opentelemetry`, `google-genai`, `queues`).
+2. **Mark Surfaces**: Mark intended handlers with `mcp_tool=`, `mcp_resource=` (and `mcp_resource_template=`), `mcp_prompt=`, or `@mcp_completion`, using `JSONBody[Struct]` payloads.
+3. **Configure Plugin**: Wire `LitestarMCP(MCPConfig(...))` (or standalone `MCP(...)` -> `app = mcp.app`), composing `providers`/`transforms`, `middleware`, `skills=MCPSkillsConfig(...)`, `a2ui=A2UIConfig()`, `tasks=MCPTaskConfig(...)`, and `subscription_channels=...` as needed.
+4. **Configure Access**: Use `MCPConfig(oauth=OAuthAuthConfig(...))` or `MCPConfig(auth=required(...))` with `SecurityPlugin`, set `allowed_hosts` / `allowed_origins` at network boundaries, and enable `tool_request_state=MCPRequestStateConfig()` for interactive confirmation flows.
+5. **Verify**: Run `validate_mcp_readiness(app, strict=True)` (or `litestar mcp validate`) and test `server/discover`, `tools/list`, `tools/call`, `resources/read`, and `skills/*` over `AsyncTestClient` + `MCPStreamableHTTPClient`.
 
 </workflow>
 
@@ -154,16 +152,16 @@ Stateless `2026-07-28` calls require matching `MCP-Protocol-Version: 2026-07-28`
 
 ## Guardrails
 
-- **Leave admin and internal routes unmarked** — never rely on `opt={"mcp_exclude": True}` (ignored); pair `include_tags`/`include_operations` with `auth` or `guards`.
-- **Use `JSONBody[Struct]` DTOs** — untyped `dict[str, Any]` parameters weaken generated `inputSchema` and model tool calling.
-- **Set `allowed_hosts` and `allowed_origins` at network boundaries** — prevents DNS-rebinding (`403`) and cross-origin browser abuse.
-- **Delegate auth to `litestar-security` or `ASGIMiddleware`** — use `MCPConfig(auth=required(...))` (overrides `route_opt["auth"]`) and `ProtectedResourceConfig`; never import removed auth modules or legacy auth config classes.
-- **Set CSRF exemptions explicitly** — MCP and A2A routes inherit Litestar's CSRF policy; pass the configured CSRF opt key in `route_opt` or `agent_card_route_opt` only when an exemption is intended.
-- **Keep `before_tool_call` / `after_tool_call` redacted and observational** — log argument keys and error types, never secret values; hook exceptions are swallowed.
-- **Protect interactive tool state and confirmations** — enable `MCPConfig(tool_request_state=MCPRequestStateConfig())` and return `confirm_tool_call(message, confirmation_id=...)` before destructive side effects (use `RedisRequestStateStore` with `>= 32`-byte `secret` and `namespace` across workers); treat `MCPRequestContext.meta` as untrusted read-only client input.
-- **Prefer `MCPResourceLink` over inline `MCPBlobResource`** — keeps responses small and enforces route-level authorization on `resources/read`.
-- **Keep `allow_client_dynamic_context = False` on `QueuedAgentChatController`** — derive dynamic context server-side from verified auth/tenant state.
-- **Resolve stdio principals out of band** — pass `MCPStdioContext(...)` when launching `mcp.run(transport="stdio")`.
+- **Leave admin and internal routes unmarked**: never rely on `opt={"mcp_exclude": True}` (ignored); pair `include_tags`/`include_operations` with `auth`, `oauth`, or `guards`.
+- **Use `JSONBody[Struct]` DTOs**: untyped `dict[str, Any]` parameters weaken generated `inputSchema` and model tool calling.
+- **Set `allowed_hosts`, `allowed_origins`, and `OutboundURLPolicy` at network boundaries**: blocks DNS-rebinding (`403`), cross-origin abuse, and SSRF on proxies, OpenAPI imports, OAuth verifiers, and A2A file URIs (`FileUriPolicy`).
+- **Use `litestar_mcp.mcp.auth` or `litestar-security` for auth**: use `OAuthAuthConfig` (`JWTVerifier`, `IntrospectionTokenVerifier`, `OAuthProxyConfig`) or `MCPConfig(auth=required(...))` with `ProtectedResourceConfig`; never import removed top-level auth modules.
+- **Set CSRF exemptions explicitly**: MCP, ACP, and A2A routes inherit Litestar's CSRF policy; pass the configured CSRF opt key in `route_opt` or `agent_card_route_opt` only when an exemption is intended.
+- **Keep `before_tool_call` / `after_tool_call` redacted and observational**: log argument keys and error types, never secret values; hook exceptions are swallowed.
+- **Protect interactive tool state and confirmations**: enable `MCPConfig(tool_request_state=MCPRequestStateConfig())` and return `confirm_tool_call(...)` or declarative `Elicit` before destructive side effects (use `RedisRequestStateStore` with `>= 32`-byte `secret` and `namespace` across workers); treat `MCPRequestContext.meta` as untrusted client input.
+- **Prefer `MCPResourceLink` over inline `MCPBlobResource`**: keeps responses small and enforces route-level authorization on `resources/read`.
+- **Keep `allow_client_dynamic_context = False` on `QueuedAgentChatController`** and `allow_client_mcp_servers = False` on `ACPProxyConfig`: derive dynamic context and injected MCP servers from verified server-side state.
+- **Resolve stdio principals out of band**: pass `MCPStdioContext(...)` or `ACPStdioContext(...)` when launching stdio servers.
 
 </guardrails>
 
@@ -171,14 +169,13 @@ Stateless `2026-07-28` calls require matching `MCP-Protocol-Version: 2026-07-28`
 
 ## Validation Checkpoint
 
-- [ ] `LitestarMCP` registered in `app.plugins` (or standalone `app = mcp.app`)
+- [ ] `LitestarMCP` registered in `app.plugins` (or standalone `app = mcp.app`) and passes `validate_mcp_readiness(app)`
 - [ ] Exposed routes use typed `JSONBody[Struct]` DTOs and explicit `mcp_tool=` / `mcp_resource=` / `mcp_prompt=` markers
-- [ ] `MCPConfig(auth=...)` / `guards`, `allowed_hosts`, `allowed_origins`, and CSRF opt keys match deployment boundaries
-- [ ] Interactive confirmation tools enable `tool_request_state=MCPRequestStateConfig()` and return `confirm_tool_call(...)` before side effects
+- [ ] `MCPConfig(auth=...)` / `oauth` / `guards`, `allowed_hosts`, `allowed_origins`, `OutboundURLPolicy`, and CSRF opt keys match deployment boundaries
+- [ ] Interactive confirmation tools enable `tool_request_state=MCPRequestStateConfig()` and return `confirm_tool_call(...)` or `Elicit` before side effects
 - [ ] `tools/call` on dict-returning tools emits `structuredContent`; injected parameters cannot be overridden (`ToolArgumentError`)
 - [ ] `MCPSkillsConfig` / `Skill.from_content` rejects symlinks and YAML aliases and verifies SHA-256 digests
-- [ ] `LitestarA2A` / `agent_to_a2a` exposes `/.well-known/agent-card.json`, `POST /a2a`, and HTTP+JSON routes with owner/tenant scoping
-- [ ] Distributed queued turns use `QueuedAgentChatController`, owner-scoped `agent_turn_channel`, and fail-closed `QueueTaskExecutor`
+- [ ] `LitestarACP` / `LitestarA2A` endpoints enforce host/origin, tenant, `FileUriPolicy`, and owner isolation
 
 </validation>
 
@@ -186,13 +183,13 @@ Stateless `2026-07-28` calls require matching `MCP-Protocol-Version: 2026-07-28`
 
 ## Example
 
-**Task:** Expose product listing as a resource and cart mutation as a tool while hiding internal metrics and validating `Host`.
+**Task:** Expose product listing as a resource and cart mutation as a tool while hiding internal metrics, validating `Host`, and running strict readiness checks.
 
 ```python
 import msgspec
 from litestar import Litestar, get, post
 from litestar.params import JSONBody
-from litestar_mcp import LitestarMCP, MCPConfig
+from litestar_mcp import LitestarMCP, MCPConfig, validate_mcp_readiness
 
 
 class AddCartItem(msgspec.Struct):
@@ -232,14 +229,22 @@ app = Litestar(
         )
     ],
 )
+
+report = validate_mcp_readiness(app)
+assert report.ok
 ```
 
 </example>
 
 ## References Index
 
-- **[Advanced Patterns](references/advanced-patterns.md)** — standalone `MCP(...)`, stdio bridge, `MCPSkillsConfig` / `Skill.from_content`, `MCPRequestStateConfig` / `RedisRequestStateStore` / `confirm_tool_call`, `LitestarA2A` / `agent_to_a2a`, redacted `SecurityEventSink` audit hooks, Dishka per-run A2A scoping, multi-replica `subscription_channels`, `litestar_mcp.agent.providers`, and description bounds.
-- **[Stateless Protocol](references/stateless-protocol.md)** — `2026-07-28` stateless vs `2025-*` sessions, `MCPConfig` protocol/stream/cache/session options, `allowed_hosts` `403`, cross-principal `404`, `structuredContent`, `MCPStreamableHTTPClient`, bridge handshake behavior, and tasks/skills extensions.
+- **[Stateless Protocol](references/stateless-protocol.md)** — `2026-07-28` stateless vs `2025-*` sessions, `MCPConfig` protocol/stream/cache options, `MCPStreamableHTTPClient`, `SubscriptionManager`, `ASYNCAPI_INSTALLED`, completions, elicitation, and owner-indexed tasks.
+- **[OAuth 2.1, Middleware & Readiness](references/oauth-and-middleware.md)** — `OAuthAuthConfig`, `JWTVerifier`, `IntrospectionTokenVerifier`, `StaticTokenVerifier`, `OAuthProxyConfig`, `MCPMiddleware` stack, OpenTelemetry `SpanManager.configure_tracer`, and `validate_mcp_readiness`.
+- **[Composition, Clients & CLI](references/composition-clients-and-cli.md)** — `mount()`, `Provider`/`Transform` pipeline, `CodeMode`, `create_proxy`, `OpenAPIProvider` / `MCP.from_openapi`, `ClientGroup` / `OAuthClientProvider`, and all 12 `litestar mcp` + 2 `litestar acp` CLI commands.
+- **[A2UI v1.0 & AI Studio Export](references/ui-and-aistudio.md)** — `A2UIConfig`, `UISurface` component builder, `register_dual_ui_surface`, `A2AA2UIConfig`, and `export_aistudio_project`.
+- **[Agents, Workflows & Providers](references/agents-workflows-and-providers.md)** — `Agent` modes/schemas, 18 `httpx2` streaming providers with `0.25.0` defaults, structured classifiers, 7 runtime hooks, `DynamicWorkflow` graphs, `DurableWorkflowEngine`, and `QueuedAgentChatController`.
+- **[ACP & A2A 1.0](references/acp-and-a2a.md)** — `LitestarACP`, `ACPConfig`, `ACPProxyConfig`, `agent_to_acp` / `acp_to_tools` / `acp_to_a2a`, `LitestarA2A`, `BoundedInMemoryTaskStore`, `FileUriPolicy`, and per-run Dishka scoping.
+- **[Advanced Patterns](references/advanced-patterns.md)** — standalone `MCP(...)`, stdio bridge, `MCPSkillsConfig` / `Skill.from_content` / `load_skill_from_markdown`, `ToolArgumentError`, `MCPRequestStateConfig` / `RedisRequestStateStore`, `SecurityEventSink` audit hooks, `subscription_channels`, and description bounds.
 - **[litestar-security](../litestar-security/SKILL.md)** — `SecurityPlugin`, `SecurityConfig`, `ProtectedResourceConfig`, and `SecurityEventSink`.
 
 ## Official References

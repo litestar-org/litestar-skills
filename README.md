@@ -6,7 +6,7 @@
 
 ## Status
 
-**v0.17.0** — Single-root multi-harness packaging, 20 skills, and 16 declarative Flow health rule packs. The plugin and namespace identifier is `litestar`. The Python package and repository remain `litestar-skills`.
+**v0.18.0** — Single-root multi-harness packaging, 20 skills, and 16 declarative code-health rule packs. The plugin and namespace identifier is `litestar`. The Python package and repository remain `litestar-skills`.
 
 ## Host Artifacts
 
@@ -79,7 +79,7 @@ opencode plugin add litestar-org/litestar-skills
 
 ## Optional: Declarative Code-Health Rule Packs (`packs/*.toml`)
 
-`litestar-skills` ships 16 pure-TOML rule and official test-double manifests under `packs/` (`litestar`, `msgspec`, `sqlspec`, `advanced-alchemy`, `litestar-queues`, `litestar-saq`, `litestar-security`, `litestar-mcp`, `litestar-vite`, `litestar-email`, `litestar-granian`, `litestar-htmx`, `litestar-autowire`, `pytest-databases`, `polyfactory`, `skills-docs`) with zero runtime dependencies. Multi-language scanners such as `flow health` discover them via depth-1 plugin `packs/` directories (Antigravity) or the `flow.health_packs` Python entry point (install `litestar-skills` for versioned Claude/Codex plugin caches), activating each pack only when its matching `detect_dependencies` appear in the target workspace.
+`litestar-skills` ships 16 pure-TOML rule and official test-double manifests under `packs/` (`litestar`, `msgspec`, `sqlspec`, `advanced-alchemy`, `litestar-queues`, `litestar-saq`, `litestar-security`, `litestar-mcp`, `litestar-vite`, `litestar-email`, `litestar-granian`, `litestar-htmx`, `litestar-autowire`, `pytest-databases`, `polyfactory`, `skills-docs`) with zero runtime dependencies. Code-health scanners discover them via depth-1 plugin `packs/` directories or the `flow.health_packs` Python entry point, activating each pack only when its matching `detect_dependencies` appear in the target workspace.
 
 ## Optional: Google Developer Knowledge MCP
 

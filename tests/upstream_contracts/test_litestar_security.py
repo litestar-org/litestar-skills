@@ -1,4 +1,4 @@
-"""Upstream contract verification for litestar-security 0.10.2."""
+"""Upstream contract verification for litestar-security 0.12.1."""
 
 import base64
 import dataclasses
@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from importlib.metadata import version
 from typing import Any, ClassVar, cast, overload
 
+import httpx2
 import msgspec
 import pytest
 from litestar import Controller, Litestar, Router, get, post
@@ -21,6 +22,17 @@ from litestar.testing import TestClient
 from litestar.types import ASGIApp, Receive, Scope, Send
 from litestar_security import (
     CSRF_REQUIRED_OPT_KEY,
+    AppleClientSecretSigner,
+    AppleNativeExchange,
+    AppleNativeExchangeOutcome,
+    AppleNativeUser,
+    AppleOAuthProvider,
+    AppleServerNotification,
+    AppleServerNotificationEventType,
+    AppleServerNotificationPayload,
+    AppleServerNotificationVerifier,
+    AppleUserName,
+    AppleUserProfile,
     AssuranceRequirement,
     AssuranceTrait,
     Authenticated,
@@ -41,6 +53,7 @@ from litestar_security import (
     InvalidCredentials,
     MFAConfig,
     NoCredentials,
+    OAuthFormPostCallback,
     PasskeyConfig,
     PresentedCredential,
     Principal,
@@ -107,6 +120,7 @@ from litestar_security.accounts import (
     VerifiedPasskeyAuthentication,
     operations,
 )
+from litestar_security.accounts._sessions import request_transport_binding
 from litestar_security.authentication import AUTH_POLICY_OPT_KEY, OwnedSessionBackend
 from litestar_security.guards import AuthorizationDecision
 from litestar_security.providers import (
@@ -131,11 +145,40 @@ from litestar_security.providers import (
     ProtectedResourceConfig,
     ServiceTokenConfig,
     SigningKey,
+    apple_jwks_source,
+    is_private_relay_email,
+    parse_apple_user,
 )
-from litestar_security.providers.oauth import OAUTH_BINDING_COOKIE_NAME, StepUpOAuthAuthorizer
+from litestar_security.providers.jwt import (
+    BearerSlotSelector,
+    BearerTokenSlot,
+    CompositeBearerConfig,
+    JWTValidationConfig,
+)
+from litestar_security.providers.oauth import (
+    APPLE_AUTHORIZATION_ENDPOINT,
+    APPLE_DEFAULT_SCOPES,
+    APPLE_ISSUER,
+    APPLE_JWKS_URI,
+    APPLE_PRIVATE_RELAY_DOMAIN,
+    APPLE_REVOCATION_ENDPOINT,
+    APPLE_TOKEN_ENDPOINT,
+    OAUTH_BINDING_COOKIE_NAME,
+    OAuthClientAuth,
+    OAuthEndpointConfig,
+    OAuthLifecycleService,
+    OAuthProviderClient,
+    OAuthProviderRegistration,
+    StepUpOAuthAuthorizer,
+    aware_utc,
+    oauth_binding_cookie,
+    oauth_transaction_associated_data,
+)
 from litestar_security.testing import (
     BackendBarrier,
     FakeClock,
+    FakeOAuthHTTPTransport,
+    FakeOAuthProvider,
     InMemorySecurityBackend,
     OAuthRequestObservation,
     StoreConformanceFactories,
@@ -150,8 +193,8 @@ from litestar_security.testing import (
 
 
 def test_litestar_security_060_version() -> None:
-    """Verify installed library version matches the upstream 0.10.2 release."""
-    assert version("litestar-security") == "0.10.2"
+    """Verify installed library version matches the upstream 0.12.1 release."""
+    assert version("litestar-security") == "0.12.1"
 
 
 def test_litestar_security_060_authorization_predicates_and_combinators() -> None:
@@ -1071,3 +1114,124 @@ def test_litestar_security_0102_config_iap_accepts_custom_sequence() -> None:
     )
     security_config: SecurityConfig[_User] = SecurityConfig(iap=_CustomSequence((iap_config,)))
     assert security_config.iap_configs == (iap_config,)
+
+
+def test_litestar_security_0110_to_0121_jwks_httpx2_oauth_apple_jwt_and_step_up() -> None:
+    """Verify 0.11.0-0.12.1 JWKS loopback HTTP, httpx2, Apple Sign-In, form_post, JWT typ, and step-up binding."""
+    fetcher = HttpxJWKSFetcher(allow_loopback_http=True)
+    assert fetcher is not None
+    with pytest.raises((TypeError, ValueError, ImproperlyConfiguredException)):
+        HttpxJWKSFetcher(allow_loopback_http=cast("Any", "yes"))
+
+    assert issubclass(FakeOAuthHTTPTransport, httpx2.AsyncBaseTransport)
+    transport = FakeOAuthHTTPTransport(responses=[httpx2.Response(200, json={"ok": True})])
+    assert transport is not None
+    assert FakeOAuthProvider is not None
+
+    utc_dt = aware_utc(datetime(2026, 12, 14, 12, 0, tzinfo=UTC))
+    assert utc_dt.tzinfo == UTC
+    with pytest.raises(ValueError):
+        aware_utc(datetime(2026, 12, 14, 12, 0))
+
+    aad = oauth_transaction_associated_data(b"a" * 32, b"b" * 32, "apple", purpose="pkce")
+    assert isinstance(aad, bytes)
+    assert b"pkce" in aad
+
+    assert APPLE_ISSUER == "https://appleid.apple.com"
+    assert APPLE_JWKS_URI == "https://appleid.apple.com/auth/keys"
+    assert (
+        APPLE_AUTHORIZATION_ENDPOINT,
+        APPLE_TOKEN_ENDPOINT,
+        APPLE_REVOCATION_ENDPOINT,
+    ) == (
+        "https://appleid.apple.com/auth/authorize",
+        "https://appleid.apple.com/auth/token",
+        "https://appleid.apple.com/auth/revoke",
+    )
+    assert frozenset({"name", "email"}) == APPLE_DEFAULT_SCOPES
+    assert APPLE_PRIVATE_RELAY_DOMAIN == "privaterelay.appleid.com"
+
+    source = apple_jwks_source()
+    assert source.issuer == APPLE_ISSUER
+    assert source.jwks_uri == APPLE_JWKS_URI
+    assert is_private_relay_email("anon@privaterelay.appleid.com") is True
+    assert is_private_relay_email("user@example.com") is False
+
+    profile = parse_apple_user('{"name": {"firstName": "Ada", "lastName": "Lovelace"}, "email": "ada@example.com"}')
+    assert isinstance(profile, AppleUserProfile)
+    assert isinstance(profile.name, AppleUserName)
+    assert profile.email == "ada@example.com"
+    assert AppleNativeUser(first_name="Ada", last_name="Lovelace").to_profile().display_name == "Ada Lovelace"
+    sample_id_token = "-".join(("tok", "redacted"))
+    native_req = AppleNativeExchange(identity_token=sample_id_token)
+    assert sample_id_token not in repr(native_req)
+    assert AppleNativeExchangeOutcome is not None
+    assert AppleServerNotification is not None
+    assert AppleServerNotificationVerifier is not None
+    assert AppleServerNotificationPayload(payload="jwt-payload").payload == "jwt-payload"
+    assert {e.value for e in AppleServerNotificationEventType} == {
+        "email-disabled",
+        "email-enabled",
+        "consent-revoked",
+        "account-delete",
+    }
+    assert callable(AppleClientSecretSigner.mint)
+    assert callable(AppleClientSecretSigner.for_client)
+
+    jwks_provider = CachedJWKSProvider(entries=[source], fetcher=fetcher)
+    native_only_apple = AppleOAuthProvider(client_id="com.example.ios", jwks=jwks_provider)
+    assert callable(native_only_apple.verify_identity_token)
+    assert callable(native_only_apple.exchange_native)
+    with pytest.raises((ValueError, ImproperlyConfiguredException)):
+        OAuthProviderRegistration.apple(
+            provider=native_only_apple,
+            redirect_uri="https://app.example.com/auth/oauth/apple/callback",
+        )
+
+    assert "exchange_authorization_code" in dir(OAuthProviderClient)
+    assert "response_modes" in dir(OAuthLifecycleService)
+    assert "response_mode" in inspect.signature(OAuthConfig).parameters
+    form_cb = OAuthFormPostCallback(state="state-secret", code="code-secret")
+    assert "state-secret" not in repr(form_cb)
+    assert "code-secret" not in repr(form_cb)
+    cookie = oauth_binding_cookie("binding-token", samesite="none")
+    assert cookie.samesite == "none"
+
+    idp_base = "https://idp.example.com"
+    with pytest.raises((ValueError, ImproperlyConfiguredException)):
+        OAuthEndpointConfig(
+            name="public-no-pkce",
+            client_id="cid",
+            client_secret=None,
+            client_auth=OAuthClientAuth.NONE,
+            authorization_endpoint=f"{idp_base}/authorize",
+            token_endpoint=f"{idp_base}/token",
+            revocation_endpoint=None,
+            allowed_scopes=frozenset({"openid"}),
+            required_scopes=frozenset({"openid"}),
+            use_pkce=False,
+        )
+
+    untyped_cfg = JWTValidationConfig(
+        issuer="https://auth.example.com",
+        audiences=frozenset({"https://api.example.com"}),
+        algorithms=frozenset({"RS256"}),
+        access_token_profile=True,
+        allow_missing_token_type=True,
+    )
+    assert untyped_cfg.allow_missing_token_type is True
+    with pytest.raises(ImproperlyConfiguredException):
+        JWTValidationConfig(
+            issuer="https://auth.example.com",
+            audiences=frozenset({"https://api.example.com"}),
+            algorithms=frozenset({"RS256"}),
+            access_token_profile=False,
+            allow_missing_token_type=True,
+        )
+
+    selector = BearerSlotSelector(issuers=frozenset({"https://auth.example.com"}), allow_missing_token_type=True)
+    assert selector.allow_missing_token_type is True
+    assert BearerTokenSlot is not None
+    assert CompositeBearerConfig is not None
+    assert callable(request_transport_binding)
+    assert callable(StepUpOAuthAuthorizer.from_step_up_service)

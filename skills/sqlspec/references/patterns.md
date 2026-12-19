@@ -228,7 +228,7 @@ def build_projection(columns: list[str], table: str) -> str:
 
 ## Table Fixtures (`sqlspec.utils.fixtures`)
 
-Load and export per-table `.json` or `.jsonl` (including `.gz`) fixtures with automatic schema-driven type coercion, sparse row normalization, topological `table_order`, `conflict_keys` upserts (accepting a bare column name string or sequence of column names per table), `ignore_unknown_columns=True` for evolved schemas, `exclude_update_columns` to preserve immutable or referenced key columns (such as `["created_at"]`) on conflict updates, `batch_size`, and identity sequence resynchronization (`resync_sequences=True`). Exported JSON strings that look like JSON literals (such as `"true"` or `"[1]"`) round-trip as strings rather than being coerced to booleans or arrays:
+Load and export per-table `.json` or `.jsonl` (including `.gz`) fixtures with automatic schema-driven type coercion, sparse row normalization, topological `table_order`, `conflict_keys` upserts (accepting a bare column name, a sequence of column names for one composite key, or a sequence of alternative unique key sequences such as `(("id",), ("scope_id", "rule_key"))`), `ignore_unknown_columns=True` for evolved schemas, `exclude_update_columns` to preserve immutable or referenced key columns (such as `["created_at"]`) on conflict updates, `batch_size`, and identity sequence resynchronization (`resync_sequences=True`). Multi-key `conflict_keys` execute via dialect-native `MERGE` (PostgreSQL 15+, DuckDB 1.4+, Oracle, MSSQL, Db2, BigQuery, Snowflake), chained `ON CONFLICT` clauses (SQLite 3.35+), or `ON DUPLICATE KEY UPDATE` (MySQL/MariaDB). Exported JSON strings that look like JSON literals (such as `"true"` or `"[1]"`) round-trip as strings rather than being coerced to booleans or arrays:
 
 ```python
 from pathlib import Path
@@ -238,7 +238,11 @@ loaded_counts = await load_table_fixtures_async(
     db_session,
     Path("db/fixtures"),
     table_order=["roles", "users", "order_items"],
-    conflict_keys={"roles": "slug", "users": ["email"], "order_items": ["order_id", "line_no"]},
+    conflict_keys={
+        "roles": "slug",
+        "users": (("id",), ("email",)),
+        "order_items": ["order_id", "line_no"],
+    },
     ignore_unknown_columns=True,
     exclude_update_columns=["created_at"],
     resync_sequences=True,
@@ -270,6 +274,8 @@ from sqlspec.utils.schema import to_schema
 
 model = to_schema(row_dict, schema_type=ParentStruct, normalize_nested=True)
 ```
+
+For hot paths that already hold raw tuple rows plus column names, `sqlspec.utils.schema` also exports compiled tuple-row hydrators (`try_hydrate_tuple_rows`, `try_hydrate_tuple_row`, `try_hydrate_tuple_rows_to_msgspec`, `try_hydrate_tuple_row_to_msgspec`) that construct schema objects without building intermediate row dicts.
 
 ### `create_filter_dependencies` / `SearchFilter` Join Ambiguity
 

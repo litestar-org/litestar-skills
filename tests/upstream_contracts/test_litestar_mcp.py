@@ -1,4 +1,4 @@
-"""Upstream contract tests for litestar-mcp 0.22.3."""
+"""Upstream contract tests for litestar-mcp 0.25.0."""
 
 import asyncio
 import inspect
@@ -21,21 +21,40 @@ from litestar.routes import HTTPRoute
 from litestar.testing import AsyncTestClient, RequestFactory
 from litestar.types import ASGIApp, Receive, Scope, Send
 from litestar_mcp import (
+    A2UI_EXTENSION,
+    A2UI_MIME_TYPE,
     MCP,
     SUPPORTED_PROTOCOL_VERSIONS,
     A2AConfig,
+    A2UIConfig,
     AfterToolCallHook,
     BeforeToolCallHook,
     BridgeConnectionError,
     BridgeMessageTooLargeError,
+    ClientGroup,
+    CodeMode,
+    CodeModeConfig,
+    CompletionRegistry,
+    CompletionResult,
+    Elicit,
+    ElicitationDeclinedError,
+    ElicitationResponse,
+    ErrorHandlingMiddleware,
     FilesystemSkillSource,
+    HeaderForwardingPolicy,
+    IntrospectionTokenVerifier,
+    JWTVerifier,
+    LegacySSEClientTransport,
     LitestarA2A,
     LitestarMCP,
     LitestarMCPError,
+    LocalProvider,
+    LoggingMiddleware,
     MCPBlobResource,
     MCPConfig,
     MCPController,
     MCPInputRequiredResult,
+    MCPMiddleware,
     MCPOptKeys,
     MCPRequestContext,
     MCPRequestStateConfig,
@@ -46,47 +65,143 @@ from litestar_mcp import (
     MCPTaskConfig,
     MCPToolResult,
     MissingDependencyError,
+    MountedServerProvider,
+    Namespace,
+    OAuthAuthConfig,
+    OAuthClientConfig,
+    OAuthClientProvider,
+    OAuthMetadataConfig,
+    OAuthProxyConfig,
+    OpenAPIImportConfig,
+    OpenAPIProvider,
+    OutboundURLPolicy,
     PromptController,
     PromptMessage,
+    ProxyProvider,
+    RateLimitingMiddleware,
+    ReadinessReport,
     RedisRequestStateStore,
     RequestStateRecord,
+    Resolve,
+    ResponseCachingMiddleware,
+    RetryMiddleware,
     Skill,
     SkillController,
     SkillFile,
     SkillIntegrityError,
     SkillSource,
+    StaticTokenVerifier,
+    StdioClientTransport,
+    StreamableHTTPTransport,
+    TelemetryMiddleware,
+    TimingMiddleware,
     Tool,
+    ToolTransform,
+    UISurface,
+    ValidationIssue,
+    VersionFilter,
+    Visibility,
+    a2ui_tool_meta,
+    a2ui_tool_result,
     agent,
     confirm_tool_call,
+    create_proxy,
+    export_aistudio_project,
     get_mcp_request_context,
+    load_client_group,
+    load_mcp_servers_config,
+    mcp_completion,
     mcp_prompt,
     mcp_resource,
     mcp_tool,
     prompt,
     tool,
+    validate_mcp_readiness,
+)
+from litestar_mcp.a2a import (
+    A2UI_A2A_EXTENSION,
+    A2AA2UIConfig,
+    BoundedInMemoryTaskStore,
+    FileUriPolicy,
 )
 from litestar_mcp.a2a import A2AConfig as A2AModuleConfig
 from litestar_mcp.a2a import LitestarA2A as LitestarModuleA2A
+from litestar_mcp.acp import (
+    ACP_PROTOCOL_VERSION,
+    ACPClient,
+    ACPConfig,
+    ACPMCPServerPolicy,
+    ACPProxyConfig,
+    ACPStdioContext,
+    LitestarACP,
+    SubprocessTerminalHandler,
+    WorkspaceFilesystemHandler,
+    create_acp_proxy_controller,
+    run_acp_bridge,
+    run_acp_stdio,
+    run_acp_ws_bridge,
+)
+from litestar_mcp.acp.cli import acp_group
 from litestar_mcp.agent import (
+    DEFAULT_ROUTE,
+    FINISH_TASK_TOOL_NAME,
     Agent,
     AgentChatController,
     AgentGroup,
     AgentRuntime,
+    BufferedSessionStore,
+    ClassifierNode,
+    ContentPart,
     DynamicWorkflow,
+    Edge,
+    FallbackModelProvider,
+    GenerationOptions,
     GoogleGenAIClient,
+    JoinNode,
+    LocalEnvironment,
     MockModelClient,
+    ModelCapabilities,
     ModelDelta,
+    RequestInput,
+    RetryConfig,
+    RouteDecision,
+    ServiceTier,
+    ToolNode,
     TurnBudget,
     TurnRequest,
     WorkflowContext,
     WorkflowEngine,
+    WorkflowEvent,
+    a2a_to_tools,
     agent_to_a2a,
     agent_to_mcp,
     discover_mcp_tools,
     mcp_to_tools,
+    workflow_to_mcp,
 )
 from litestar_mcp.agent import providers as agent_providers
-from litestar_mcp.agent.sessions import LitestarStoreSessionStore, MemorySessionStore
+from litestar_mcp.agent.bridges import acp as acp_bridges
+from litestar_mcp.agent.bridges.acp import acp_to_a2a, acp_to_tools
+from litestar_mcp.agent.classifiers import (
+    Binary,
+    Choice,
+    GeminiDecisionsClassifier,
+    LlmClassifier,
+    OpenAIDecisionsClassifier,
+    RefusalAnswer,
+    Score,
+    TypesafeDecisionsClassifier,
+)
+from litestar_mcp.agent.hooks import (
+    ClassifierToolGate,
+    CompactionHook,
+    ContextFilterHook,
+    ModelConsultTool,
+    OutputScreeningHook,
+    ReflectAndRetryHook,
+    ToolCallIntegrityHook,
+)
+from litestar_mcp.agent.sessions import LitestarStoreSessionStore, MemorySessionStore, SessionSnapshot
 from litestar_mcp.agent.spec import TRANSFER_TOOL_NAME
 from litestar_mcp.core.context import ToolContext
 from litestar_mcp.core.observability import (
@@ -98,14 +213,28 @@ from litestar_mcp.core.observability import (
     TelemetryConfig,
 )
 from litestar_mcp.core.schema_builder import generate_schema_for_handler
+from litestar_mcp.core.sse import MCP_SUBSCRIPTION_BROKER_CHANNEL, SubscriptionManager
 from litestar_mcp.core.tools import ToolArgumentError
+from litestar_mcp.core.typing import ASYNCAPI_INSTALLED, ASYNCAPI_OPT_KEY
 from litestar_mcp.mcp import skills as skills_module
+from litestar_mcp.mcp.auth import (
+    MCPOAuthMiddleware,
+    OAuthProxyService,
+    github_oauth_provider,
+    google_oauth_provider,
+    oidc_provider,
+)
 from litestar_mcp.mcp.bridge import run_stdio_streamable_http_bridge
 from litestar_mcp.mcp.cli import mcp_group
 from litestar_mcp.mcp.client import MCPStreamableHTTPClient, mcp_request_headers, prepare_mcp_request
 from litestar_mcp.mcp.executor import execute_tool
+from litestar_mcp.mcp.openapi_import import import_openapi
+from litestar_mcp.mcp.providers import ScopedProvider
 from litestar_mcp.mcp.registry import ResourceTemplate, infer_http_method_annotations
-from litestar_mcp.mcp.skills import SKILL_URI_PREFIX, SkillCatalog
+from litestar_mcp.mcp.skills import SKILL_URI_PREFIX, SkillCatalog, load_skill_from_markdown
+from litestar_mcp.mcp.transports import LitestarStoreOAuthTokenStorage, MemoryOAuthTokenStorage
+from litestar_mcp.mcp.ui.aistudio import inspect_app_for_aistudio
+from litestar_mcp.mcp.ui.builder import Button, CallMcpToolAction, Card, Text, register_dual_ui_surface
 from litestar_mcp.queues import (
     AgentRegistry,
     DurableWorkflowEngine,
@@ -152,9 +281,9 @@ class _CustomInjectMarker:
 
 
 def test_litestar_mcp_0160_upstream_contract() -> None:
-    """Verify litestar-mcp 0.22.3 public API surface, config defaults, skills, A2A, signatures, and wire aliases."""
-    assert version("litestar-mcp") == "0.22.3"
-    assert version("a2a-sdk") == "1.4.0"
+    """Verify litestar-mcp 0.25.0 public API surface, config defaults, skills, A2A, signatures, and wire aliases."""
+    assert version("litestar-mcp") == "0.25.0"
+    assert version("a2a-sdk") == "1.4.1"
     assert "2025-11-25" in SUPPORTED_PROTOCOL_VERSIONS
 
     config = MCPConfig()
@@ -518,7 +647,7 @@ def test_litestar_mcp_0160_controllers_universal_di_and_reserved_kwargs() -> Non
 def test_litestar_mcp_0160_agent_runtime_workflow_and_bridges() -> None:
     """Verify Agent, AgentGroup, AgentRuntime, GoogleGenAIClient defaults, DynamicWorkflow, and MCP/A2A bridges."""
     genai_sig = inspect.signature(GoogleGenAIClient.__init__)
-    assert genai_sig.parameters["model"].default == "gemini-3.8-flash"
+    assert genai_sig.parameters["model"].default == "gemini-4-hydrogen"
     assert "http_client" in genai_sig.parameters
 
     async def _fetch_order_status(order_id: str) -> dict[str, str]:
@@ -718,7 +847,7 @@ async def test_litestar_mcp_0210_host_and_structured_content() -> None:
     """Verify allowed_hosts HTTP 403 enforcement and automatic structuredContent emission for dict tool results."""
 
     @post("/ping", mcp_tool="ping_tool", sync_to_thread=False)
-    def ping_tool(message: str) -> dict[str, str]:
+    def ping_tool(message: Annotated[str, QueryParameter()]) -> dict[str, str]:
         return {"echo": message}
 
     app = Litestar(
@@ -994,3 +1123,229 @@ async def test_litestar_mcp_022x_confirm_tool_call_meta_and_standalone_json_body
         )
         assert response.status_code == 200
         assert response.json()["result"]["structuredContent"] == {"tag": "ops", "limit": 5, "labels": []}
+
+
+def test_litestar_mcp_023_to_025_contracts() -> None:
+    """Verify 0.23.0-0.25.0 OAuth, middleware, ACP, A2UI, composition, clients, classifiers, hooks, and workflows."""
+    mcp_commands = set(cast("dict[str, Any]", getattr(mcp_group, "commands", {})).keys())
+    assert {
+        "bridge",
+        "dev",
+        "export-aistudio",
+        "export-tool-spec",
+        "inspect",
+        "install",
+        "list-resources",
+        "list-skills",
+        "list-tools",
+        "run",
+        "stdio",
+        "validate",
+    } <= mcp_commands
+    acp_commands = set(cast("dict[str, Any]", getattr(acp_group, "commands", {})).keys())
+    assert {"bridge", "stdio"} <= acp_commands
+
+    cfg = MCPConfig()
+    for field_name in ("a2ui", "oauth", "completions", "middleware", "telemetry", "providers", "transforms"):
+        assert hasattr(cfg, field_name)
+    assert MCPTaskConfig().max_tasks_per_owner == 1024
+    assert MCPSkillsConfig(paths=[Path("skills")]).exclude_skills == frozenset()
+    assert MCPOptKeys().version == "mcp_version"
+    assert MCPOptKeys().tool_version == "mcp_tool_version"
+    assert MCPOptKeys().resource_version == "mcp_resource_version"
+    assert MCPOptKeys().prompt_version == "mcp_prompt_version"
+    assert "version" in inspect.signature(mcp_tool).parameters
+    assert "version" in inspect.signature(mcp_resource).parameters
+    assert "version" in inspect.signature(mcp_prompt).parameters
+    assert callable(LitestarMCP.mount)
+    assert callable(LitestarMCP.add_provider)
+    assert callable(LitestarMCP.add_transform)
+    assert callable(MCP.from_openapi)
+    assert callable(MCP.mount)
+    assert callable(MCP.completion)
+
+    assert ACP_PROTOCOL_VERSION == 1
+    assert isinstance(ACPConfig(), ACPConfig)
+    assert isinstance(ACPMCPServerPolicy(), ACPMCPServerPolicy)
+    acp_symbols: tuple[object, ...] = (
+        LitestarACP,
+        ACPClient,
+        ACPProxyConfig,
+        ACPStdioContext,
+        WorkspaceFilesystemHandler,
+        SubprocessTerminalHandler,
+        create_acp_proxy_controller,
+        run_acp_stdio,
+        run_acp_bridge,
+        run_acp_ws_bridge,
+        acp_bridges.__dict__["agent_to_acp"],
+        acp_to_tools,
+        acp_to_a2a,
+    )
+    assert all(sym is not None for sym in acp_symbols)
+
+    for oauth_sym in (
+        OAuthAuthConfig,
+        OAuthMetadataConfig,
+        JWTVerifier,
+        IntrospectionTokenVerifier,
+        StaticTokenVerifier,
+        OAuthProxyConfig,
+        OAuthProxyService,
+        MCPOAuthMiddleware,
+        github_oauth_provider,
+        google_oauth_provider,
+        oidc_provider,
+    ):
+        assert oauth_sym is not None
+
+    for mw_cls in (
+        MCPMiddleware,
+        ErrorHandlingMiddleware,
+        LoggingMiddleware,
+        RateLimitingMiddleware,
+        ResponseCachingMiddleware,
+        RetryMiddleware,
+        TelemetryMiddleware,
+        TimingMiddleware,
+    ):
+        assert issubclass(mw_cls, MCPMiddleware)
+    assert callable(SpanManager.configure_tracer)
+    assert callable(validate_mcp_readiness)
+    assert ReadinessReport is not None
+    assert ValidationIssue is not None
+
+    assert A2UI_EXTENSION == "org.a2ui/ui"
+    assert A2UI_MIME_TYPE == "application/a2ui+json"
+    assert A2UI_A2A_EXTENSION is not None
+    assert isinstance(A2UIConfig(), A2UIConfig)
+    assert isinstance(A2AA2UIConfig(), A2AA2UIConfig)
+    surface = UISurface(
+        "health",
+        root=Card(
+            id="card-1",
+            title="Health",
+            children=(
+                Text(id="t1", text="OK"),
+                Button(id="b1", label="Refresh", action=CallMcpToolAction(name="ping")),
+            ),
+        ),
+    )
+    assert surface.to_a2ui_messages()
+    assert callable(a2ui_tool_meta)
+    assert callable(a2ui_tool_result)
+    assert callable(register_dual_ui_surface)
+    assert callable(export_aistudio_project)
+    assert callable(inspect_app_for_aistudio)
+
+    for comp_sym in (
+        LocalProvider,
+        MountedServerProvider,
+        ProxyProvider,
+        ScopedProvider,
+        Namespace,
+        ToolTransform,
+        Visibility,
+        VersionFilter,
+        CodeMode,
+        CodeModeConfig,
+        OutboundURLPolicy,
+        HeaderForwardingPolicy,
+        create_proxy,
+        OpenAPIProvider,
+        OpenAPIImportConfig,
+        import_openapi,
+        StreamableHTTPTransport,
+        StdioClientTransport,
+        LegacySSEClientTransport,
+        ClientGroup,
+        OAuthClientConfig,
+        OAuthClientProvider,
+        MemoryOAuthTokenStorage,
+        LitestarStoreOAuthTokenStorage,
+        load_mcp_servers_config,
+        load_client_group,
+        mcp_completion,
+        CompletionRegistry,
+        CompletionResult,
+        Elicit,
+        Resolve,
+        ElicitationDeclinedError,
+        ElicitationResponse,
+        load_skill_from_markdown,
+        SubscriptionManager,
+        MCP_SUBSCRIPTION_BROKER_CHANNEL,
+        ASYNCAPI_OPT_KEY,
+    ):
+        assert comp_sym is not None
+    assert isinstance(ASYNCAPI_INSTALLED, bool)
+
+    assert inspect.signature(agent_providers.GoogleProvider.__init__).parameters["model"].default == "gemini-4-hydrogen"
+    assert (
+        inspect.signature(agent_providers.AnthropicProvider.__init__).parameters["model"].default == "claude-sonnet-5-5"
+    )
+    assert (
+        inspect.signature(agent_providers.BedrockProvider.__init__).parameters["model"].default
+        == "global.anthropic.claude-sonnet-5-5"
+    )
+    assert inspect.signature(agent_providers.OpenAIProvider.__init__).parameters["model"].default == "gpt-6.2-sol"
+    assert (
+        inspect.signature(agent_providers.OpenRouterProvider.__init__).parameters["model"].default
+        == "google/gemini-4-hydrogen"
+    )
+    assert inspect.signature(agent_providers.OllamaProvider.__init__).parameters["model"].default == "gemma4"
+
+    assert inspect.signature(GeminiDecisionsClassifier.__init__).parameters["model"].default == "gemini-decision-2"
+    assert inspect.signature(OpenAIDecisionsClassifier.__init__).parameters["model"].default == "gpt-6-luna"
+    assert inspect.signature(TypesafeDecisionsClassifier.__init__).parameters["model"].default == "jev-latest"
+    for agent_sym in (
+        Choice,
+        Binary,
+        Score,
+        RefusalAnswer,
+        LlmClassifier,
+        ServiceTier,
+        ModelCapabilities,
+        GenerationOptions,
+        FallbackModelProvider,
+        FINISH_TASK_TOOL_NAME,
+        ContentPart,
+        ClassifierToolGate,
+        CompactionHook,
+        ContextFilterHook,
+        ModelConsultTool,
+        OutputScreeningHook,
+        ReflectAndRetryHook,
+        ToolCallIntegrityHook,
+        BufferedSessionStore,
+        SessionSnapshot,
+        LocalEnvironment,
+        Edge,
+        DEFAULT_ROUTE,
+        RouteDecision,
+        ClassifierNode,
+        JoinNode,
+        ToolNode,
+        RetryConfig,
+        RequestInput,
+        WorkflowEvent,
+        a2a_to_tools,
+        workflow_to_mcp,
+        BoundedInMemoryTaskStore,
+        FileUriPolicy,
+    ):
+        assert agent_sym is not None
+
+    assert {"mode", "input_schema", "output_schema", "generation_options"} <= set(
+        inspect.signature(Agent.__init__).parameters
+    )
+    assert callable(Agent.as_tool)
+    assert "delegation_mode" in inspect.signature(AgentGroup.__init__).parameters
+    assert "mode" in inspect.signature(agent_to_mcp).parameters
+    assert callable(DynamicWorkflow.add_edge)
+    assert callable(DynamicWorkflow.add_routes)
+    assert callable(WorkflowEngine.resume_run)
+    assert callable(WorkflowEngine.stream_run)
+    assert callable(DurableWorkflowEngine.resume)
+    assert callable(DurableWorkflowEngine.cancel)
+    assert {"a2ui", "file_uri_policy", "max_tasks", "task_ttl_seconds"} <= set(A2AConfig.__dataclass_fields__)

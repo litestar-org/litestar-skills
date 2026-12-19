@@ -1,9 +1,30 @@
 # Integrations
 
-Autowire 0.2.0 runs integrations after controller and listener discovery and
-before those components are registered on `AppConfig`.
+Autowire 0.3.0 runs explicit and auto-detected integrations after controller
+and listener discovery and before those components are registered on
+`AppConfig`. Controllers or listeners appended to `AutowireContext` by an
+integration are registered even when `discover_controllers=False` or
+`discover_listeners=False`.
 
-## Select an integration
+## Select or auto-detect integrations
+
+`AutowireConfig.detect_integrations` defaults to `True`, invoking
+`litestar_autowire.integrations.detect_integrations(context)` after explicit
+integrations (skipping any built-in already listed in `config.integrations`):
+
+- **`DishkaIntegration.detect(context)`**: returns `False` when
+  `context.router_class is not None` or `"dishka" not in sys.modules`. Inspects
+  raw `fn.__annotations__` only (never imports Dishka), skips handlers with
+  `__dishka_injected__`, and matches `"FromDishka"` / `"FromComponent"` strings
+  or `Annotated[...]` metadata from `dishka*` modules.
+- **`QueuesIntegration.detect(context)`**: returns `False` when
+  `domain_packages` or `task_modules` is empty or any domain root fails to
+  resolve. Checks `context.app_config.plugins` for any plugin with an MRO class
+  named `"QueuePlugin"` from `litestar_queues*` (visible regardless of plugin
+  order).
+
+Set `detect_integrations=False` to disable automatic detection. Detected
+integrations are included in the deferred startup log (`log_discovered=True`).
 
 `AutowireConfig.integrations` accepts:
 
@@ -52,7 +73,8 @@ class AuditIntegration:
 | `loaded_task_count` | Integer count reported by loader integrations |
 
 `context.task_count` combines unique queue task names and loader counts.
-`context.record_task_count(count)` rejects negative counts with `ValueError`.
+`context.record_task_count(count)` rejects `bool` and non-`int` values with
+`TypeError`, and negative counts with `ValueError`.
 
 Malformed custom objects raise `TypeError` unless they expose a non-empty
 string `name` and callable `on_autowire`. Duplicate names and built-in-name
@@ -89,8 +111,9 @@ startup task count; `bool` is intentionally ignored.
 
 Precise loader failures:
 
-- Empty `name`: `ValueError`.
-- Malformed dotted callable: `ValueError`.
+- Empty or whitespace-only `name`: `ValueError`.
+- Empty/whitespace-only string `loader` or non-callable non-`str` `loader`: `ValueError` / `TypeError`.
+- Malformed or relative dotted callable (such as `.mod:fn` or empty attribute segment): `ValueError`.
 - Missing callable module: `ValueError`.
 - Missing attribute: `ValueError`.
 - Resolved non-callable attribute: `TypeError`.
@@ -98,8 +121,11 @@ Precise loader failures:
 
 ## Router classes and Dishka
 
-Set `router_class=Router` for standard Litestar router wrapping. When at least
-one controller is discovered, Autowire constructs the selected class with:
+Set `router_class=Router` for standard Litestar router wrapping. When
+`router_class=None` and either `before_request` or `after_response` is set,
+Autowire automatically wraps discovered controllers in `litestar.Router` (or
+`DishkaRouter` if Dishka was enabled or detected first). When at least one
+controller is discovered, Autowire constructs the selected class with:
 
 ```python
 router_class(
@@ -213,23 +239,17 @@ config = AutowireConfig(
 )
 ```
 
-Install `litestar-autowire[queues]`. For each configured root and task module
-name, Autowire calls:
-
-```python
-litestar_queues.discover_tasks(
-    package_name,
-    subpackage=module_name,
-    force_reload=force_reload_tasks,
-)
-```
+Install `litestar-autowire[queues]`. When no feature filter is configured,
+Autowire calls `litestar_queues.discover_tasks(package_name, subpackage=module_name, force_reload=force_reload_tasks)` for each configured root and task module name. When feature filtering is active (`include_features`, `exclude_features`, or `feature_filter`), `QueuesIntegration` hands `context.feature_packages` into `discover_queue_tasks(..., include_features=context.feature_packages)` without re-evaluating `feature_filter`, walking only allowed child packages via `litestar_queues.load_task_modules` and `litestar_queues.get_task_registry` (raising `RuntimeError` if those helpers are missing).
 
 The integration imports task modules and records returned task names. It does
 not configure `QueuePlugin`, queue storage, execution, workers, schedules, or
 task results.
 
 A missing Queues extra raises `RuntimeError`. An installed
-`litestar_queues` without `discover_tasks()` also raises `RuntimeError`.
+`litestar_queues` without `discover_tasks()` (unfiltered) or
+`load_task_modules()`/`get_task_registry()` (filtered) also raises
+`RuntimeError`.
 
 ## Related references
 
@@ -241,5 +261,5 @@ A missing Queues extra raises `RuntimeError`. An installed
 
 ## Tagged source
 
-- <https://github.com/cofin/litestar-autowire/blob/v0.2.0/litestar_autowire/integrations.py>
-- <https://github.com/cofin/litestar-autowire/blob/v0.2.0/litestar_autowire/config.py>
+- <https://github.com/cofin/litestar-autowire/blob/v0.3.0/litestar_autowire/integrations.py>
+- <https://github.com/cofin/litestar-autowire/blob/v0.3.0/litestar_autowire/config.py>

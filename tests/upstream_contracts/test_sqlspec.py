@@ -9,6 +9,7 @@ from importlib.metadata import version
 from pathlib import Path
 from types import ModuleType
 from typing import Any, cast
+from weakref import WeakKeyDictionary
 
 import msgspec
 import pytest
@@ -68,6 +69,8 @@ from sqlspec.core import (
     StatementCacheHolder,
     StatementConfig,
 )
+from sqlspec.core import cache as sqlspec_cache
+from sqlspec.core.cache import clear_all_caches
 from sqlspec.core.config_runtime import (
     build_postgres_extension_probe_names,
     is_postgres_extension_active,
@@ -151,7 +154,9 @@ from sqlspec.extensions.adk import (
 from sqlspec.extensions.adk.memory.store import BaseSyncADKMemoryStore
 from sqlspec.extensions.adk.store import BaseSyncADKStore
 from sqlspec.extensions.events import (
+    AsyncEventChannel,
     EventRuntimeHints,
+    SyncEventChannel,
     claim_verified,
     lock_clause,
     row_limit_clause,
@@ -169,7 +174,19 @@ from sqlspec.extensions.litestar.providers import (
 from sqlspec.extensions.litestar.store import BaseSQLSpecStore
 from sqlspec.extensions.starlette import SQLSpecTransactionMiddleware
 from sqlspec.loader import SlotDeclaration
+from sqlspec.migrations.checksum import (
+    AuditDirection,
+    ChecksumFormat,
+    ChecksumMatch,
+    DriftSection,
+    MigrationChecksums,
+    canonicalize_python_sections,
+    canonicalize_sql_sections,
+    match_migration_checksums,
+)
+from sqlspec.migrations.commands import AsyncMigrationCommands, SyncMigrationCommands
 from sqlspec.migrations.tracker import AsyncMigrationTracker, SyncMigrationTracker
+from sqlspec.migrations.utils import read_git_ref_migration_files
 from sqlspec.service import SQLSpecAsyncService, SQLSpecSyncService
 from sqlspec.storage import (
     AsyncStoragePipeline,
@@ -197,7 +214,13 @@ from sqlspec.utils.fixtures import (
     load_table_fixtures_async,
     load_table_fixtures_sync,
 )
-from sqlspec.utils.schema import to_schema
+from sqlspec.utils.schema import (
+    to_schema,
+    try_hydrate_tuple_row,
+    try_hydrate_tuple_row_to_msgspec,
+    try_hydrate_tuple_rows,
+    try_hydrate_tuple_rows_to_msgspec,
+)
 
 HAS_DB2 = importlib.util.find_spec("ibm_db") is not None
 
@@ -219,8 +242,8 @@ class UserRow:
 
 
 def test_sqlspec_067_contract() -> None:
-    """Validate sqlspec 0.75.2 core contracts and exported API surface."""
-    assert version("sqlspec") == "0.75.2"
+    """Validate sqlspec 0.76.2 core contracts and exported API surface."""
+    assert version("sqlspec") == "0.76.2"
 
     assert "sqlspec" in inspect.signature(SQLSpecPlugin).parameters
     spec = SQLSpec()
@@ -1278,6 +1301,107 @@ def test_sqlspec_075_contracts() -> None:
     assert importlib.util.find_spec("sqlspec.adapters.pg8000") is not None
     assert importlib.util.find_spec("sqlspec.adapters.pydrda") is not None
     assert importlib.util.find_spec("sqlspec.adapters.databricks") is not None
+
+
+def test_sqlspec_076_contracts(tmp_path: Path) -> None:
+    """Verify sqlspec 0.76.0-0.76.2 checksums, verify/fix CLI, multi-key fixtures, events, cache, and hydration."""
+    for symbol in (
+        AuditDirection,
+        ChecksumFormat,
+        ChecksumMatch,
+        DriftSection,
+        MigrationChecksums,
+    ):
+        assert symbol is not None
+    assert callable(canonicalize_sql_sections)
+    assert callable(canonicalize_python_sections)
+    assert callable(match_migration_checksums)
+    assert callable(read_git_ref_migration_files)
+
+    cli_group = add_migration_commands(get_sqlspec_group())
+    assert "verify" in cli_group.commands
+    verify_opts = {opt for param in cli_group.commands["verify"].params for opt in param.opts}
+    assert {"--strict", "--fail-on-pending", "--against-ref", "--json"}.issubset(verify_opts)
+    upgrade_opts = {opt for param in cli_group.commands["upgrade"].params for opt in param.opts}
+    downgrade_opts = {opt for param in cli_group.commands["downgrade"].params for opt in param.opts}
+    fix_opts = {opt for param in cli_group.commands["fix"].params for opt in param.opts}
+    assert "--no-verify-checksums" in upgrade_opts
+    assert "--no-verify-checksums" in downgrade_opts
+    assert {"--accept-checksums", "--versions"}.issubset(fix_opts)
+
+    assert "down_checksum" in inspect.signature(SyncMigrationTracker.record_migration).parameters
+    assert "down_checksum" in inspect.signature(SyncMigrationTracker.update_checksum).parameters
+    assert hasattr(AsyncEventChannel, "subscribe")
+    assert not hasattr(SyncEventChannel, "subscribe")
+
+    assert isinstance(sqlspec_cache.__dict__["_statement_cache_holders"], WeakKeyDictionary)
+    assert callable(clear_all_caches)
+
+    class HydrateStruct(msgspec.Struct):
+        id: int
+        name: str
+
+    assert callable(try_hydrate_tuple_row)
+    assert callable(try_hydrate_tuple_rows)
+    assert callable(try_hydrate_tuple_row_to_msgspec)
+    assert callable(try_hydrate_tuple_rows_to_msgspec)
+    hydrated_one = try_hydrate_tuple_row_to_msgspec((1, "Ada"), ["id", "name"], HydrateStruct)
+    hydrated_many = try_hydrate_tuple_rows_to_msgspec([(1, "Ada"), (2, "Lin")], ["id", "name"], HydrateStruct)
+    assert hydrated_one == HydrateStruct(id=1, name="Ada")
+    assert hydrated_many == [HydrateStruct(id=1, name="Ada"), HydrateStruct(id=2, name="Lin")]
+
+    sqlspec_root = Path(inspect.getfile(sqlspec_pkg)).resolve().parent
+    duckdb_cfg_src = (sqlspec_root / "adapters" / "duckdb" / "config.py").read_text(encoding="utf-8")
+    sybase_cfg_src = (sqlspec_root / "adapters" / "sybase" / "config.py").read_text(encoding="utf-8")
+    adbc_driver_src = (sqlspec_root / "adapters" / "adbc" / "driver.py").read_text(encoding="utf-8")
+    assert "max_idle_task_connections" in duckdb_cfg_src
+    assert "enable_arrow_ingest" in duckdb_cfg_src
+    assert "enable_lowercase_column_names" in sybase_cfg_src
+    assert "_DUCKDB_ADBC_INGEST_BATCH_SIZE" in adbc_driver_src
+
+    dd_sql_dir = (
+        Path(inspect.getfile(SqliteDriver)).resolve().parents[2] / "data_dictionary" / "dialects" / "sqlite" / "sql"
+    )
+    resolved_tmp = tmp_path.resolve()
+    registry_any: Any = storage_registry
+    instances: dict[Any, Any] = registry_any._instances
+    for directory in (resolved_tmp, dd_sql_dir):
+        instances[directory.as_uri()] = storage_registry.get(directory, backend="local")
+
+    config = SQLSpec().add_config(SqliteConfig(connection_config={"database": ":memory:"}))
+    with config.provide_session() as session:
+        session.execute(
+            "CREATE TABLE rules (id INTEGER PRIMARY KEY, scope_id TEXT NOT NULL, rule_key TEXT NOT NULL, "
+            "label TEXT NOT NULL, UNIQUE (scope_id, rule_key))"
+        )
+        session.execute("INSERT INTO rules (id, scope_id, rule_key, label) VALUES (1, 'global', 'r1', 'v1')")
+        fixture_file = resolved_tmp / "rules.jsonl"
+        fixture_file.write_text(
+            '{"id": 1, "scope_id": "global", "rule_key": "r1", "label": "v2"}\n'
+            '{"id": 2, "scope_id": "global", "rule_key": "r2", "label": "new"}\n',
+            encoding="utf-8",
+        )
+        counts = load_table_fixtures_sync(
+            session,
+            resolved_tmp,
+            tables=["rules"],
+            conflict_keys={"rules": (("id",), ("scope_id", "rule_key"))},
+        )
+        assert counts == {"rules": 2}
+        rows = session.select("SELECT id, rule_key, label FROM rules ORDER BY id")
+        assert rows == [
+            {"id": 1, "rule_key": "r1", "label": "v2"},
+            {"id": 2, "rule_key": "r2", "label": "new"},
+        ]
+
+
+@pytest.mark.parametrize("cmd_cls", [SyncMigrationCommands, AsyncMigrationCommands])
+def test_sqlspec_0762_migration_command_signatures(cmd_cls: type[Any]) -> None:
+    """Verify sync and async migration command classes expose 0.76.x checksum and verify parameters."""
+    assert "verify_checksums" in inspect.signature(cmd_cls.upgrade).parameters
+    assert "verify_checksums" in inspect.signature(cmd_cls.downgrade).parameters
+    assert "against_ref" in inspect.signature(cmd_cls.verify).parameters
+    assert {"accept_checksums", "versions"}.issubset(inspect.signature(cmd_cls.fix).parameters)
 
 
 @pytest.mark.parametrize(
