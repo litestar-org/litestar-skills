@@ -3,8 +3,8 @@ import dataclasses
 import inspect
 from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
-from importlib.metadata import version
-from typing import Any, Literal, cast
+from typing import Any, cast
+from uuid import UUID
 
 import litestar_queues
 import pytest
@@ -16,9 +16,10 @@ from litestar.enums import RequestEncodingType
 from litestar.params import BodyKwarg
 from litestar.testing import AsyncTestClient
 from litestar_queues import (
+    CONFIG_FACTORY_ENV,
+    TASK_ID_ENV,
     CloudRunExecutionConfig,
     CloudTasksExecutionConfig,
-    EventBufferConfig,
     EventDeliveryConfig,
     EventHistoryConfig,
     EventStreamConfig,
@@ -26,6 +27,7 @@ from litestar_queues import (
     InMemoryQueueBackend,
     JobCancelledError,
     KafkaExecutionConfig,
+    MaintenanceCompleteHandler,
     NonRetryableError,
     PubSubExecutionConfig,
     QueueConfig,
@@ -33,35 +35,34 @@ from litestar_queues import (
     QueuedBackgroundTask,
     QueueDispatchError,
     QueuedTaskRecord,
-    QueueEventActor,
-    QueueEventEntityRef,
-    QueueEventLogRecord,
+    QueueEventBufferFull,
     QueueEventsConfig,
-    QueueEventStageSummary,
     QueueMaintenanceConfig,
     QueueMaintenanceService,
     QueueMaintenanceSummary,
     QueuePlugin,
     QueueService,
+    QueueWarning,
     RabbitMQExecutionConfig,
     RetryBackoff,
     ScheduleConfig,
     SqsExecutionConfig,
+    StaleFailureHandler,
     Task,
-    TaskDependencyProvider,
-    TaskDependencyResolver,
+    TaskDependencyGroup,
     TaskExecutionContext,
-    TaskExitCode,
     TaskListPage,
     TaskPayloadProtector,
+    TaskRequest,
     TaskReservation,
+    TaskResult,
     TaskStatus,
     Worker,
     WorkerConfig,
     build_maintenance_route,
-    consume_one,
+    clear_task_registry,
     discover_tasks,
-    get_current_task_context,
+    get_default_service,
     job_cancelled,
     list_execution_backends,
     list_queue_backends,
@@ -70,10 +71,9 @@ from litestar_queues import (
     publish_task_log,
     publish_task_progress,
     require_current_task_context,
-    run_task,
     task,
 )
-from litestar_queues._cli import queues_group
+from litestar_queues import cli as queues_cli
 from litestar_queues.backends.advanced_alchemy import (
     QueueEventHistoryModel,
     QueueEventHistoryModelMixin,
@@ -85,11 +85,15 @@ from litestar_queues.backends.advanced_alchemy import (
     QueueTaskReservationModelMixin,
     SQLAlchemyBackendConfig,
 )
-from litestar_queues.backends.advanced_alchemy.backend import SQLAlchemyBackend
-from litestar_queues.backends.base import BaseQueueBackend, ThreadedHeartbeater
+from litestar_queues.backends.base import (
+    EXTERNAL_DISPATCH_RESERVATION_PREFIX,
+    BaseQueueBackend,
+    ThreadedHeartbeater,
+    is_dispatch_reservation_stale,
+)
 from litestar_queues.backends.ephemeral import EphemeralQueueBackend
-from litestar_queues.backends.redis import RedisBackendConfig, RedisQueueBackend
-from litestar_queues.backends.sqlspec import SQLSpecBackendConfig
+from litestar_queues.backends.redis import RedisBackendConfig
+from litestar_queues.backends.sqlspec import SQLSpecBackendConfig, SQLSpecWorkerWakeupConfig
 from litestar_queues.backends.sqlspec._typing import ADVISORY_LOCK_ADAPTERS
 from litestar_queues.backends.sqlspec.backend import SQLSpecQueueBackend
 from litestar_queues.backends.sqlspec.extension import (
@@ -99,19 +103,11 @@ from litestar_queues.backends.sqlspec.extension import (
     validate_maintenance_coordination,
 )
 from litestar_queues.backends.sqlspec.maintenance import advisory_lock_keys
+from litestar_queues.backends.sqlspec.schema import validate_queue_sqlspec_config
+from litestar_queues.backends.sqlspec.stores._dialects import MySQLQueueStore
 from litestar_queues.backends.sqlspec.typing import MaintenanceCoordinationMode
-from litestar_queues.backends.valkey import ValkeyBackendConfig, ValkeyQueueBackend
-from litestar_queues.events import (
-    EventHistoryExtraColumn,
-    QueueEvent,
-    QueueEventProducer,
-    QueueEventQuery,
-    QueueEventRetentionRule,
-    bind_beat_sink,
-    bind_task_context,
-    create_event_producer,
-)
-from litestar_queues.events._log_records import event_log_record_from_event
+from litestar_queues.backends.valkey import ValkeyBackendConfig
+from litestar_queues.events import QueueEventProducer
 from litestar_queues.execution.cloudtasks.backend import CloudTasksExecutionBackend
 from litestar_queues.execution.cloudtasks.routes import CloudTasksDelivery, build_cloud_tasks_route
 from litestar_queues.integrations.dishka import (
@@ -121,7 +117,6 @@ from litestar_queues.integrations.dishka import (
     get_current_task_container,
 )
 from litestar_queues.observability import ObservabilityConfig
-from litestar_queues.task import clear_task_registry, get_default_service
 from litestar_queues.typing import ASYNCAPI_INSTALLED, asyncapi_message
 
 
@@ -130,147 +125,66 @@ class _GreetingService:
         return f"Hello, {name}"
 
 
-def test_litestar_queues_0120_contract() -> None:
-    """Verify litestar-queues 0.17.0 package metadata, configs, and CLI contract."""
-    assert version("litestar-queues") == "0.17.0"
+def test_litestar_queues_config_backends_and_cli_contract() -> None:
+    """Verify QueueConfig defaults, smart placement, backends, CLI facade, and 0.18-0.21 config contracts."""
+    default_cfg = QueueConfig()
+    assert default_cfg.queue_backend == "ephemeral"
+    assert default_cfg.execution_backend == "local"
+    assert default_cfg.worker == WorkerConfig()
+    assert default_cfg.worker.placement == "server"
+    assert default_cfg.worker.cancel_on_claim_loss is True
+    assert default_cfg.worker.heartbeat_miss_threshold == 2
+    assert default_cfg.worker.threaded_heartbeat is False
+    assert default_cfg.worker.expiry_check_interval == 60.0
+    assert default_cfg.worker.terminal_retention is None
+    assert default_cfg.worker.terminal_check_interval == 300.0
+    assert default_cfg.worker.run_app_lifespan is True
+    assert default_cfg.retry_backoff is None
+    assert default_cfg.decode_arguments is False
+    assert default_cfg.stale_requeue_priority == "preserve"
 
-    config = QueueConfig()
-    assert config.worker == WorkerConfig()
-    assert config.worker.placement == "server"
-    assert config.worker.cancel_on_claim_loss is True
-    assert config.worker.expiry_check_interval == 60.0
-    assert config.worker.terminal_retention is None
-    assert config.worker.terminal_check_interval == 300.0
-    assert config.worker.run_app_lifespan is True
-    assert config.queue_backend == "ephemeral"
-    assert config.execution_backend == "local"
-    assert config.stale_requeue_priority == "preserve"
-    assert {
-        "task_dependency_resolver",
-        "task_dependency_provider",
-        "error_sanitizer",
-        "observability",
-        "stale_requeue_priority",
-    } <= {field.name for field in dataclasses.fields(QueueConfig)}
-
-    assert SQLAlchemyBackendConfig().worker_wakeups is False
-    assert QueueTaskModel is not None
-    assert QueueTaskModelMixin is not None
-    assert QueueEventHistoryModel is not None
-    assert QueueEventHistoryModelMixin is not None
-    assert QueueMaintenanceModel is not None
-    assert QueueMaintenanceModelMixin is not None
-    assert QueueTaskReservationModel is not None
-    assert QueueTaskReservationModelMixin is not None
-    try:
-        from litestar_queues.backends.sqlspec import (
-            SQLSpecBackendConfig,
-            SQLSpecWorkerWakeupConfig,
-        )
-        from litestar_queues.backends.sqlspec.extension import (
-            configure_queue_migration_extension,
-            queue_migration_directory,
-        )
-        from litestar_queues.backends.sqlspec.schema import validate_queue_sqlspec_config
-
-        sqlspec_backend = SQLSpecBackendConfig()
-        assert sqlspec_backend.manage_schema is True
-        assert sqlspec_backend.migration_mode == "reconcile"
-        assert sqlspec_backend.queue_table_name is None
-        assert sqlspec_backend.event_history_table_name is None
-        assert sqlspec_backend.maintenance_table_name is None
-        assert sqlspec_backend.task_reservation_table_name is None
-        assert sqlspec_backend.terminal_ttl is None
-        assert isinstance(sqlspec_backend.worker_wakeups, SQLSpecWorkerWakeupConfig)
-        assert callable(configure_queue_migration_extension)
-        assert callable(validate_queue_sqlspec_config)
-        assert queue_migration_directory().is_dir()
-
-        class _ReplicaStub:
-            is_replica = True
-
-        class _TenantStub:
-            driver_features = {"tenant_strategy": "schema"}
-
-        with pytest.raises(QueueConfigurationError, match="read-replica"):
-            validate_queue_sqlspec_config(_ReplicaStub(), parameter_name="heartbeat_pool_config")
-        with pytest.raises(QueueConfigurationError, match="tenant_strategy"):
-            validate_queue_sqlspec_config(_TenantStub(), parameter_name="SQLSpecBackendConfig.sqlspec")
-    except ImportError:
-        pass
-    assert RedisBackendConfig().worker_wakeups is True
-    assert ValkeyBackendConfig().worker_wakeups is True
-    assert InMemoryQueueBackend is not None
-
-    assert QueueEventsConfig is not None
-    assert QueueMaintenanceConfig is not None
-    maintenance_config = QueueMaintenanceConfig()
-    assert maintenance_config.external_limit == 100
-    assert maintenance_config.event_retention_rules == ()
-    assert maintenance_config.mount_route is False
-    assert maintenance_config.route_path == "/_litestar-queues/maintenance"
-    assert cast("Any", maintenance_config).guards == ()
-    assert maintenance_config.trust_platform_auth is False
-    assert maintenance_config.verify_oidc is False
-    assert maintenance_config.oidc_service_account_email is None
-    assert maintenance_config.oidc_audience is None
-    with pytest.raises(QueueConfigurationError, match="oidc_audience"):
-        QueueMaintenanceConfig(mount_route=True, verify_oidc=True)
-    guarded_maintenance = QueueMaintenanceConfig(
-        mount_route=True,
+    assert QueueConfig(queue_backend="memory").worker.placement == "asgi"
+    assert QueueConfig(execution_backend="immediate").worker.placement == "external"
+    ct_cfg = CloudTasksExecutionConfig(
+        project_id="example-project",
+        location="us-central1",
+        queue_id="default",
+        service_url="https://worker.example.run.app",
+        service_account_email="queues@example-project.iam.gserviceaccount.com",
+        audience="https://worker.example.run.app",
+        mount_route=False,
         verify_oidc=True,
-        oidc_audience="https://worker.example.run.app/_litestar-queues/maintenance",
-        oidc_service_account_email="scheduler@example-project.iam.gserviceaccount.com",
+        opt={"custom_flag": True},
+        overflow_execution_backend="cloudrun",
+        overflow_profiles=("heavy",),
     )
-    assert callable(build_maintenance_route)
-    assert build_maintenance_route(QueueConfig(maintenance=guarded_maintenance)) is not None
-    assert QueueMaintenanceService is not None
-    assert QueueMaintenanceSummary is not None
-    assert ObservabilityConfig is not None
-    assert {"enable_otel", "enable_prometheus", "enable_sqlcommenter"} <= {
-        field.name for field in dataclasses.fields(ObservabilityConfig)
-    }
-    assert EventBufferConfig is not None
-    assert EventDeliveryConfig is not None
-    assert EventStreamConfig is not None
-    assert EventHistoryConfig is not None
-    history_config = EventHistoryConfig()
-    assert history_config.strict is False
-    assert history_config.max_pending == 2000
-    assert history_config.extra_columns == ()
-    assert EventHistoryExtraColumn is not None
-    assert QueueEventActor is not None
-    assert QueueEventEntityRef is not None
-    assert QueueEventLogRecord is not None
-    assert QueueEventProducer is not None
-    assert QueueEventQuery is not None
-    assert QueueEventRetentionRule is not None
-    assert QueueEventStageSummary is not None
-    assert callable(create_event_producer)
-    assert callable(bind_task_context)
-    assert callable(bind_beat_sink)
-    assert callable(get_current_task_context)
-    assert callable(require_current_task_context)
-    assert callable(publish_task_event)
-    assert callable(publish_task_log)
-    assert callable(publish_task_progress)
+    cr_overflow = CloudRunExecutionConfig(project_id="example-project", region="us-central1", job_name="worker-job")
+    ct_queue_cfg = QueueConfig(queue_backend="sqlspec", execution_backend=ct_cfg, execution_backends=(cr_overflow,))
+    assert ct_queue_cfg.worker.placement == "external"
 
-    sample_event = QueueEvent(
-        type="task.progress",
-        scope="task",
-        task_id="task-1",
-        task_name="imports.process",
-        progress_current=50,
-        progress_total=100,
-        progress_percent=50.0,
-        payload={"stage": "importing", "duration_ms": 120.0},
-    )
-    history_record = event_log_record_from_event(sample_event)
-    assert history_record.stage == "importing"
-    assert history_record.duration_ms == 120.0
+    backoff_cfg = QueueConfig(retry_backoff=2.5)
+    assert backoff_cfg.retry_backoff == RetryBackoff(initial_delay=2.5)
+    assert RetryBackoff(initial_delay=1.0, multiplier=2.0, max_delay=30.0, jitter=0.2).jitter == 0.2
+    with pytest.raises(QueueConfigurationError, match="retry_backoff"):
+        QueueConfig(retry_backoff=-1.0)
 
-    record_fields = {field.name for field in dataclasses.fields(QueuedTaskRecord)}
-    assert "dispatch_checked_at" in record_fields
+    assert CONFIG_FACTORY_ENV
+    assert TASK_ID_ENV
+    assert issubclass(QueueWarning, Warning)
+    assert issubclass(QueueEventBufferFull, Exception)
+    assert issubclass(NonRetryableError, Exception)
+    assert issubclass(JobCancelledError, Exception)
+    assert issubclass(QueueDispatchError, Exception)
+    assert callable(non_retryable)
+    assert callable(job_cancelled)
+    assert callable(discover_tasks)
+    assert FinalFailureHandler is not None
+    assert StaleFailureHandler is not None
+    assert MaintenanceCompleteHandler is not None
+    assert QueuedBackgroundTask is not None
+    assert TaskStatus is not None
+    assert isinstance(ASYNCAPI_INSTALLED, bool)
+    assert callable(asyncapi_message)
 
     assert set(list_queue_backends()) == {
         "advanced-alchemy",
@@ -290,7 +204,17 @@ def test_litestar_queues_0120_contract() -> None:
         "rabbitmq",
         "sqs",
     }
-    assert set(queues_group.commands) == {
+    assert {
+        "queues_group",
+        "list_command",
+        "run_command",
+        "run_consumer_command",
+        "run_task_command",
+        "run_maintenance_command",
+        "status_command",
+        "scheduler_health_command",
+    } <= set(queues_cli.__all__)
+    assert set(queues_cli.queues_group.commands) == {
         "list",
         "run",
         "run-consumer",
@@ -300,68 +224,152 @@ def test_litestar_queues_0120_contract() -> None:
         "run-maintenance",
     }
 
+    assert SQLAlchemyBackendConfig().worker_wakeups is False
+    assert SQLAlchemyBackendConfig().model_class is QueueTaskModel
+    assert SQLAlchemyBackendConfig().event_history_model_class is QueueEventHistoryModel
+    assert SQLAlchemyBackendConfig().maintenance_model_class is QueueMaintenanceModel
+    assert SQLAlchemyBackendConfig().task_reservation_model_class is QueueTaskReservationModel
+    assert QueueTaskModelMixin is not None
+    assert QueueEventHistoryModelMixin is not None
+    assert QueueMaintenanceModelMixin is not None
+    assert QueueTaskReservationModelMixin is not None
+    assert RedisBackendConfig().worker_wakeups is True
+    assert ValkeyBackendConfig().worker_wakeups is True
+
+    sqlspec_backend = SQLSpecBackendConfig()
+    assert sqlspec_backend.manage_schema is True
+    assert sqlspec_backend.migration_mode == "reconcile"
+    assert sqlspec_backend.maintenance_coordination == "table"
+    assert sqlspec_backend.native_uuid_id is False
+    assert sqlspec_backend.queue_store_class is None
+    assert isinstance(sqlspec_backend.worker_wakeups, SQLSpecWorkerWakeupConfig)
+    assert MaintenanceCoordinationMode is not None
+    assert DEFAULT_MAINTENANCE_COORDINATION_MODE == "table"
+    assert frozenset({"table", "advisory_lock"}) == VALID_MAINTENANCE_COORDINATION_MODES
+    assert frozenset({"asyncpg", "psycopg", "psqlpy"}) == ADVISORY_LOCK_ADAPTERS
+    assert validate_maintenance_coordination("advisory_lock") == "advisory_lock"
+    assert "maintenance_coordination" in inspect.signature(configure_queue_migration_extension).parameters
+    assert len(advisory_lock_keys("litestar_queues", "maintenance")) == 2
+    assert MySQLQueueStore.supports_native_uuid_id is False
+
+    class _ReplicaStub:
+        is_replica = True
+
+    class _TenantStub:
+        driver_features = {"tenant_strategy": "schema"}
+
+    with pytest.raises(QueueConfigurationError, match="read-replica"):
+        validate_queue_sqlspec_config(_ReplicaStub(), parameter_name="heartbeat_pool_config")
+    with pytest.raises(QueueConfigurationError, match="tenant_strategy"):
+        validate_queue_sqlspec_config(_TenantStub(), parameter_name="SQLSpecBackendConfig.sqlspec")
+
+    assert InMemoryQueueBackend.open_threaded_heartbeater is not BaseQueueBackend.open_threaded_heartbeater
+    assert EphemeralQueueBackend.open_threaded_heartbeater is not BaseQueueBackend.open_threaded_heartbeater
+    assert SQLSpecQueueBackend.open_threaded_heartbeater is not BaseQueueBackend.open_threaded_heartbeater
+    heartbeater = InMemoryQueueBackend().open_threaded_heartbeater()
+    assert isinstance(heartbeater, ThreadedHeartbeater)
+    heartbeater.close()
+
+    assert is_dispatch_reservation_stale(None) is False
+    assert is_dispatch_reservation_stale("exec-ref-1") is False
+    assert is_dispatch_reservation_stale(f"{EXTERNAL_DISPATCH_RESERVATION_PREFIX}0:abc") is True
+
+    for method_name, expected_kw in (
+        ("fail_task", "expected_execution_ref"),
+        ("fail_task", "expected_status"),
+        ("fail_task", "clear_execution_ref"),
+        ("complete_task", "expected_execution_ref"),
+        ("cancel_task", "expected_execution_ref"),
+    ):
+        assert expected_kw in inspect.signature(getattr(BaseQueueBackend, method_name)).parameters
+
+    events_no_channels = QueueEventsConfig(channels=False, delivery=EventDeliveryConfig())
+    assert events_no_channels.channels is False
+    with pytest.raises(QueueConfigurationError, match="channels cannot be False"):
+        QueueEventsConfig(channels=False, stream=EventStreamConfig())
+    assert EventStreamConfig().replay_limit == 0
+    assert {"max_stream_duration", "retry_ms"} <= {f.name for f in dataclasses.fields(EventStreamConfig)}
+    assert {"extra_columns", "strict", "max_pending"} <= {f.name for f in dataclasses.fields(EventHistoryConfig)}
+    assert {"enable_otel", "enable_prometheus", "enable_sqlcommenter", "metric_prefix"} <= {
+        f.name for f in dataclasses.fields(ObservabilityConfig)
+    }
+    for helper in (publish_task_event, publish_task_log, publish_task_progress):
+        assert "strict" in inspect.signature(helper).parameters
+
     assert KafkaExecutionConfig is not None
     assert PubSubExecutionConfig is not None
     assert RabbitMQExecutionConfig is not None
     assert SqsExecutionConfig is not None
-    assert CloudRunExecutionConfig is not None
-    assert CloudTasksExecutionConfig is not None
-    producer_cloud_tasks = CloudTasksExecutionConfig(
-        project_id="example-project",
-        location="us-central1",
-        queue_id="default",
-        service_url="https://worker.example.run.app",
-        service_account_email="queues@example-project.iam.gserviceaccount.com",
-        mount_route=False,
+    assert callable(CloudTasksExecutionBackend.schedule_deferred_wakeup)
+    cr_cfg = CloudRunExecutionConfig(
+        project_id="demo",
+        region="us-central1",
+        job_name="worker",
+        deferred_scheduler="cloudtasks",
     )
-    assert producer_cloud_tasks.mount_route is False
-    consumer_cloud_tasks = CloudTasksExecutionConfig(
-        project_id="example-project",
-        location="us-central1",
-        queue_id="default",
-        service_url="https://worker.example.run.app",
-        service_account_email="queues@example-project.iam.gserviceaccount.com",
+    assert cr_cfg.deferred_scheduler == "cloudtasks"
+    with pytest.raises(QueueConfigurationError):
+        CloudRunExecutionConfig(project_id=" ", region="us-central1", job_name="worker")
+    with pytest.raises(QueueConfigurationError):
+        CloudRunExecutionConfig(
+            project_id="demo",
+            region="us-central1",
+            job_name="worker",
+            extra_env={"QUEUES_TASK_ID": "bad"},
+        )
+
+    route = build_cloud_tasks_route(
+        QueueConfig(
+            queue_backend="sqlspec",
+            worker=WorkerConfig(placement="external"),
+            execution_backend=CloudTasksExecutionConfig(
+                project_id="example-project",
+                location="us-central1",
+                queue_id="default",
+                service_url="https://worker.example.run.app",
+                service_account_email="queues@example-project.iam.gserviceaccount.com",
+                verify_oidc=True,
+            ),
+        )
+    )
+    data_annotation = route.fn.__annotations__["data"]
+    assert data_annotation.__origin__ is CloudTasksDelivery
+    body_meta = data_annotation.__metadata__[0]
+    assert isinstance(body_meta, BodyKwarg)
+    assert body_meta.media_type == RequestEncodingType.JSON
+
+    def _on_complete(summary: QueueMaintenanceSummary, request: Any) -> None:
+        _ = (summary, request)
+
+    derived_maint = cast("Any", QueueMaintenanceConfig).from_cloud_tasks(
+        ct_cfg,
+        stale_after=900,
+        on_maintenance_complete=_on_complete,
+    )
+    assert derived_maint.mount_route is False
+    assert derived_maint.verify_oidc is True
+    assert derived_maint.oidc_audience == "https://worker.example.run.app"
+    assert derived_maint.oidc_service_account_email == "queues@example-project.iam.gserviceaccount.com"
+    assert derived_maint.opt == {"custom_flag": True}
+    assert derived_maint.on_maintenance_complete is _on_complete
+    assert QueueMaintenanceService is not None
+    assert "include_resident_only" in inspect.signature(QueueService.reconcile_external_result).parameters
+    assert ScheduleConfig(task_name="cleanup", interval=60, resident_only=True).resident_only is True
+    with pytest.raises(QueueConfigurationError, match="oidc_audience"):
+        QueueMaintenanceConfig(mount_route=True, verify_oidc=True)
+    guarded_maint = QueueMaintenanceConfig(
+        mount_route=True,
         verify_oidc=True,
+        oidc_audience="https://worker.example.run.app/_litestar-queues/maintenance",
     )
-    assert consumer_cloud_tasks.verify_oidc is True
-    assert callable(QueuePlugin.get_running_service)
-    assert callable(QueuePlugin.open_worker_service)
-    assert callable(QueuePlugin.standalone_app_lifespan)
-    assert isinstance(QueueService.is_open, property)
-    empty_page = TaskListPage(items=[], limit=10, offset=0, total=25)
-    assert empty_page.has_more is True
-    last_page = TaskListPage(items=[], limit=10, offset=25, total=25)
-    assert last_page.has_more is False
+    assert build_maintenance_route(QueueConfig(maintenance=guarded_maint)) is not None
 
-    assert issubclass(NonRetryableError, Exception)
-    assert issubclass(JobCancelledError, Exception)
-    assert issubclass(QueueConfigurationError, Exception)
-    assert issubclass(QueueDispatchError, Exception)
-    assert callable(non_retryable)
-    assert callable(job_cancelled)
-    assert callable(task)
-    assert callable(discover_tasks)
-    assert callable(consume_one)
-    assert callable(run_task)
-    assert Task is not None
-    assert TaskDependencyProvider is not None
-    assert TaskDependencyResolver is not None
-    assert TaskExecutionContext is not None
-    assert TaskExitCode is not None
-    assert TaskReservation is not None
-    assert TaskStatus is not None
-    assert Worker is not None
-    assert QueuedBackgroundTask is not None
-    assert ScheduleConfig is not None
-    assert RetryBackoff is not None
-    assert QueuePlugin is not None
-    assert QueueService is not None
-
-    enqueue_sig = inspect.signature(QueueService.enqueue)
-    keyword_only_params = {
-        name for name, param in enqueue_sig.parameters.items() if param.kind == inspect.Parameter.KEYWORD_ONLY
+    enqueue_kw_only = {
+        name
+        for name, param in inspect.signature(QueueService.enqueue).parameters.items()
+        if param.kind == inspect.Parameter.KEYWORD_ONLY
     }
-    assert keyword_only_params == {
+    assert {
         "scheduled_at",
         "run_after",
         "expires_in",
@@ -370,6 +378,7 @@ def test_litestar_queues_0120_contract() -> None:
         "queue",
         "priority",
         "retries",
+        "retry_backoff",
         "timeout",
         "execution_backend",
         "execution_profile",
@@ -378,233 +387,330 @@ def test_litestar_queues_0120_contract() -> None:
         "log_success",
         "requeue_on_stale",
         "metadata",
-    }
+    } == enqueue_kw_only
+    assert "dispatch_checked_at" in {f.name for f in dataclasses.fields(QueuedTaskRecord)}
+    assert TaskListPage(items=[], limit=10, offset=0, total=25).has_more is True
+    assert TaskListPage(items=[], limit=10, offset=25, total=25).has_more is False
+    assert callable(QueuePlugin.open_worker_service)
+    assert callable(QueuePlugin.standalone_app_lifespan)
+    assert isinstance(QueueService.is_open, property)
 
 
 @pytest.mark.anyio
-async def test_litestar_queues_enqueue_options_and_immediate_execution() -> None:
-    """Verify Task.__call__, Task.enqueue reserved kwargs, and execution_backend='immediate'."""
-    clear_task_registry()
-    try:
-
-        @task("accounts.sync", queue="accounts", retries=2, timeout=60)
-        async def sync_account(account_id: str, *, user_tag: str = "standard") -> dict[str, str]:
-            return {"account_id": account_id, "user_tag": user_tag}
-
-        direct_result = await sync_account("acc-direct", user_tag="inline")
-        assert direct_result == {"account_id": "acc-direct", "user_tag": "inline"}
-        assert get_default_service() is None
-
-        fallback_handle = await sync_account.enqueue(
-            "acc-fallback",
-            priority=7,
-            description="fallback-run",
-            metadata={"origin": "unit-test"},
-            user_tag="vip",
-        )
-        assert fallback_handle.status == "completed"
-        assert fallback_handle.result == {"account_id": "acc-fallback", "user_tag": "vip"}
-        assert fallback_handle.record is not None
-        assert fallback_handle.record.priority == 7
-        assert fallback_handle.record.kwargs == {"user_tag": "vip"}
-        assert fallback_handle.record.metadata["description"] == "fallback-run"
-        assert fallback_handle.record.metadata["origin"] == "unit-test"
-
-        cli_config = QueueConfig(
-            queue_backend="memory",
-            execution_backend="local",
-            worker=WorkerConfig(placement="external"),
-        )
-        async with QueueService(cli_config) as service:
-            cli_handle = await service.enqueue(
-                sync_account,
-                "acc-cli",
-                execution_backend="immediate",
-                user_tag="cli",
-            )
-            await cli_handle.refresh()
-            assert cli_handle.status == "completed"
-            assert cli_handle.result == {"account_id": "acc-cli", "user_tag": "cli"}
-    finally:
-        clear_task_registry()
-
-
-@pytest.mark.anyio
-async def test_litestar_queues_forever_uniqueness_and_reset_identity() -> None:
-    """Verify unique_until='forever' reservations, collision handling, and reset_task_identity."""
+async def test_litestar_queues_tasks_results_retry_decode_and_uniqueness() -> None:
+    """Verify provide_service, decode_arguments, TaskResult helpers, enqueue_many, and uniqueness rules."""
     clear_task_registry()
     try:
         with pytest.raises(ValueError, match="configures both a key and unique_by"):
 
-            @task("invalid.both", key="fixed-key", unique_by="task")
+            @task("invalid.both", key="fixed", unique_by="task")
             async def _both() -> None:
                 pass
 
         with pytest.raises(ValueError, match="without any identity"):
 
             @task("invalid.forever", unique_until="forever")
-            async def _forever_without_identity() -> None:
+            async def _forever() -> None:
                 pass
+
+        @task(name="ids.echo", decode_arguments=True, non_retryable=(ValueError,))
+        async def echo_id(item_id: UUID, *, label: str = "ok") -> dict[str, str]:
+            return {"item_id": str(item_id), "label": label}
+
+        sample_id = UUID("12345678-1234-5678-1234-567812345678")
+        config = QueueConfig(
+            queue_backend="memory",
+            execution_backend="immediate",
+            retry_backoff=RetryBackoff(initial_delay=1.5, jitter=0.1),
+        )
+        assert get_default_service() is None
+        async with config.provide_service() as service:
+            assert get_default_service() is service
+            assert service.is_open is True
+
+            handle: TaskResult[dict[str, str]] = await echo_id.enqueue(
+                str(sample_id),
+                label="typed",
+                priority=5,
+                retry_backoff=0,
+            )
+            await handle.refresh()
+            assert handle.is_terminal is True
+            assert handle.result_as(dict) == {"item_id": str(sample_id), "label": "typed"}
+            assert handle.record is not None
+            assert handle.record.priority == 5
+            assert handle.record.kwargs == {"label": "typed"}
+
+            bad_handle = await service.enqueue(echo_id, "not-a-uuid")
+            await bad_handle.refresh()
+            assert bad_handle.status == "failed"
+
+            many_records = await service.enqueue_many(
+                [TaskRequest(task_name="ids.echo", args=(str(sample_id),), key="batch:1")]
+            )
+            assert len(many_records) == 1
+            found = await service.get_task_by_key("batch:1")
+            assert found is not None
+            assert found.id == many_records[0].id
+        assert get_default_service() is None
 
         invocations: list[str] = []
 
         @task("bootstrap.seed", key="bootstrap:seed:v1", unique_until="forever")
-        async def seed_database(region: str) -> str:
+        async def seed(region: str) -> str:
             invocations.append(region)
             return f"seeded:{region}"
 
-        config = QueueConfig(
-            queue_backend="memory",
-            execution_backend="immediate",
-            worker=WorkerConfig(placement="external"),
-        )
         async with QueueService(config) as service:
-            first = await service.enqueue(seed_database, "us-central1")
-            await first.refresh()
-            assert first.status == "completed"
-            assert first.result == "seeded:us-central1"
-            assert invocations == ["us-central1"]
-
+            first = await service.enqueue(seed, "us-central1")
             reservation = await service.get_task_identity("bootstrap:seed:v1")
             assert isinstance(reservation, TaskReservation)
             assert reservation.task_id == first.id
-
-            second = await service.enqueue(seed_database, "europe-west1")
+            second = await service.enqueue(seed, "europe-west1")
             assert second.id == first.id
             assert invocations == ["us-central1"]
-
             assert await service.reset_task_identity("bootstrap:seed:v1") is True
-            assert await service.get_task_identity("bootstrap:seed:v1") is None
-
-            third = await service.enqueue(seed_database, "europe-west1")
-            await third.refresh()
+            third = await service.enqueue(seed, "europe-west1")
             assert third.id != first.id
-            assert third.status == "completed"
-            assert third.result == "seeded:europe-west1"
             assert invocations == ["us-central1", "europe-west1"]
     finally:
         clear_task_registry()
 
 
 @pytest.mark.anyio
-async def test_litestar_queues_cooperative_cancellation_and_dependencies() -> None:
-    """Verify dependency resolver vs provider mutual exclusivity and cooperative task cancellation."""
+async def test_litestar_queues_di_dishka_channels_protector_and_cancellation() -> None:
+    """Verify TaskDependencyGroup, Dishka integration, Channels ownership, payload sealing, and cancellation."""
     clear_task_registry()
     try:
-
-        async def _resolver(
-            task: Task[Any, Any],
-            record: QueuedTaskRecord,
-            context: TaskExecutionContext,
-        ) -> Mapping[str, object]:
-            if "injected" not in task.signature.parameters:
-                return {}
-            return {"injected": f"resolved:{record.task_name}:{context.attempt}:{task.name}"}
-
-        closed_attempts: list[str] = []
+        events: list[str] = []
 
         @asynccontextmanager
-        async def _provider(
-            task: Task[Any, Any],
-            record: QueuedTaskRecord,
-            context: TaskExecutionContext,
+        async def _first(
+            task_obj: Task[Any, Any], record: QueuedTaskRecord, context: TaskExecutionContext
         ) -> AsyncGenerator[Mapping[str, object], None]:
+            _ = (task_obj, record, context)
+            events.append("enter:first")
             try:
-                if "injected" in task.signature.parameters:
-                    yield {"injected": f"provided:{task.name}:{context.attempt}"}
-                else:
-                    yield {}
+                yield {"shared": "first", "only_first": "a"}
             finally:
-                closed_attempts.append(str(record.id))
+                events.append("exit:first")
+
+        @asynccontextmanager
+        async def _second(
+            task_obj: Task[Any, Any], record: QueuedTaskRecord, context: TaskExecutionContext
+        ) -> AsyncGenerator[Mapping[str, object], None]:
+            _ = (task_obj, record, context)
+            events.append("enter:second")
+            try:
+                yield {"shared": "second"}
+            finally:
+                events.append("exit:second")
+
+        group = TaskDependencyGroup(cast("Any", [_first, _second]))
+
+        @task("group.check")
+        async def check_group(
+            value: str, _task_context: TaskExecutionContext, *, shared: str = "", only_first: str = ""
+        ) -> tuple[str, str, str, str]:
+            return (value, shared, only_first, _task_context.task_name)
+
+        group_cfg = QueueConfig(
+            queue_backend="memory",
+            execution_backend="immediate",
+            task_dependency_provider=group,
+        )
+        async with QueueService(group_cfg) as service:
+            res = await service.enqueue(check_group, "x")
+            await res.refresh()
+            assert res.result == ("x", "second", "a", "group.check")
+        assert events == ["enter:first", "enter:second", "exit:second", "exit:first"]
+
+        async def _resolver(
+            task_obj: Task[Any, Any], record: QueuedTaskRecord, context: TaskExecutionContext
+        ) -> Mapping[str, object]:
+            _ = (task_obj, record, context)
+            return {}
 
         with pytest.raises(QueueConfigurationError, match="task_dependency_resolver and task_dependency_provider"):
             QueueConfig(
                 queue_backend="memory",
-                worker=WorkerConfig(placement="external"),
                 task_dependency_resolver=_resolver,
-                task_dependency_provider=_provider,
+                task_dependency_provider=group,
             )
 
-        @task("deps.check")
-        async def check_dep(value: str, *, injected: str = "") -> str:
-            return f"{value}|{injected}"
+        observed_context: list[tuple[bool, bool, bool]] = []
 
-        resolver_config = QueueConfig(
-            queue_backend="memory",
-            execution_backend="immediate",
-            worker=WorkerConfig(placement="external"),
-            task_dependency_resolver=_resolver,
+        @task("dishka.greet", unique_by="arguments", unique_until="terminal")
+        async def greet(name: str, *, service: FromDishka["_GreetingService"]) -> str:
+            observed_context.append(
+                (
+                    get_current_task_container() is not None,
+                    get_current_app_container() is not None,
+                    callable(getattr(service, "format", None)),
+                )
+            )
+            return service.format(name)
+
+        dishka_deps = DishkaTaskDependencyProvider(scope=Scope.REQUEST)
+        assert dishka_deps.dependency_parameter_names(greet) == frozenset({"service"})
+        plugin = QueuePlugin(QueueConfig(queue_backend="memory", task_dependency_provider=dishka_deps))
+        services = Provider()
+        services.provide(_GreetingService, scope=Scope.APP)
+        app_container = make_async_container(services, QueueServiceProvider(plugin))
+        app = Litestar(plugins=[plugin])
+        app.state["dishka_container"] = app_container
+        try:
+            async with AsyncTestClient(app=app):
+                running = plugin.get_running_service()
+                with pytest.raises(TypeError, match="service"):
+                    await running.enqueue(greet, "Ada", service=_GreetingService())
+                async with app_container(scope=Scope.REQUEST) as req_container:
+                    assert await req_container.get(QueueService) is running
+                    assert isinstance(await req_container.get(QueueEventProducer), QueueEventProducer)
+                done = await running.enqueue(greet, "Ada", execution_backend="immediate")
+                await done.refresh()
+                assert done.status == "completed"
+                assert done.result == "Hello, Ada"
+                assert observed_context == [(True, True, True)]
+        finally:
+            await app_container.close()
+
+        startup_calls = 0
+        shutdown_calls = 0
+
+        class _CountingChannelsBackend(MemoryChannelsBackend):
+            async def on_startup(self) -> None:
+                nonlocal startup_calls
+                startup_calls += 1
+                await super().on_startup()
+
+            async def on_shutdown(self) -> None:
+                nonlocal shutdown_calls
+                shutdown_calls += 1
+                await super().on_shutdown()
+
+        shared_channels = _CountingChannelsBackend()
+        channels_plugin = ChannelsPlugin(backend=shared_channels, arbitrary_channels_allowed=True)
+        queue_plugin = QueuePlugin(
+            QueueConfig(
+                queue_backend="memory",
+                events=QueueEventsConfig(channels=shared_channels, delivery=EventDeliveryConfig()),
+            )
         )
-        async with QueueService(resolver_config) as resolver_service:
-            res_handle = await resolver_service.enqueue(check_dep, "alpha")
-            await res_handle.refresh()
-            assert res_handle.result == "alpha|resolved:deps.check:1:deps.check"
+        async with AsyncTestClient(app=Litestar(plugins=[channels_plugin, queue_plugin])):
+            assert startup_calls == 1
+        assert shutdown_calls == 1
+
+        server_plugin = QueuePlugin(
+            QueueConfig(
+                queue_backend="ephemeral",
+                worker=WorkerConfig(placement="server"),
+                events=QueueEventsConfig(channels=MemoryChannelsBackend(), delivery=EventDeliveryConfig()),
+            )
+        )
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            monkeypatch.setenv("LITESTAR_APP", "app:app")
+            with (
+                pytest.raises(QueueConfigurationError, match="MemoryChannelsBackend"),
+                server_plugin.server_lifespan(Litestar(plugins=[server_plugin])),
+            ):
+                pass
+
+        class _PrefixProtector:
+            def seal(self, task_name: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+                _ = task_name
+                return {k: f"sealed:{v}" for k, v in kwargs.items()}
+
+            def unseal(self, task_name: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+                _ = task_name
+                return {k: str(v).removeprefix("sealed:") for k, v in kwargs.items()}
+
+        protector = _PrefixProtector()
+        assert isinstance(protector, TaskPayloadProtector)
+        final_failures: list[tuple[str, str]] = []
+
+        @task("protected.echo")
+        async def protected_echo(payload: str) -> str:
+            return payload
+
+        @task(
+            "permanent.fail",
+            retries=0,
+            on_final_failure=lambda record, exc: final_failures.append((record.task_name, str(exc))),
+        )
+        async def permanent_fail() -> None:
+            non_retryable("permanent failure")
 
         started = asyncio.Event()
-        observed_cancellation = asyncio.Event()
+        observed_cancel = asyncio.Event()
 
         @task("long.stream")
-        async def run_stream() -> str:
-            context = require_current_task_context()
+        async def long_stream() -> str:
+            ctx = require_current_task_context()
             started.set()
             try:
-                await context.wait_cancelled()
+                await ctx.wait_cancelled()
             finally:
-                if context.is_cancelled:
-                    observed_cancellation.set()
-            context.raise_if_cancelled()
+                if ctx.is_cancelled:
+                    observed_cancel.set()
+            ctx.raise_if_cancelled()
             return "unreachable"
 
-        @task("long.cooperative")
-        async def run_cooperative() -> str:
-            context = require_current_task_context()
-            context.mark_cancelled()
-            await context.wait_cancelled()
-            assert context.is_cancelled is True
-            context.raise_if_cancelled()
-            return "unreachable"
-
-        provider_config = QueueConfig(
+        runtime_cfg = QueueConfig(
             queue_backend="memory",
             execution_backend="local",
-            worker=WorkerConfig(
-                placement="external",
-                poll_interval=0.02,
-                cancellation_poll_interval=0.02,
-            ),
-            task_dependency_provider=_provider,
+            worker=WorkerConfig(placement="external", poll_interval=0.02, cancellation_poll_interval=0.02),
+            payload_protector=protector,
         )
-        async with QueueService(provider_config) as service:
-            prov_handle = await service.enqueue(check_dep, "beta", execution_backend="immediate")
-            await prov_handle.refresh()
-            assert prov_handle.result == "beta|provided:deps.check:1"
-            assert closed_attempts == [str(prov_handle.id)]
+        async with QueueService(runtime_cfg) as service:
+            echo_handle = await service.enqueue(protected_echo, payload="secret", execution_backend="immediate")
+            await echo_handle.refresh()
+            assert echo_handle.result == "secret"
 
-            coop_handle = await service.enqueue(run_cooperative, execution_backend="immediate")
-            await coop_handle.refresh()
-            assert coop_handle.status == "cancelled"
-            assert str(coop_handle.id) in closed_attempts
+            fail_handle = await service.enqueue(permanent_fail, execution_backend="immediate")
+            await fail_handle.refresh()
+            assert fail_handle.status == "failed"
+            assert final_failures == [("permanent.fail", "permanent failure")]
 
-            stream_handle = await service.enqueue(run_stream)
-            worker = Worker(service, provider_config.worker)
+            stream_handle = await service.enqueue(long_stream)
+            worker = Worker(service, runtime_cfg.worker)
             worker_task = asyncio.create_task(worker.start())
             try:
                 await asyncio.wait_for(started.wait(), timeout=2.0)
-                assert await service.cancel_task(stream_handle.id, include_running=True) is True
-                assert await service.cancel_task(stream_handle.id, include_running=True) is False
-                await asyncio.wait_for(observed_cancellation.wait(), timeout=2.0)
+                assert await stream_handle.cancel(include_running=True) is True
+                await asyncio.wait_for(observed_cancel.wait(), timeout=2.0)
                 await stream_handle.wait(timeout=2.0)
                 assert stream_handle.status == "cancelled"
             finally:
                 await worker.stop()
                 await worker_task
-            assert str(stream_handle.id) in closed_attempts
-
-        assert "list" in queues_group.commands
-        assert hasattr(QueueService, "list_tasks")
-        assert TaskListPage is not None
     finally:
         clear_task_registry()
+
+
+@pytest.mark.anyio
+async def test_litestar_queues_maintenance_complete_hook() -> None:
+    """Verify on_maintenance_complete fires on HTTP maintenance sweeps."""
+    hook_calls: list[str] = []
+
+    async def _on_complete(summary: QueueMaintenanceSummary, request: Any) -> None:
+        assert request.method == "POST"
+        hook_calls.append(summary.outcome)
+
+    cfg = QueueConfig(
+        queue_backend="memory",
+        worker=WorkerConfig(placement="external"),
+        maintenance=QueueMaintenanceConfig(
+            mount_route=True,
+            trust_platform_auth=True,
+            on_maintenance_complete=_on_complete,
+        ),
+    )
+    app = Litestar(plugins=[QueuePlugin(cfg)])
+    async with AsyncTestClient(app=app) as client:
+        response = await client.post("/_litestar-queues/maintenance")
+        assert response.status_code == 200
+    assert len(hook_calls) == 1
 
 
 @pytest.mark.parametrize(
@@ -625,318 +731,3 @@ async def test_litestar_queues_cooperative_cancellation_and_dependencies() -> No
 def test_litestar_queues_removed_symbols_absent(non_existent_symbol: str) -> None:
     """Verify retired and non-existent symbols are absent from the package root."""
     assert not hasattr(litestar_queues, non_existent_symbol)
-
-
-def test_litestar_queues_cloud_tasks_route_uses_json_body() -> None:
-    """Verify build_cloud_tasks_route annotates its payload with JSONBody."""
-    config = QueueConfig(
-        queue_backend="sqlspec",
-        worker=WorkerConfig(placement="external"),
-        execution_backend=CloudTasksExecutionConfig(
-            project_id="example-project",
-            location="us-central1",
-            queue_id="default",
-            service_url="https://worker.example.run.app",
-            service_account_email="queues@example-project.iam.gserviceaccount.com",
-            verify_oidc=True,
-        ),
-    )
-    route = build_cloud_tasks_route(config)
-    data_annotation = route.fn.__annotations__["data"]
-    assert data_annotation.__origin__ is CloudTasksDelivery
-    body_meta = data_annotation.__metadata__[0]
-    assert isinstance(body_meta, BodyKwarg)
-    assert body_meta.media_type == RequestEncodingType.JSON
-
-
-class _TrackedContainer:
-    def __init__(self, inner: Any) -> None:
-        self._inner = inner
-        self.close_count = 0
-
-    def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        return self._inner(*args, **kwargs)
-
-    async def close(self, exception: BaseException | None = None) -> None:
-        self.close_count += 1
-        await self._inner.close(exception)
-
-
-@pytest.mark.anyio
-async def test_litestar_queues_dishka_integration_contract() -> None:
-    """Verify DishkaTaskDependencyProvider, QueueServiceProvider, and container helpers."""
-    clear_task_registry()
-    created: list[_TrackedContainer] = []
-
-    def _make_factory_container() -> Any:
-        provider = Provider()
-        provider.provide(_GreetingService, scope=Scope.APP)
-        wrapped = _TrackedContainer(make_async_container(provider))
-        created.append(wrapped)
-        return wrapped
-
-    try:
-        provider = DishkaTaskDependencyProvider(scope=Scope.REQUEST, container_factory=_make_factory_container)
-        observed_containers: list[tuple[bool, bool]] = []
-
-        @task("dishka.greet", unique_by="arguments", unique_until="terminal")
-        async def greet(
-            name: str,
-            mode: Literal["short", "long"] = "short",
-            *,
-            service: FromDishka["_GreetingService"],
-        ) -> str:
-            observed_containers.append(
-                (get_current_task_container() is not None, get_current_app_container() is not None)
-            )
-            return f"{mode}:{service.format(name)}"
-
-        assert provider.dependency_parameter_names(greet) == frozenset({"service"})
-
-        config = QueueConfig(
-            queue_backend="memory",
-            execution_backend="immediate",
-            worker=WorkerConfig(placement="external"),
-            task_dependency_provider=provider,
-        )
-        async with QueueService(config) as service:
-            assert service.is_open is True
-            with pytest.raises(TypeError, match="service"):
-                await service.enqueue(greet, "Ada", service=_GreetingService())
-
-            handle = await service.enqueue(greet, "Ada")
-            await handle.refresh()
-            assert handle.status == "completed", handle.error
-            assert handle.result == "short:Hello, Ada"
-            assert handle.record is not None
-            assert "service" not in handle.record.kwargs
-            assert observed_containers == [(True, True)]
-            assert get_current_task_container() is None
-            assert get_current_app_container() is None
-
-        assert len(created) == 1
-        assert created[0].close_count == 1
-
-        plugin_dependencies = DishkaTaskDependencyProvider(scope=Scope.REQUEST)
-        plugin = QueuePlugin(
-            QueueConfig(
-                queue_backend="memory",
-                worker=WorkerConfig(placement="asgi"),
-                task_dependency_provider=plugin_dependencies,
-            )
-        )
-        with pytest.raises(RuntimeError, match="not running"):
-            plugin.get_running_service()
-
-        services = Provider()
-        services.provide(_GreetingService, scope=Scope.APP)
-        app_container = make_async_container(services, QueueServiceProvider(plugin))
-        plugin_dependencies.bind(app_container)
-        app = Litestar(plugins=[plugin])
-        try:
-            async with AsyncTestClient(app=app):
-                running_service = plugin.get_running_service()
-                assert running_service.is_open is True
-                async with app_container(scope=Scope.REQUEST) as request_container:
-                    assert await request_container.get(QueueService) is running_service
-                    producer = await request_container.get(QueueEventProducer)
-                    assert isinstance(producer, QueueEventProducer)
-            with pytest.raises(RuntimeError, match="not running"):
-                plugin.get_running_service()
-        finally:
-            await app_container.close()
-    finally:
-        clear_task_registry()
-
-
-@pytest.mark.anyio
-async def test_litestar_queues_enqueue_precedence_and_channels_ownership() -> None:
-    """Verify positional enqueue precedence, _task_context priority, and Channels ownership."""
-    clear_task_registry()
-    try:
-
-        async def _resolver(
-            task_obj: Task[Any, Any],
-            record: QueuedTaskRecord,
-            context: TaskExecutionContext,
-        ) -> Mapping[str, object]:
-            _ = (task_obj, record, context)
-            return {"value": "from-resolver", "_task_context": "invalid"}
-
-        @task("precedence.check")
-        async def check_precedence(value: str, _task_context: TaskExecutionContext) -> tuple[str, str]:
-            return (value, _task_context.task_name)
-
-        config = QueueConfig(
-            queue_backend="memory",
-            execution_backend="immediate",
-            worker=WorkerConfig(placement="external"),
-            task_dependency_resolver=_resolver,
-        )
-        async with QueueService(config) as service:
-            handle = await service.enqueue(check_precedence, "positional-arg")
-            await handle.refresh()
-            assert handle.status == "completed"
-            assert handle.result == ("positional-arg", "precedence.check")
-
-        startup_calls = 0
-        shutdown_calls = 0
-
-        class _CountingChannelsBackend(MemoryChannelsBackend):
-            async def on_startup(self) -> None:
-                nonlocal startup_calls
-                startup_calls += 1
-                await super().on_startup()
-
-            async def on_shutdown(self) -> None:
-                nonlocal shutdown_calls
-                shutdown_calls += 1
-                await super().on_shutdown()
-
-        shared_backend = _CountingChannelsBackend()
-        channels_plugin = ChannelsPlugin(backend=shared_backend, arbitrary_channels_allowed=True)
-        shared_queue_plugin = QueuePlugin(
-            QueueConfig(
-                queue_backend="memory",
-                worker=WorkerConfig(placement="asgi"),
-                events=QueueEventsConfig(channels=shared_backend, delivery=EventDeliveryConfig()),
-            )
-        )
-        shared_app = Litestar(plugins=[channels_plugin, shared_queue_plugin])
-        async with AsyncTestClient(app=shared_app):
-            assert startup_calls == 1
-        assert shutdown_calls == 1
-
-        server_plugin = QueuePlugin(
-            QueueConfig(
-                queue_backend="ephemeral",
-                worker=WorkerConfig(placement="server"),
-                events=QueueEventsConfig(channels=MemoryChannelsBackend(), delivery=EventDeliveryConfig()),
-            )
-        )
-        server_app = Litestar(plugins=[server_plugin])
-        with pytest.MonkeyPatch.context() as monkeypatch:
-            monkeypatch.setenv("LITESTAR_APP", "app:app")
-            with (
-                pytest.raises(QueueConfigurationError, match="MemoryChannelsBackend"),
-                server_plugin.server_lifespan(server_app),
-            ):
-                pass
-    finally:
-        clear_task_registry()
-
-
-@pytest.mark.anyio
-async def test_litestar_queues_0170_features_contract() -> None:
-    """Verify 0.17.0 advisory locks, overflow, opt, failure hooks, heartbeats, payload sealing, and AsyncAPI."""
-    assert isinstance(ASYNCAPI_INSTALLED, bool)
-    assert callable(asyncapi_message)
-    assert FinalFailureHandler is not None
-    assert MaintenanceCoordinationMode is not None
-    assert DEFAULT_MAINTENANCE_COORDINATION_MODE == "table"
-    assert frozenset({"table", "advisory_lock"}) == VALID_MAINTENANCE_COORDINATION_MODES
-    assert frozenset({"asyncpg", "psycopg", "psqlpy"}) == ADVISORY_LOCK_ADAPTERS
-    assert validate_maintenance_coordination("advisory_lock") == "advisory_lock"
-    assert SQLSpecBackendConfig().maintenance_coordination == "table"
-    assert "maintenance_coordination" in inspect.signature(configure_queue_migration_extension).parameters
-    lock_pair = advisory_lock_keys("litestar_queues", "maintenance")
-    assert len(lock_pair) == 2
-    assert all(isinstance(part, int) for part in lock_pair)
-
-    ct_cfg = CloudTasksExecutionConfig(
-        project_id="demo",
-        location="us-central1",
-        queue_id="default",
-        service_url="https://worker.example.run.app",
-        service_account_email="worker@demo.iam.gserviceaccount.com",
-        trust_platform_auth=True,
-        opt={"custom_flag": True},
-        overflow_execution_backend="cloudrun",
-        overflow_profiles=("heavy",),
-    )
-    assert ct_cfg.opt == {"custom_flag": True}
-    assert ct_cfg.overflow_execution_backend == "cloudrun"
-    assert ct_cfg.overflow_profiles == ("heavy",)
-    assert callable(CloudTasksExecutionBackend.schedule_deferred_wakeup)
-    cr_cfg = CloudRunExecutionConfig(
-        project_id="demo",
-        region="us-central1",
-        job_name="worker",
-        deferred_scheduler="cloudtasks",
-    )
-    assert cr_cfg.deferred_scheduler == "cloudtasks"
-    maint_cfg = QueueMaintenanceConfig(opt={"audit": "maint"})
-    assert maint_cfg.opt == {"audit": "maint"}
-
-    assert WorkerConfig().threaded_heartbeat is False
-    with pytest.raises(QueueConfigurationError):
-        WorkerConfig(threaded_heartbeat=cast("Any", "yes"))
-    assert InMemoryQueueBackend.open_threaded_heartbeater is not BaseQueueBackend.open_threaded_heartbeater
-    assert EphemeralQueueBackend.open_threaded_heartbeater is not BaseQueueBackend.open_threaded_heartbeater
-    assert SQLSpecQueueBackend.open_threaded_heartbeater is not BaseQueueBackend.open_threaded_heartbeater
-    assert RedisQueueBackend.open_threaded_heartbeater is BaseQueueBackend.open_threaded_heartbeater
-    assert ValkeyQueueBackend.open_threaded_heartbeater is BaseQueueBackend.open_threaded_heartbeater
-    assert SQLAlchemyBackend.open_threaded_heartbeater is BaseQueueBackend.open_threaded_heartbeater
-    heartbeater = InMemoryQueueBackend().open_threaded_heartbeater()
-    assert isinstance(heartbeater, ThreadedHeartbeater)
-    heartbeater.close()
-
-    schedule = ScheduleConfig(task_name="cleanup", interval=60, resident_only=True)
-    assert schedule.resident_only is True
-    assert schedule.as_metadata()["resident_only"] is True
-    assert "resident_only" not in ScheduleConfig(task_name="cleanup", interval=60).as_metadata()
-    for method_name in ("execute_record", "initialize_schedules", "has_registered_schedules", "reassert_schedules"):
-        assert "include_resident_only" in inspect.signature(getattr(QueueService, method_name)).parameters
-
-    assert callable(DishkaTaskDependencyProvider.bind_app_state)
-    assert callable(DishkaTaskDependencyProvider.unbind_app_state)
-
-    class _XorProtector:
-        def seal(self, task_name: str, kwargs: dict[str, Any]) -> dict[str, Any]:
-            _ = task_name
-            return {key: f"sealed:{value}" for key, value in kwargs.items()}
-
-        def unseal(self, task_name: str, kwargs: dict[str, Any]) -> dict[str, Any]:
-            _ = task_name
-            return {key: str(value).removeprefix("sealed:") for key, value in kwargs.items()}
-
-    protector = _XorProtector()
-    assert isinstance(protector, TaskPayloadProtector)
-    with pytest.raises(QueueConfigurationError):
-        QueueConfig(payload_protector=cast("Any", object()))
-
-    clear_task_registry()
-    final_failures: list[tuple[str, str]] = []
-
-    def _on_final_failure(record: QueuedTaskRecord, exc: BaseException) -> None:
-        final_failures.append((record.task_name, str(exc)))
-
-    try:
-
-        @task("protected.echo")
-        async def protected_echo(payload: str) -> str:
-            return payload
-
-        @task("permanent.fail", retries=0, on_final_failure=_on_final_failure)
-        async def permanent_fail() -> None:
-            non_retryable("permanent failure")
-
-        assert permanent_fail.on_final_failure is _on_final_failure
-        cfg = QueueConfig(
-            queue_backend="memory",
-            execution_backend="immediate",
-            worker=WorkerConfig(placement="external"),
-            payload_protector=protector,
-        )
-        async with QueueService(cfg) as service:
-            echo_handle = await service.enqueue(protected_echo, payload="sealed-val")
-            await echo_handle.refresh()
-            assert echo_handle.status == "completed"
-            assert echo_handle.result == "sealed-val"
-
-            fail_handle = await service.enqueue(permanent_fail)
-            await fail_handle.refresh()
-            assert fail_handle.status == "failed"
-            assert final_failures == [("permanent.fail", "permanent failure")]
-    finally:
-        clear_task_registry()

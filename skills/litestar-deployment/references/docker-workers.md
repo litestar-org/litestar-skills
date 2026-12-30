@@ -1,30 +1,34 @@
-# Docker Background Worker Containers (`litestar-saq` & `litestar-queues`)
+# Docker Background Worker Containers
 
-Dedicated container patterns for background task processing and event-stream consumers. Both `litestar-saq` and `litestar-queues` reuse the same multi-stage build as the web container and override only the final runtime command (`CMD`).
+- [Web vs Worker Differences](#web-vs-worker-differences)
+- [Worker Dockerfile](#worker-dockerfile)
+- [Worker CLI Commands](#worker-cli-commands)
+- [Railway and Compose](#railway-and-compose)
+- [Kubernetes Worker and Maintenance CronJob](#kubernetes-worker-and-maintenance-cronjob)
 
-## Key differences from web container
+Dedicated container patterns for `litestar-saq` workers and `litestar-queues` task workers or event-stream consumers. Both reuse the distroless build through `runtime-prep` and override only `CMD`.
+
+## Web vs Worker Differences
 
 | Property | Web container | `litestar-saq` worker | `litestar-queues` worker / consumer |
 | --- | --- | --- | --- |
-| CMD | `litestar run --host 0.0.0.0` | `litestar workers run` (or `app workers run`) | `litestar queues run` or `litestar queues run-consumer` |
-| EXPOSE | 8000 | None | None |
-| Health probes | HTTP `/health` | Process restart only | Process restart only |
-| Scaling trigger | HTTP request rate / CPU | Redis queue depth / CPU | DB queue depth / broker lag / CPU |
+| `CMD` | `litestar run --host 0.0.0.0` | `litestar workers run` | `litestar queues run` or `run-consumer` |
+| `EXPOSE` | `8000` | None | None |
+| Health probes | HTTP `/health` | Process restart (or private port) | Process restart (or private port) |
+| Scaling trigger | Request rate / CPU | Redis queue depth / CPU | DB queue depth / broker lag / CPU |
 | Lifespan env | `SAQ_USE_SERVER_LIFESPAN=false` | `SAQ_USE_SERVER_LIFESPAN=false` | Managed by `QueuePlugin` CLI |
 
 ## Worker Dockerfile
 
-The worker Dockerfile is identical to the distroless Dockerfile through the `runtime-prep` stage. Only the final `CMD` differs based on your background task library:
+Reuse stages 1–3 from [docker-distroless.md](docker-distroless.md), then replace Stage 4:
 
 ```dockerfile
-# =============================================================================
-# Stage 4: Distroless Runtime (Worker)
-# =============================================================================
 FROM ${RUN_IMAGE} AS runtime
 
 ARG LITESTAR_APP="app.server.asgi:create_app"
 
 ENV PATH="/workspace/app/.venv/bin:/usr/local/bin:$PATH" \
+    TMPDIR=/tmp \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONFAULTHANDLER=1 \
@@ -34,6 +38,7 @@ ENV PATH="/workspace/app/.venv/bin:/usr/local/bin:$PATH" \
     LITESTAR_APP="${LITESTAR_APP}" \
     SAQ_USE_SERVER_LIFESPAN=false
 
+COPY --from=runtime-prep --chown=65532:65532 /tmp-root /tmp
 COPY --from=runtime-prep /usr/local/lib/ /usr/local/lib/
 COPY --from=runtime-prep /usr/local/bin/python /usr/local/bin/python
 COPY --from=runtime-prep /etc/ld.so.cache /etc/ld.so.cache
@@ -46,86 +51,52 @@ WORKDIR /workspace/app
 COPY --from=runtime-prep --chown=65532:65532 /workspace/app/.venv /workspace/app/.venv
 
 STOPSIGNAL SIGINT
-
-# No EXPOSE - worker does not serve HTTP traffic
-
 ENTRYPOINT ["/usr/local/bin/tini", "--"]
 
-# Option A (litestar-saq):
+# litestar-saq:
 CMD ["litestar", "workers", "run"]
-
-# Option B (litestar-queues task worker):
+# litestar-queues worker:
 # CMD ["litestar", "queues", "run", "--max-concurrency", "10", "--drain-timeout", "30.0"]
-
-# Option C (litestar-queues event-stream consumer):
+# litestar-queues stream consumer:
 # CMD ["litestar", "queues", "run-consumer", "--backend", "pubsub", "--drain-timeout", "30.0"]
 ```
 
-## Match-Your-Stack: Worker Commands
+## Worker CLI Commands
 
-### Option A: `litestar-saq` (Redis / Valkey)
+### `litestar-saq` (Redis / Valkey)
 
-Set `SAQ_USE_SERVER_LIFESPAN=false` in both web and worker containers when running dedicated worker processes. This tells SAQ to manage its own lifecycle (Redis connections, signal handling) rather than piggybacking on the Litestar HTTP server lifespan. See [`../../litestar-saq/SKILL.md`](../../litestar-saq/SKILL.md).
+Set `SAQ_USE_SERVER_LIFESPAN=false` in both web and worker containers so SAQ manages its own lifecycle independently of the HTTP server (see `litestar-saq`).
 
-### Option B: `litestar-queues` (SQLSpec / Advanced Alchemy / Redis / Valkey / Event Streams)
+### `litestar-queues` (Persistent Backends and Streams)
 
-`litestar-queues` exposes six CLI entry points under `litestar queues` (persistent queue backends only — `memory` and `ephemeral` backends are rejected by standalone CLI commands):
+Standalone CLI commands reject `memory` and `ephemeral` backends (see `litestar-queues`):
 
-| Command | Deployment Role | Key Flags |
+| Command | Role | Key Flags |
 | --- | --- | --- |
-| `litestar queues run` | Long-running queue worker polling persistent backends (SQLSpec, Advanced Alchemy, Redis/Valkey) | `--queue` (repeatable), `--max-concurrency`, `--drain-timeout` |
-| `litestar queues run-consumer` | Long-running event-stream consumer (`kafka`, `pubsub`, `rabbitmq`, `sqs`) | `--backend` (required), `--max-concurrency`, `--drain-timeout` |
-| `litestar queues run-task` | Serverless one-shot task execution (Cloud Run Jobs); reads `QUEUES_TASK_ID` and `QUEUES_CONFIG_FACTORY` from env by default | `--task-id`, `--config-factory`, `--task-modules` |
-| `litestar queues run-maintenance` | Bounded maintenance pass (`CronJob` / K8s `CronJob`) for external reconciliation, stale recovery, and retention pruning (requires `QueueConfig.maintenance`) | `--phase <external\|stale\|terminal\|events>` (repeatable), `--json` |
-| `litestar queues status` | Inspect queue status counts across statuses | `--queue`, `--json` |
-| `litestar queues scheduler-health` | Exit non-zero if `QueueConfig.scheduler_canary_task` has not completed within the window | `--minutes` |
+| `litestar queues run` | Poll persistent queue backends | `--queue`, `--max-concurrency`, `--drain-timeout` |
+| `litestar queues run-consumer` | Event-stream consumer (`kafka`, `pubsub`, `rabbitmq`, `sqs`) | `--backend`, `--max-concurrency`, `--drain-timeout` |
+| `litestar queues run-task` | One-shot serverless task execution (Cloud Run Jobs) | `--task-id`, `--config-factory`, `--task-modules` |
+| `litestar queues run-maintenance` | Reconcile external tasks, recover stale tasks, prune history | `--phase <external\|stale\|terminal\|events>`, `--json` |
+| `litestar queues status` | Inspect queue status counts | `--queue`, `--json` |
+| `litestar queues scheduler-health` | Exit non-zero if canary task misses window | `--minutes` |
 
-See [`../../litestar-queues/SKILL.md`](../../litestar-queues/SKILL.md) for backend and configuration details.
+## Railway and Compose
 
-## Railway warning
-
-Workers poll Redis, a database, or a message broker for jobs — they do not receive HTTP requests. On Railway:
-
-- **Do not enable serverless/sleep** for worker services. Railway can only wake services via HTTP requests. A sleeping worker cannot process queued jobs.
-- Deploy the worker as a separate Railway service with `railway.worker.json`.
-
-## Docker Compose worker service
+Do **not** enable Railway serverless/sleep on worker services — Railway wakes services only on HTTP requests. Deploy the worker with `railway.worker.json`.
 
 ```yaml
 worker:
   build:
     context: .
     dockerfile: tools/deploy/docker/Dockerfile.worker
-  # Option A (litestar-saq): command: litestar workers run
-  # Option B (litestar-queues): command: litestar queues run --max-concurrency 10
   command: litestar workers run
   restart: always
   depends_on:
-    db:
-      condition: service_healthy
-    cache:
-      condition: service_healthy
-  env_file:
-    - .env.docker
+    db: { condition: service_healthy }
+    cache: { condition: service_healthy }
+  env_file: [.env.docker]
 ```
 
-The worker reuses the same image but overrides `command`. No port mapping is needed.
+## Kubernetes Worker and Maintenance CronJob
 
-## Kubernetes worker deployment & CronJob maintenance
-
-Workers get their own Deployment with separate HPA scaling:
-
-```yaml
-spec:
-  containers:
-    - name: worker
-      image: {{ worker_image_repo }}:{{ image_tag }}
-      # Uses Dockerfile.worker CMD (litestar workers run OR litestar queues run)
-      env:
-        - name: SAQ_USE_SERVER_LIFESPAN
-          value: "false"
-      # No ports, no HTTP probes
-  terminationGracePeriodSeconds: 120  # Allow in-flight tasks to complete
-```
-
-Set `terminationGracePeriodSeconds` higher for workers (`120`s) than for web containers (`60`s) to allow in-flight tasks to complete before `SIGKILL` (exceeding `--drain-timeout`). When using `litestar-queues`, configure `QueueConfig(maintenance=QueueMaintenanceConfig(...))` and pair the worker Deployment with a Kubernetes `CronJob` running `litestar queues run-maintenance` to reconcile external executions, recover stale tasks, and prune terminal task/event history.
+Give workers a separate Deployment with `terminationGracePeriodSeconds: 120` (exceeding `--drain-timeout`), no public HTTP `EXPOSE`, and for `litestar-queues` pair with a `CronJob` running `litestar queues run-maintenance`.

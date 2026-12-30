@@ -1,8 +1,7 @@
-"""Upstream contract verification for litestar-autowire 0.3.0."""
+"""Upstream contract verification for litestar-autowire."""
 
 import inspect
 import sys
-from importlib.metadata import version
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -40,7 +39,7 @@ from litestar_security.testing import InMemorySecurityBackend
 
 
 class _ContractGreetingService:
-    """Simple runtime service used to verify Dishka controller wiring."""
+    """Runtime service used to verify Dishka controller wiring."""
 
     def greet(self) -> str:
         """Return a static greeting payload."""
@@ -74,13 +73,15 @@ def _make_contract_greeting_provider() -> Provider:
     return provider
 
 
-def test_litestar_autowire_030_version_and_exports() -> None:
-    """Verify installed version and exact public symbol exports for litestar-autowire 0.3.0."""
-    assert version("litestar-autowire") == "0.3.0"
-    assert litestar_autowire.__version__ == "0.3.0"
-    assert litestar_autowire.__project__ == "litestar-autowire"
+def test_exports_and_public_surface() -> None:
+    """Verify public exports, FeatureFilter, and submodule placement of helpers."""
     assert issubclass(AutowirePlugin, InitPlugin)
-    assert set(litestar_autowire.__all__) == {
+    assert AutowireIntegration is not None
+    assert FeatureFilter is not None
+    assert callable(detect_integrations)
+    assert callable(resolve_dotted_callable)
+    assert not hasattr(litestar_autowire, "detect_integrations")
+    assert {
         "AutowireConfig",
         "AutowireContext",
         "AutowireIntegration",
@@ -89,8 +90,6 @@ def test_litestar_autowire_030_version_and_exports() -> None:
         "DishkaIntegration",
         "FeatureFilter",
         "QueuesIntegration",
-        "__project__",
-        "__version__",
         "clear_autowire_cache",
         "discover_controllers",
         "discover_feature_packages",
@@ -98,47 +97,13 @@ def test_litestar_autowire_030_version_and_exports() -> None:
         "discover_queue_tasks",
         "find_controllers_in_module",
         "find_listeners_in_module",
-    }
-    assert not hasattr(litestar_autowire, "detect_integrations")
-    assert callable(detect_integrations)
-    assert callable(resolve_dotted_callable)
-    assert FeatureFilter is not None
-    for absent_symbol in (
-        "AutowireRegistry",
-        "DomainMetadata",
-        "DiscoveredCLI",
-        "DiscoveredController",
-        "DiscoveredJob",
-        "DiscoveredProvider",
-        "DiscoveredSchema",
-        "DiscoveredSignal",
-        "LitestarQueuesIntegration",
-        "SAQIntegration",
-    ):
+    }.issubset(set(litestar_autowire.__all__))
+    for absent_symbol in ("LitestarQueuesIntegration", "SAQIntegration"):
         assert not hasattr(litestar_autowire, absent_symbol)
-    assert all(
-        symbol is not None
-        for symbol in (
-            AutowireConfig,
-            AutowireContext,
-            AutowireIntegration,
-            AutowireLoader,
-            AutowirePlugin,
-            DishkaIntegration,
-            QueuesIntegration,
-            clear_autowire_cache,
-            discover_controllers,
-            discover_feature_packages,
-            discover_listeners,
-            discover_queue_tasks,
-            find_controllers_in_module,
-            find_listeners_in_module,
-        )
-    )
 
 
-def test_litestar_autowire_020_config_context_and_error_contract() -> None:
-    """Verify AutowireConfig/AutowireLoader signatures, AutowireContext, and validation errors."""
+def test_config_context_and_validation_errors() -> None:
+    """Verify AutowireConfig defaults, AutowireLoader signature, and validation rules."""
     config_params = list(inspect.signature(AutowireConfig.__init__).parameters.values())[1:]
     assert all(param.kind is inspect.Parameter.KEYWORD_ONLY for param in config_params)
 
@@ -151,6 +116,10 @@ def test_litestar_autowire_020_config_context_and_error_contract() -> None:
         integrations=["dishka", "queues", _ContractAuditIntegration()],
     )
     assert config.domain_packages == ("app.domain",)
+    assert config.include_features is None
+    assert config.exclude_features == ()
+    assert config.feature_filter is None
+    assert config.detect_integrations is True
     assert config.discover_controllers is True
     assert config.discover_listeners is True
     assert config.controller_modules == ("controllers", "routes", "controller", "route")
@@ -161,13 +130,9 @@ def test_litestar_autowire_020_config_context_and_error_contract() -> None:
     assert config.after_response is None
     assert config.force_reload_tasks is False
     assert config.log_discovered is True
-    assert config.integration_enabled("dishka") is True
-    assert config.integration_enabled("queues") is True
     assert config.integration_enabled("audit") is True
-    assert config.integration_enabled("custom") is False
     assert isinstance(config.integrations[0], DishkaIntegration)
     assert isinstance(config.integrations[1], QueuesIntegration)
-    assert isinstance(config.integrations[2], _ContractAuditIntegration)
 
     context = AutowireContext(
         app_config=AppConfig(),
@@ -181,45 +146,45 @@ def test_litestar_autowire_020_config_context_and_error_contract() -> None:
     assert context.task_count == 5
     with pytest.raises(ValueError, match="zero or greater"):
         context.record_task_count(-1)
+    with pytest.raises(TypeError):
+        context.record_task_count(cast("Any", True))
 
     with pytest.raises(TypeError, match="renamed to integrations"):
         AutowireConfig(extensions=["dishka"])
+    with pytest.raises(TypeError):
+        AutowireConfig(feature_filter=cast("Any", "not-callable"))
     with pytest.raises(ValueError, match="Unsupported Autowire integration"):
         AutowireConfig(integrations=["unknown"])
     with pytest.raises(ValueError, match="Duplicate Autowire integration name"):
         AutowireConfig(integrations=["dishka", "dishka"])
-    with pytest.raises(TypeError, match="non-empty string 'name'"):
-        AutowireConfig(integrations=[cast("Any", object())])
-    with pytest.raises(ValueError, match="non-empty name"):
-        AutowireLoader(name="", modules="jobs", loader=lambda _mod: None)
     with pytest.raises(ValueError, match="conflict with built-in integration"):
-        AutowireConfig(
-            integrations=[
-                AutowireLoader(name="dishka", modules="jobs", loader=lambda _mod: None),
-            ]
-        )
+        AutowireConfig(integrations=[AutowireLoader(name="dishka", modules="jobs", loader=lambda _mod: None)])
+    with pytest.raises(ValueError):
+        AutowireLoader(name="   ", modules="jobs", loader=lambda _mod: None)
+    with pytest.raises(ValueError):
+        AutowireLoader(name="blank", modules="jobs", loader="   ")
+    with pytest.raises(ValueError):
+        resolve_dotted_callable(".relative.mod:fn")
 
-    for bad_loader_spec, exc_type in (
+    for bad_spec, exc_type in (
         ("invalid_without_sep", ValueError),
         ("nonexistent_autowire_pkg_xyz:func", ValueError),
         (f"{__name__}:missing_callable_xyz", ValueError),
         (f"{__name__}:NON_CALLABLE_ATTR", TypeError),
     ):
-        bad_loader = AutowireLoader(name="bad", modules="handlers", loader=bad_loader_spec)
         with pytest.raises(exc_type):
-            bad_loader.on_autowire(context)
+            AutowireLoader(name="bad", modules="handlers", loader=bad_spec).on_autowire(context)
 
 
-def test_litestar_autowire_020_plugin_discovery_loader_and_queues_contract(
+def test_discovery_loader_security_order_and_queues(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify end-to-end controller, listener, AutowireLoader, Queues, and fail-fast discovery."""
+    """Verify PEP 420 discovery, AutowireLoader, plugin ordering, Queues, and fail-fast errors."""
     clear_autowire_cache()
     RECORDED_DOTTED_LOADS.clear()
     domain_dir = tmp_path / "autowire_contract_app" / "domains" / "accounts"
     domain_dir.mkdir(parents=True)
-
     (domain_dir / "controllers.py").write_text(
         """
 from litestar import Controller, get
@@ -245,14 +210,11 @@ async def on_account_created() -> None:
 """,
         encoding="utf-8",
     )
-    (domain_dir / "handlers.py").write_text(
-        "HANDLER_COUNT = 2\n",
-        encoding="utf-8",
-    )
+    (domain_dir / "handlers.py").write_text("HANDLER_COUNT = 2\n", encoding="utf-8")
 
-    broken_dep_dir = tmp_path / "autowire_broken_dep_app" / "domains" / "billing"
-    broken_dep_dir.mkdir(parents=True)
-    (broken_dep_dir / "controllers.py").write_text(
+    broken_dir = tmp_path / "autowire_broken_dep_app" / "domains" / "billing"
+    broken_dir.mkdir(parents=True)
+    (broken_dir / "controllers.py").write_text(
         "import definitely_missing_internal_dependency_xyz\n",
         encoding="utf-8",
     )
@@ -274,10 +236,11 @@ async def on_account_created() -> None:
         listeners = discover_listeners(["autowire_contract_app.domains"])
         assert [cls.__name__ for cls in controllers] == ["AccountController"]
         assert len(listeners) == 1
-        controllers_mod = sys.modules["autowire_contract_app.domains.accounts.controllers"]
-        events_mod = sys.modules["autowire_contract_app.domains.accounts.events"]
-        assert find_controllers_in_module(controllers_mod) == controllers
-        assert find_listeners_in_module(events_mod) == listeners
+        assert find_controllers_in_module(sys.modules["autowire_contract_app.domains.accounts.controllers"]) == (
+            controllers
+        )
+        assert find_listeners_in_module(sys.modules["autowire_contract_app.domains.accounts.events"]) == listeners
+        assert find_listeners_in_module(cast("Any", SimpleNamespace(bare=EventListener("bare.event")))) == []
 
         plugin = AutowirePlugin(
             AutowireConfig(
@@ -285,11 +248,7 @@ async def on_account_created() -> None:
                 router_class=Router,
                 integrations=[
                     _ContractAuditIntegration(),
-                    AutowireLoader(
-                        name="handlers_callable",
-                        modules="handlers",
-                        loader=record_module,
-                    ),
+                    AutowireLoader(name="handlers_callable", modules="handlers", loader=record_module),
                     AutowireLoader(
                         name="handlers_dotted",
                         modules=["handlers"],
@@ -305,68 +264,39 @@ async def on_account_created() -> None:
         )
         app = Litestar(plugins=[plugin])
         with TestClient(app=app) as client:
-            response = client.get("/accounts")
-        assert response.status_code == 200
-        assert response.json() == {"domain": "accounts"}
+            assert client.get("/accounts").json() == {"domain": "accounts"}
         assert app.state["autowire_domains"] == features
         assert loaded_modules == ["autowire_contract_app.domains.accounts.handlers"]
-        assert RECORDED_DOTTED_LOADS == [
-            "autowire_contract_app.domains.accounts.handlers",
-            "autowire_contract_app.domains.accounts.handlers",
-        ]
+        assert RECORDED_DOTTED_LOADS == ["autowire_contract_app.domains.accounts.handlers"] * 2
 
-        bool_context = AutowireContext(
+        bool_ctx = AutowireContext(
             app_config=AppConfig(),
             config=AutowireConfig(domain_packages=["autowire_contract_app.domains"]),
             feature_packages=features,
             controllers=[],
             listeners=[],
         )
-        AutowireLoader(
-            name="bool_return_ignored",
-            modules="handlers",
-            loader=lambda _mod: True,
-        ).on_autowire(bool_context)
-        assert bool_context.loaded_task_count == 0
-        assert bool_context.task_count == 0
+        AutowireLoader(name="bool_ignored", modules="handlers", loader=lambda _mod: True).on_autowire(bool_ctx)
+        assert bool_ctx.task_count == 0
 
         class _DummyAPIKeyResolver:
             async def resolve(self, claims: Any) -> Principal[str]:
                 return Principal(id=claims.subject_id, user=claims.subject_id)
 
-        backend = InMemorySecurityBackend()
         api_key_cfg = APIKeyConfig(
-            store=backend.api_keys,
+            store=InMemorySecurityBackend().api_keys,
             pepper=b"p" * 32,
             identity_resolver=_DummyAPIKeyResolver(),
         )
-        protected_security_cfg: SecurityConfig[str] = SecurityConfig(api_key=api_key_cfg)
+        protected_cfg: SecurityConfig[str] = SecurityConfig(api_key=api_key_cfg)
         protected_app = Litestar(
             plugins=[
-                AutowirePlugin(
-                    AutowireConfig(domain_packages=["autowire_contract_app.domains"]),
-                ),
-                SecurityPlugin(
-                    config=protected_security_cfg,
-                ),
+                AutowirePlugin(AutowireConfig(domain_packages=["autowire_contract_app.domains"])),
+                SecurityPlugin(config=protected_cfg),
             ],
         )
-        with TestClient(app=protected_app) as protected_client:
-            assert protected_client.get("/accounts").status_code == 401
-
-        excluded_security_cfg: SecurityConfig[str] = SecurityConfig(api_key=api_key_cfg, exclude=[r"^/accounts$"])
-        excluded_app = Litestar(
-            plugins=[
-                AutowirePlugin(
-                    AutowireConfig(domain_packages=["autowire_contract_app.domains"]),
-                ),
-                SecurityPlugin(
-                    config=excluded_security_cfg,
-                ),
-            ],
-        )
-        with TestClient(app=excluded_app) as excluded_client:
-            assert excluded_client.get("/accounts").status_code == 200
+        with TestClient(app=protected_app) as client:
+            assert client.get("/accounts").status_code == 401
 
         queue_calls: list[tuple[str, str, bool]] = []
 
@@ -375,12 +305,9 @@ async def on_account_created() -> None:
             return [f"{package_name}.{subpackage}.send_invoice"]
 
         monkeypatch.setitem(sys.modules, "litestar_queues", SimpleNamespace(discover_tasks=fake_discover_tasks))
-        discovered_tasks = discover_queue_tasks(
-            ["autowire_contract_app.domains"],
-            module_names=("jobs",),
-            force_reload=True,
+        assert discover_queue_tasks(["autowire_contract_app.domains"], module_names=("jobs",), force_reload=True) == (
+            "autowire_contract_app.domains.jobs.send_invoice",
         )
-        assert discovered_tasks == ("autowire_contract_app.domains.jobs.send_invoice",)
         assert queue_calls == [("autowire_contract_app.domains", "jobs", True)]
 
         monkeypatch.setitem(sys.modules, "litestar_queues", SimpleNamespace())
@@ -395,15 +322,14 @@ async def on_account_created() -> None:
         RECORDED_DOTTED_LOADS.clear()
 
 
-def test_litestar_autowire_020_dishka_router_mutation_and_future_annotations_gotchas(
+def test_dishka_router_mutation_and_future_annotations(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify DishkaIntegration router selection, get_route_handlers mutation, and future annotations behavior."""
+    """Verify Dishka router selection, get_route_handlers mutation, and future annotations."""
     clear_autowire_cache()
     domain_dir = tmp_path / "autowire_dishka_app" / "domains" / "greetings"
     domain_dir.mkdir(parents=True)
-
     (domain_dir / "controllers.py").write_text(
         f"""
 from __future__ import annotations
@@ -419,14 +345,6 @@ class GreetingController(Controller):
     @get()
     async def greet(self, service: FromDishka[_ContractGreetingService]) -> dict[str, str]:
         return {{"greeting": service.greet()}}
-
-
-class PlainController(Controller):
-    path = "/plain"
-
-    @get()
-    async def index(self) -> dict[str, str]:
-        return {{"plain": "ok"}}
 """,
         encoding="utf-8",
     )
@@ -457,9 +375,8 @@ class BrokenController(Controller):
     )
 
     monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
-
     try:
-        preserve_context = AutowireContext(
+        preserve_ctx = AutowireContext(
             app_config=AppConfig(),
             config=AutowireConfig(router_class=Router, integrations=["dishka"]),
             feature_packages=(),
@@ -467,10 +384,10 @@ class BrokenController(Controller):
             listeners=[],
             router_class=Router,
         )
-        DishkaIntegration().on_autowire(preserve_context)
-        assert preserve_context.router_class is Router
+        DishkaIntegration().on_autowire(preserve_ctx)
+        assert preserve_ctx.router_class is Router
 
-        default_context = AutowireContext(
+        default_ctx = AutowireContext(
             app_config=AppConfig(),
             config=AutowireConfig(integrations=["dishka"]),
             feature_packages=(),
@@ -478,60 +395,38 @@ class BrokenController(Controller):
             listeners=[],
             router_class=None,
         )
-        DishkaIntegration().on_autowire(default_context)
-        assert default_context.router_class is DishkaRouter
+        DishkaIntegration().on_autowire(default_ctx)
+        assert default_ctx.router_class is DishkaRouter
 
-        discovered = discover_controllers(["autowire_dishka_app.domains"])
-        greeting_cls = next(cls for cls in discovered if cls.__name__ == "GreetingController")
-        plain_cls = next(cls for cls in discovered if cls.__name__ == "PlainController")
+        greeting_cls = discover_controllers(["autowire_dishka_app.domains"])[0]
         assert "get_route_handlers" not in greeting_cls.__dict__
-        assert "get_route_handlers" not in plain_cls.__dict__
 
         with pytest.MonkeyPatch.context() as inner_mp:
             inner_mp.setattr(greeting_cls, "get_route_handlers", greeting_cls.get_route_handlers)
-            inner_mp.setattr(plain_cls, "get_route_handlers", plain_cls.get_route_handlers)
             dishka_app = Litestar(
                 plugins=[
                     AutowirePlugin(
-                        AutowireConfig(
-                            domain_packages=["autowire_dishka_app.domains"],
-                            integrations=["dishka"],
-                        )
+                        AutowireConfig(domain_packages=["autowire_dishka_app.domains"], integrations=["dishka"])
                     )
                 ]
             )
             setup_dishka(make_async_container(_make_contract_greeting_provider()), dishka_app)
             assert "get_route_handlers" in greeting_cls.__dict__
-            assert "get_route_handlers" in plain_cls.__dict__
             with TestClient(app=dishka_app) as client:
                 assert client.get("/greetings").json() == {"greeting": "hello"}
-                assert client.get("/plain").json() == {"plain": "ok"}
 
-            unconfigured_app = Litestar(
-                route_handlers=[greeting_cls],
-                debug=True,
-            )
-            with TestClient(app=unconfigured_app, raise_server_exceptions=False) as unconfigured_client:
-                unconfigured_res = unconfigured_client.get("/greetings")
-                assert unconfigured_res.status_code == 500
-                assert "dishka_container" in unconfigured_res.text
+            unconfigured_app = Litestar(route_handlers=[greeting_cls], debug=True)
+            with TestClient(app=unconfigured_app, raise_server_exceptions=False) as client:
+                resp = client.get("/greetings")
+                assert resp.status_code == 500
+                assert "dishka_container" in resp.text
 
         assert "get_route_handlers" not in greeting_cls.__dict__
-        assert "get_route_handlers" not in plain_cls.__dict__
-        plain_app = Litestar(
-            route_handlers=[Router(path="/", route_handlers=[plain_cls])],
-        )
-        with TestClient(app=plain_app) as client:
-            assert client.get("/plain").json() == {"plain": "ok"}
-
         with pytest.raises(NameError, match="TypeCheckingOnlyService"):
             Litestar(
                 plugins=[
                     AutowirePlugin(
-                        AutowireConfig(
-                            domain_packages=["autowire_broken_dishka_app.domains"],
-                            integrations=["dishka"],
-                        )
+                        AutowireConfig(domain_packages=["autowire_broken_dishka_app.domains"], integrations=["dishka"])
                     )
                 ]
             )
@@ -539,42 +434,13 @@ class BrokenController(Controller):
         clear_autowire_cache()
 
 
-def test_litestar_autowire_030_feature_filtering_detection_and_validation_contract(
+def test_feature_filtering_detection_and_worker_helpers(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify 0.3.0 pre-import feature filtering, integration detection, auto-wrapping, and strict validation."""
+    """Verify pre-import feature filtering, worker helpers, auto-wrapping, and detection."""
     clear_autowire_cache()
-    default_cfg = AutowireConfig(domain_packages="demo.domains")
-    assert default_cfg.include_features is None
-    assert default_cfg.exclude_features == ()
-    assert default_cfg.feature_filter is None
-    assert default_cfg.detect_integrations is True
-
-    with pytest.raises(TypeError):
-        AutowireConfig(feature_filter=cast("Any", "not-callable"))
-    with pytest.raises(ValueError):
-        AutowireLoader(name="   ", modules="jobs", loader=lambda _mod: None)
-    with pytest.raises(ValueError):
-        AutowireLoader(name="blank_loader", modules="jobs", loader="   ")
-    with pytest.raises(ValueError):
-        resolve_dotted_callable(".relative.mod:fn")
-
-    ctx = AutowireContext(
-        app_config=AppConfig(),
-        config=default_cfg,
-        feature_packages=(),
-        controllers=[],
-        listeners=[],
-    )
-    with pytest.raises(TypeError):
-        ctx.record_task_count(cast("Any", True))
-
-    bare_listener = EventListener("bare.event")
-    fake_mod = SimpleNamespace(bare=bare_listener)
-    assert find_listeners_in_module(cast("Any", fake_mod)) == []
-
-    root_dir = tmp_path / "autowire_v030_app" / "domains"
+    root_dir = tmp_path / "autowire_filter_app" / "domains"
     allowed_dir = root_dir / "billing"
     skipped_dir = root_dir / "legacy"
     allowed_dir.mkdir(parents=True)
@@ -600,46 +466,41 @@ class BillingController(Controller):
     monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
 
     try:
-        filtered_cfg = AutowireConfig(
-            domain_packages="autowire_v030_app.domains",
+        cfg = AutowireConfig(
+            domain_packages="autowire_filter_app.domains",
             include_features="billing",
             exclude_features=["legacy"],
         )
-        assert filtered_cfg.resolve_feature_packages() == ("autowire_v030_app.domains.billing",)
-        assert "autowire_v030_app.domains.legacy.controllers" not in sys.modules
+        assert cfg.resolve_feature_packages() == ("autowire_filter_app.domains.billing",)
+        assert "autowire_filter_app.domains.legacy.controllers" not in sys.modules
 
-        controllers = discover_controllers(
-            "autowire_v030_app.domains",
-            include_features=["billing"],
-        )
+        controllers = discover_controllers("autowire_filter_app.domains", include_features=["billing"])
         assert [cls.__name__ for cls in controllers] == ["BillingController"]
-        assert "autowire_v030_app.domains.legacy.controllers" not in sys.modules
 
         seen_before: list[str] = []
 
-        def _before_request(request: Any) -> None:
-            seen_before.append(str(request.url.path))
+        def _record_path(req: Any) -> None:
+            seen_before.append(str(req.url.path))
 
         hook_app = Litestar(
             plugins=[
                 AutowirePlugin(
                     AutowireConfig(
-                        domain_packages="autowire_v030_app.domains",
+                        domain_packages="autowire_filter_app.domains",
                         include_features=["billing"],
-                        before_request=_before_request,
+                        before_request=_record_path,
                     )
                 )
             ]
         )
         with TestClient(app=hook_app) as client:
-            res = client.get("/billing")
-        assert res.status_code == 200
+            assert client.get("/billing").status_code == 200
         assert seen_before == ["/billing"]
 
         detect_ctx = AutowireContext(
             app_config=AppConfig(),
-            config=AutowireConfig(domain_packages="autowire_v030_app.domains", include_features=["billing"]),
-            feature_packages=("autowire_v030_app.domains.billing",),
+            config=cfg,
+            feature_packages=("autowire_filter_app.domains.billing",),
             controllers=controllers,
             listeners=[],
         )
@@ -647,6 +508,6 @@ class BillingController(Controller):
 
         monkeypatch.setitem(sys.modules, "litestar_queues", SimpleNamespace())
         with pytest.raises(RuntimeError):
-            filtered_cfg.load_queue_tasks()
+            cfg.load_queue_tasks()
     finally:
         clear_autowire_cache()

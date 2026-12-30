@@ -39,7 +39,7 @@ jobs:
       - name: Run tests
         run: make test
 
-      - name: Validate repository and skill snippets
+      - name: Validate repository and skills
         run: |
           uv run python tools/validate.py
-          uv run python tools/check-skill-snippets.py
+          uv run python tools/check_skills.py

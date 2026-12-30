@@ -1,262 +1,128 @@
 # Repository Patterns
 
-Advanced Alchemy names collection reads `get_many()` and
-`get_many_and_count()`. Do not introduce `list()` or `list_and_count()`; those
-aliases are deprecated and scheduled for removal in 2.0.
+- [Repository Types](#repository-types)
+- [Nested, Slug, and Query Repositories](#nested-slug-and-query-repositories)
+- [In-Memory Test Repositories](#in-memory-test-repositories)
+- [Core Methods](#core-methods)
+- [Bulk Upsert Dispatch and Fallback](#bulk-upsert-dispatch-and-fallback)
+- [1.13+ Behavioral Changes](#113-behavioral-changes)
+
+Always use `get_many()` and `get_many_and_count()`; `list()` and `list_and_count()` are deprecated aliases removed in 2.0.
 
 ## Repository Types
 
-Advanced Alchemy provides three async repository variants:
+Sync variants replace `Async` with `Sync` (`SQLAlchemySyncRepository`, `SQLAlchemySyncSlugRepository`, `SQLAlchemySyncQueryRepository`).
 
-| Repository | Use Case |
+| Repository | Purpose |
 | --- | --- |
-| `SQLAlchemyAsyncRepository` | Standard async CRUD operations |
-| `SQLAlchemyAsyncSlugRepository` | CRUD + automatic slug generation via `get_available_slug()` |
-| `SQLAlchemyAsyncQueryRepository` | Complex read-only queries (no model_type required) |
+| `SQLAlchemyAsyncRepository` | Standard CRUD (requires `model_type`) |
+| `SQLAlchemyAsyncSlugRepository` | CRUD + `get_available_slug()` for `SlugKey` models |
+| `SQLAlchemyAsyncQueryRepository` | Read-only SQL / reporting queries (no `model_type`) |
+
+Set `uniquify = True` when loading many-to-many graphs with joined loaders.
+
+## Nested, Slug, and Query Repositories
+
+Define the repository as an inner class on the service unless it is shared directly outside the service:
 
 ```python
 from advanced_alchemy.repository import (
+    SQLAlchemyAsyncQueryRepository,
     SQLAlchemyAsyncRepository,
     SQLAlchemyAsyncSlugRepository,
-    SQLAlchemyAsyncQueryRepository,
 )
-```
-
-## Basic Repository
-
-```python
-from advanced_alchemy.repository import SQLAlchemyAsyncRepository
-from app.db import models as m
+from advanced_alchemy.service import SQLAlchemyAsyncRepositoryService
+from sqlalchemy import text
 
 
-class UserRepository(SQLAlchemyAsyncRepository[m.User]):
-    """User repository."""
+class ArticleService(SQLAlchemyAsyncRepositoryService[Article]):
+    class Repo(SQLAlchemyAsyncSlugRepository[Article]):
+        model_type = Article
 
-    model_type = m.User
-```
-
-## Slug Repository
-
-For models using `SlugKey` mixin:
-
-```python
-from advanced_alchemy.repository import SQLAlchemyAsyncSlugRepository
-from app.db import models as m
-
-
-class ArticleRepository(SQLAlchemyAsyncSlugRepository[m.Article]):
-    """Article repository with slug support."""
-
-    model_type = m.Article
-```
-
-This adds `get_available_slug()` which auto-generates unique slugs (e.g., `my-article`, `my-article-1`).
-
-## Query Repository
-
-For complex read-only queries that don't map to a single model:
-
-```python
-from advanced_alchemy.repository import SQLAlchemyAsyncQueryRepository
+    repository_type = Repo
 
 
 class ReportRepository(SQLAlchemyAsyncQueryRepository):
-    """Read-only repository for complex reporting queries."""
-
-    async def get_user_activity_summary(self, user_id):
+    async def activity_summary(self, user_id: str):
         result = await self.session.execute(
-            text("""
-                SELECT u.email, COUNT(a.id) as activity_count
-                FROM user_account u
-                LEFT JOIN activity a ON a.user_id = u.id
-                WHERE u.id = :user_id
-                GROUP BY u.email
-            """),
+            text("SELECT count(*) AS total FROM activity WHERE user_id = :user_id"),
             {"user_id": user_id},
         )
         return result.mappings().first()
 ```
 
-## In-Memory Test Repository
+Direct repository usage outside a service: `repo = UserRepository(session=session)`.
 
-For unit-testing services without spinning up a real database, Advanced Alchemy ships mock repositories under `advanced_alchemy.repository.memory`. They share the production repository protocols (`SQLAlchemyAsyncRepositoryProtocol` / `SQLAlchemySyncRepositoryProtocol`), so any service that accepts a `repository_type` accepts the mock.
+## In-Memory Test Repositories
 
-```python
-from advanced_alchemy.repository.memory import (
-    SQLAlchemyAsyncMockRepository,
-    SQLAlchemyAsyncMockSlugRepository,
-    SQLAlchemySyncMockRepository,
-    SQLAlchemySyncMockSlugRepository,
-)
-```
+`advanced_alchemy.repository.memory` provides `SQLAlchemyAsyncMockRepository`, `SQLAlchemyAsyncMockSlugRepository`, `SQLAlchemySyncMockRepository`, and `SQLAlchemySyncMockSlugRepository`. They implement the production repository protocols, wrap a process-wide store keyed by model type, and in `1.13+` use lightweight `MockDialect` / `Select` placeholders instead of `create_autospec`.
 
-Each class wraps a process-wide `SQLAlchemyMultiStore` keyed by model type, with `SQLAlchemyInMemoryStore` instances holding individual rows. Primary keys (including composite) are honored; foreign-key relationships are set via mapper introspection so that assigning a child populates `child.parent_id`. `get_one_or_none()` raises `MultipleResultsFoundError` when more than one row matches, matching real SQLAlchemy repositories.
-
-### Substitution pattern
-
-The idiomatic pattern is to subclass your service's inner `Repo` class, swap only the base, and set the same `model_type`:
-
-```python
-from advanced_alchemy.repository.memory import SQLAlchemyAsyncMockRepository
-from app.domain.orders.services import OrderService
-from app.db import models as m
-
-
-class OrderMockRepo(SQLAlchemyAsyncMockRepository[m.Order]):
-    model_type = m.Order
-
-
-class OrderServiceForTest(OrderService):
-    repository_type = OrderMockRepo
-```
-
-The session is still required (an `AsyncSession` instance) but the mock ignores it — a `create_autospec`-based `Dialect` placeholder is used internally, so passing any `AsyncSession` fixture works.
-
-### Supported filter subset
-
-`SQLAlchemyAsyncMockRepository._apply_filters` handles `LimitOffsetFilter`, `CursorFilter`, `BeforeAfterFilter`, `OnBeforeAfterFilter`, `InCollectionFilter`, `NotInCollectionFilter`, `SearchFilter`, `NotInSearchFilter`, `OrderByFilter`, `ExistsFilter`, `NotExistsFilter`, `RelationshipFilter`, `MultiFilter`, and `FilterSet` (raising `RepositoryError` for unsupported SQL expressions). `load` / `loader_options` / `execution_options` are accepted but ignored — eager loading is implicit because rows are Python objects.
-
-### Fixture + test example
+- Swap only the repository base class and `repository_type` on your test service subclass.
+- Reset state with `SQLAlchemyAsyncMockRepository.__database_clear__()` (or sync equivalent) in an autouse fixture.
+- `get_one_or_none()` raises `MultipleResultsFoundError` when more than one row matches (`1.13+`).
+- Supported filter subset: `LimitOffsetFilter`, `CursorFilter`, `BeforeAfterFilter`, `OnBeforeAfterFilter`, `InCollectionFilter`, `NotInCollectionFilter`, `SearchFilter`, `NotInSearchFilter`, `OrderByFilter`, `ExistsFilter`, `NotExistsFilter`, `RelationshipFilter`, `MultiFilter`, and `FilterSet` (unsupported SQL expressions raise `RepositoryError`). `load`, `loader_options`, and `execution_options` are ignored.
+- Do **not** use mocks to verify dialect SQL, `MergeStatement`, `OnConflictUpsert`, triggers, or Alembic migrations; use `pytest-databases` container fixtures for those tests.
 
 ```python
 import pytest
 from advanced_alchemy.repository.memory import SQLAlchemyAsyncMockRepository
-from app.db import models as m
 
 
-class TaskMockRepo(SQLAlchemyAsyncMockRepository[m.Task]):
-    model_type = m.Task
+class TaskMockRepo(SQLAlchemyAsyncMockRepository[Task]):
+    model_type = Task
 
 
 @pytest.fixture(autouse=True)
 def _clear_mock_store() -> None:
     SQLAlchemyAsyncMockRepository.__database_clear__()
-
-
-async def test_task_archive(async_session) -> None:
-    repo = TaskMockRepo(session=async_session)
-    task = await repo.add(m.Task(title="draft spec"))
-    task.is_archived = True
-    await repo.update(task)
-    assert (await repo.get(task.id)).is_archived is True
 ```
 
-### When NOT to use
-
-The mock bypasses SQLAlchemy compilation entirely — dialect-specific SQL, `MergeStatement`, `OnConflictUpsert` (see [`operations.md`](operations.md)), and any `text(...)` query repository go unverified. Use the mock for service-layer logic (lifecycle hooks, validation, branching); switch to `pytest-databases` container fixtures for integration tests that must exercise real SQL, triggers, or Alembic migrations.
-
-## Configuration Options
-
-### model_type
-
-Required for `SQLAlchemyAsyncRepository` and `SQLAlchemyAsyncSlugRepository`:
+## Core Methods
 
 ```python
-from advanced_alchemy.repository import SQLAlchemyAsyncRepository
-from app.db import models as m
+row = await repo.add(instance)
+rows = await repo.add_many([inst1, inst2])
 
+row = await repo.get(item_id, with_for_update=False)
+row = await repo.get_or_none(item_id)
+row = await repo.get_one_or_none(email="x@y.com")
+rows = await repo.get_many(*filters)
+rows, total = await repo.get_many_and_count(*filters)
 
-class UserRepository(SQLAlchemyAsyncRepository[m.User]):
-    """User repository with explicit model type."""
-
-    model_type = m.User
-```
-
-### uniquify for Many-to-Many
-
-When dealing with many-to-many relationships, set `uniquify=True` to automatically deduplicate related objects:
-
-```python
-from advanced_alchemy.repository import SQLAlchemyAsyncRepository
-from app.db import models as m
-
-
-class UserRepository(SQLAlchemyAsyncRepository[m.User]):
-    """User repository with result deduplication for joins."""
-
-    model_type = m.User
-    uniquify = True
-```
-
-## Nested Repository Pattern
-
-The idiomatic pattern is to define the repository as an inner class of the service:
-
-```python
-from advanced_alchemy.repository import SQLAlchemyAsyncRepository
-from advanced_alchemy.service import SQLAlchemyAsyncRepositoryService
-from app.db import models as m
-
-
-class UserService(SQLAlchemyAsyncRepositoryService[m.User]):
-    """User service with nested repository."""
-
-    class Repo(SQLAlchemyAsyncRepository[m.User]):
-        model_type = m.User
-
-    repository_type = Repo
-```
-
-This keeps the repository definition co-located with the service that uses it and avoids standalone repository files for simple cases.
-
-## Direct Repository Usage
-
-When you need to use a repository outside a service (e.g., in tests or scripts):
-
-```python
-from sqlalchemy.ext.asyncio import AsyncSession
-
-
-async def get_user_by_email(session: AsyncSession, email: str):
-    """Fetch a single user directly through the repository."""
-    repo = UserRepository(session=session)
-    return await repo.get_one_or_none(email=email)
-```
-
-## Repository Methods Reference
-
-Key methods available on all async repositories:
-
-```python
-instance = await repo.add(model_instance)
-instances = await repo.add_many([model1, model2])
-
-instance = await repo.get(id)
-instance = await repo.get_or_none(id)
-instance = await repo.get_one_or_none(email="x@y.com")
-
-results = await repo.get_many()
-results, count = await repo.get_many_and_count(*filters)
-
-instance = await repo.update(model_instance)
-instances = await repo.update_many([model1, model2])
-
-instance = await repo.upsert(model_instance, match_fields=["email"])
-instances = await repo.upsert_many(
-    [model1, model2],
+row = await repo.update(instance)
+rows = await repo.update_many([inst1, inst2])
+row = await repo.upsert(instance, match_fields=["email"])
+rows = await repo.upsert_many(
+    [inst1, inst2],
     match_fields=["email"],
     no_merge=False,
     chunk_size=None,
 )
 
-instance = await repo.delete(id)
-
+row = await repo.delete(item_id)
 exists = await repo.exists(email="x@y.com")
 count = await repo.count()
 ```
 
-### Bulk Upsert (`upsert_many`) Dispatch & Fallback Rules
+Note: `repo.get(...)` accepts `with_for_update`; on services, pass `with_for_update` to `get_one()`, `get_one_or_none()`, `update()`, `upsert()`, `get_or_upsert()`, or `get_and_update()` (not `service.get()`).
 
-`repo.upsert_many(data, *, match_fields=None, no_merge=False, chunk_size=None, ...)` uses `resolve_upsert_strategy()` from `advanced_alchemy.operations` to dispatch to the most efficient native bulk upsert statement for the active dialect whenever `match_fields` maps to a primary key or non-partial unique constraint/index:
+## Bulk Upsert Dispatch and Fallback
 
-- **PostgreSQL / SQLite / DuckDB / CockroachDB**: `INSERT ... ON CONFLICT (...) DO UPDATE` with `RETURNING` hydration.
-- **MySQL / MariaDB**: `INSERT ... ON DUPLICATE KEY UPDATE` followed by a chunked `SELECT` hydration (only when the table has a single unambiguous unique key matching `match_fields`).
-- **Oracle / SQL Server (MSSQL)**: `MERGE INTO ... USING (...)` followed by a chunked `SELECT` hydration.
-- **Google Cloud Spanner**: `INSERT OR UPDATE ... THEN RETURN` when `match_fields` matches the primary key.
-- **Automatic Fallback (`SELECT` + partition + `add_many`/`update_many`)**: Used when `no_merge=True` is passed, when `match_fields` cannot be proven unique on the dialect, when the input batch contains duplicate match keys, or when the model requires ORM unit-of-work lifecycle handling (mapper events, populated relationships, joined-table inheritance, or `FileObject` / `StoredObject` columns).
+`upsert_many(..., match_fields=..., no_merge=False, chunk_size=None)` delegates to `resolve_upsert_strategy()` in [operations.md](operations.md) when `match_fields` matches a primary key or non-partial unique constraint/index:
 
-### `DELETE ... RETURNING`, `ANY`/`ALL` Defaults, and Error Classification (`1.13.0b5`)
+- **PostgreSQL / SQLite / DuckDB / CockroachDB**: `INSERT ... ON CONFLICT (...) DO UPDATE` with `RETURNING`.
+- **MySQL / MariaDB**: `INSERT ... ON DUPLICATE KEY UPDATE` + chunked `SELECT` (only when a single unambiguous unique key matches `match_fields`).
+- **Oracle / MSSQL**: `MERGE INTO ... USING (...)` + chunked `SELECT`.
+- **Spanner**: `INSERT OR UPDATE ... THEN RETURN` for primary-key matches only.
+- **Fallback** (`SELECT` + partition + `add_many` / `update_many`): triggered by `no_merge=True`, non-unique `match_fields`, duplicate match keys in the batch, mapper events, populated relationships, joined-table inheritance, or `StoredObject` columns.
 
-- **`delete_where()` / `delete_many()`**: Check `dialect.delete_returning` and table `implicit_returning` instead of `dialect.delete_executemany_returning`. When no eager relationship loaders or `load=` apply, they execute a single `DELETE ... RETURNING` statement and detach returned rows before commit so instances stay readable with `expire_on_commit=True`.
-- **`prefer_any_dialects`**: Defaults to `("postgresql", "cockroachdb", "duckdb")` for collection filters, `delete_many()`, and upsert matching, falling back to `IN` / `NOT IN` when values require column bind processing (such as enum members or string IDs against a `UUID` column). Set `prefer_any_dialects = ("postgresql",)` on a repository subclass to keep `IN (...)` on DuckDB or CockroachDB.
-- **Exception classification (breaking)**: Non-integrity `StatementError` subclasses (`OperationalError`, `ProgrammingError`, `DataError`, `InterfaceError`, and plain `StatementError`) now raise `RepositoryError` instead of `IntegrityError`. Only constraint violations raise `IntegrityError` / `DuplicateKeyError` / `ForeignKeyError`.
+## 1.13+ Behavioral Changes
+
+All items below reflect prerelease `1.13.0rc1` (not yet in final `1.12.0`):
+
+- **`exists()`**: Executes `SELECT 1 ... LIMIT 1` via `_get_exists_stmt()` instead of `count() > 0`. Tests mocking `count()` to intercept `exists()` must mock `exists()` (or `_execute()`).
+- **`QueryRepository` counting**: `count()` / `_get_count_stmt()` strips `LIMIT`, `OFFSET`, and `ORDER BY` so paginated `get_many_and_count()` counts ignore page bounds. Empty first pages skip redundant fallback counts, and basic counting short-circuits when `count == 0`.
+- **`delete_where()` / `delete_many()`**: Check `dialect.delete_returning` and table `implicit_returning`. Without eager loaders or `load=`, they issue a single `DELETE ... RETURNING` and expunge returned rows so attributes stay readable with `expire_on_commit=True`.
+- **`prefer_any_dialects`**: Defaults to `("postgresql", "cockroachdb", "duckdb")`. Falls back to `IN` / `NOT IN` when values need bind processing (enums, string IDs on UUID columns) or for `TypeDecorator` columns (other than unmodified `GUID`) and all-`None` inputs. Override `prefer_any_dialects = ("postgresql",)` on a subclass to keep `IN (...)` on DuckDB or CockroachDB.
+- **`bind_group` on writes**: `add`, `add_many`, `upsert`, `update_many`, and fallback `upsert_many` (plus post-commit refreshes and cache invalidation) honor resolved `bind_group`.
+- **Exception classification (breaking)**: Non-integrity `StatementError` subclasses (`OperationalError`, `ProgrammingError`, `DataError`, `InterfaceError`, plain `StatementError`) raise `RepositoryError` instead of `IntegrityError`. Only constraint violations raise `IntegrityError` / `DuplicateKeyError` / `ForeignKeyError`.

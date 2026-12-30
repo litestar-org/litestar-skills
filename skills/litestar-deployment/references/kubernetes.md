@@ -1,14 +1,23 @@
-# Kubernetes / GKE Deployment
+# Kubernetes and GKE Deployment
 
-Production Kubernetes deployment for Litestar applications. Covers Deployment, Service, HPA, Ingress, and GKE-specific patterns (Workload Identity, Cloud SQL Auth Proxy).
+- [Architecture](#architecture)
+- [API Deployment](#api-deployment)
+- [Worker Deployment](#worker-deployment)
+- [GKE Autopilot Scale-Out and Ephemeral PVCs](#gke-autopilot-scale-out-and-ephemeral-pvcs)
+- [Database Migration Job](#database-migration-job)
+- [HorizontalPodAutoscaler](#horizontalpodautoscaler)
+- [Ingress with TLS](#ingress-with-tls)
+- [GKE Workload Identity](#gke-workload-identity)
+- [Resource Sizing](#resource-sizing)
+
+Production Kubernetes and GKE manifests for Litestar web APIs, workers, migrations, autoscaling, and Workload Identity.
 
 ## Architecture
 
 ```text
 Ingress (nginx) -> api-service -> API Deployment (Litestar + Granian)
-                                  Worker Deployment (SAQ)
-                                  PostgreSQL StatefulSet
-                                  Redis StatefulSet
+                                  Worker Deployment (SAQ / queues)
+                                  PostgreSQL / Redis
 ```
 
 ## API Deployment
@@ -21,7 +30,6 @@ metadata:
   namespace: {{ namespace }}
   labels:
     app: api
-    app.kubernetes.io/component: backend
 spec:
   replicas: {{ api_replicas }}
   selector:
@@ -97,18 +105,11 @@ spec:
       volumes:
         - name: tmp-volume
           emptyDir: {}
-      affinity:
-        podAntiAffinity:
-          preferredDuringSchedulingIgnoredDuringExecution:
-            - weight: 100
-              podAffinityTerm:
-                labelSelector:
-                  matchLabels:
-                    app: api
-                topologyKey: kubernetes.io/hostname
 ```
 
-## Worker Deployment (`litestar-saq` or `litestar-queues`)
+## Worker Deployment
+
+Use `Dockerfile.worker` (`litestar workers run` for `litestar-saq` or `litestar queues run --max-concurrency 10 --drain-timeout 30.0` for `litestar-queues`):
 
 ```yaml
 apiVersion: apps/v1
@@ -134,8 +135,6 @@ spec:
       containers:
         - name: worker
           image: {{ worker_image_repo }}:{{ image_tag }}
-          # Uses Dockerfile.worker CMD: `litestar workers run` (litestar-saq)
-          # or `litestar queues run --max-concurrency 10 --drain-timeout 30.0` (litestar-queues)
           env:
             - name: SAQ_USE_SERVER_LIFESPAN
               value: "false"
@@ -165,11 +164,11 @@ spec:
           emptyDir: {}
 ```
 
-No HTTP probes are required for queue-only workers unless a lightweight worker health/metrics port (e.g. `containerPort: 8081` serving `/healthz` for `livenessProbe`/`readinessProbe`) is exposed; otherwise Kubernetes restarts the pod if the process exits. Set `terminationGracePeriodSeconds: 120` (greater than Granian's `--workers-kill-timeout + 5`s or worker `--drain-timeout`) to allow in-flight tasks to finish before `SIGKILL`. When using `litestar-queues`, configure `QueueConfig(maintenance=QueueMaintenanceConfig(...))` and add a Kubernetes `CronJob` that invokes `litestar queues run-maintenance` periodically to reconcile external executions, recover stale tasks, and prune terminal task/event history.
+Set `terminationGracePeriodSeconds: 120` above `--workers-kill-timeout + 5`s and `--drain-timeout`. With `litestar-queues`, add a `CronJob` running `litestar queues run-maintenance` to reconcile external executions, recover stale tasks, and prune terminal history.
 
-### GKE Autopilot `Scale-Out`, Generic Ephemeral PVCs, & Worker Health Ports
+## GKE Autopilot Scale-Out and Ephemeral PVCs
 
-For batch-heavy API/worker pods on GKE Autopilot that need high disk IOPS or isolated scratch storage (`/work/tmp`) without managing node pools:
+Use `Scale-Out` nodes, generic ephemeral PVCs for isolated `/work/tmp` scratch storage, and an optional private worker health port (`8081/healthz`):
 
 ```yaml
 spec:
@@ -200,9 +199,9 @@ spec:
                 storage: 20Gi
 ```
 
-## Database Migration Job (Match-Your-Stack)
+## Database Migration Job
 
-Run schema migrations as a one-off Kubernetes `Job` before rolling out a new API image:
+Run migrations as a one-off `Job` before rolling out a new API image:
 
 ```yaml
 apiVersion: batch/v1
@@ -223,8 +222,8 @@ spec:
       containers:
         - name: migrate
           image: {{ api_image_repo }}:{{ image_tag }}
-          # Option A (advanced-alchemy): ["litestar", "database", "upgrade", "--no-prompt"]
-          # Option B (sqlspec):          ["litestar", "db", "upgrade", "--no-prompt"]
+          # advanced-alchemy: ["litestar", "database", "upgrade", "--no-prompt"]
+          # sqlspec:          ["litestar", "db", "upgrade", "--no-prompt"]
           command: ["litestar", "database", "upgrade", "--no-prompt"]
           envFrom:
             - configMapRef:
@@ -294,39 +293,23 @@ metadata:
 spec:
   ingressClassName: nginx
   tls:
-    - hosts:
-        - app.example.com
+    - hosts: [app.example.com]
       secretName: app-tls
   rules:
     - host: app.example.com
       http:
         paths:
-          - path: /api
-            pathType: Prefix
-            backend:
-              service:
-                name: api-service
-                port:
-                  number: 80
           - path: /health
             pathType: Exact
             backend:
-              service:
-                name: api-service
-                port:
-                  number: 80
+              service: { name: api-service, port: { number: 80 } }
           - path: /
             pathType: Prefix
             backend:
-              service:
-                name: api-service
-                port:
-                  number: 80
+              service: { name: api-service, port: { number: 80 } }
 ```
 
 ## GKE Workload Identity
-
-Bind a Kubernetes ServiceAccount to a GCP service account for secure access to GCP APIs without storing credentials:
 
 ```yaml
 apiVersion: v1
@@ -338,8 +321,6 @@ metadata:
     iam.gke.io/gcp-service-account: app-sa@my-project.iam.gserviceaccount.com
 ```
 
-Then in GCP:
-
 ```bash
 gcloud iam service-accounts add-iam-policy-binding \
     app-sa@my-project.iam.gserviceaccount.com \
@@ -347,32 +328,12 @@ gcloud iam service-accounts add-iam-policy-binding \
     --member "serviceAccount:my-project.svc.id.goog[namespace/litestar-app]"
 ```
 
-## Deploy tool
-
-The fullstack-spa ships with a Python deploy script (`tools/deploy/k8s/deploy.py`) that renders Jinja2 templates and applies them via kubectl:
-
-```bash
-# Deploy to dev
-python deploy.py deploy -e dev --env-file .env --api-image-repo gcr.io/my-project/app
-
-# Deploy to production with a pinned tag
-python deploy.py deploy -e prod --tag v1.2.3 --env-file .env \
-    --api-image-repo gcr.io/my-project/app \
-    --gcp-service-account app-sa@my-project.iam.gserviceaccount.com
-
-# Delete dev resources
-python deploy.py delete -e dev --env-file .env
-```
-
-The deploy tool renders templates in dependency order: namespace, secrets, configmap, statefulsets, services, deployments, HPAs, ingress.
-
-## Environment-specific resource sizing
+## Resource Sizing
 
 | Resource | Dev | Prod |
 | --- | --- | --- |
-| API replicas | 1 | 2-10 (HPA) |
-| Worker replicas | 1 | 2-10 (HPA) |
-| API CPU request/limit | 100m / 500m | 200m / 1000m |
-| API memory request/limit | 256Mi / 512Mi | 512Mi / 1Gi |
-| DB storage | 5Gi | 20Gi |
-| HPA CPU target | 70% | 60% |
+| API / Worker replicas | `1` / `1` | `2-10` (HPA) |
+| API CPU request / limit | `100m` / `500m` | `200m` / `1000m` |
+| API memory request / limit | `256Mi` / `512Mi` | `512Mi` / `1Gi` |
+| DB storage | `5Gi` | `20Gi` |
+| HPA CPU target | `70%` | `60%` |

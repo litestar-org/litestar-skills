@@ -1,19 +1,22 @@
 # Docker Compose
 
-Full Docker Compose stack for local development and staging. Runs the Litestar app, SAQ worker, database migrator, PostgreSQL, and Valkey (Redis-compatible cache).
+- [Application Stack](#application-stack)
+- [Infrastructure-Only Stack](#infrastructure-only-stack)
+- [Usage and Design Decisions](#usage-and-design-decisions)
+- [Example Environment File](#example-environment-file)
 
-## Application Stack (docker-compose.yml)
+Local and staging Compose stacks for the Litestar app, background worker, migrator, PostgreSQL, and Valkey.
+
+## Application Stack
 
 ```yaml
 services:
   cache:
     image: valkey/valkey:latest
-    ports:
-      - "16379:6379"
+    ports: ["16379:6379"]
     hostname: cache
     command: valkey-server --appendonly yes
-    volumes:
-      - cache-data:/data
+    volumes: [cache-data:/data]
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "valkey-cli", "ping"]
@@ -23,15 +26,13 @@ services:
 
   db:
     image: postgres:latest
-    ports:
-      - "15432:5432"
+    ports: ["15432:5432"]
     hostname: db
     environment:
       POSTGRES_PASSWORD: "app"
       POSTGRES_USER: "app"
       POSTGRES_DB: "app"
-    volumes:
-      - db-data:/var/lib/postgresql
+    volumes: [db-data:/var/lib/postgresql]
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "app"]
@@ -45,69 +46,55 @@ services:
       dockerfile: tools/deploy/docker/Dockerfile.distroless
     restart: always
     depends_on:
-      db:
-        condition: service_healthy
-      cache:
-        condition: service_healthy
-    ports:
-      - "8000:8000"
+      db: { condition: service_healthy }
+      cache: { condition: service_healthy }
+    ports: ["8000:8000"]
     environment:
       VITE_DEV_MODE: "false"
       SAQ_USE_SERVER_LIFESPAN: "false"
-    env_file:
-      - .env.docker
+    env_file: [.env.docker]
 
   worker:
     build:
       context: .
       dockerfile: tools/deploy/docker/Dockerfile.distroless
-    # Match-Your-Stack: use `litestar workers run` (litestar-saq) or `litestar queues run` (litestar-queues)
+    # litestar-saq: litestar workers run | litestar-queues: litestar queues run
     command: litestar workers run
     restart: always
     depends_on:
-      db:
-        condition: service_healthy
-      cache:
-        condition: service_healthy
-    env_file:
-      - .env.docker
+      db: { condition: service_healthy }
+      cache: { condition: service_healthy }
+    env_file: [.env.docker]
 
   migrator:
     build:
       context: .
       dockerfile: tools/deploy/docker/Dockerfile.distroless
     restart: "no"
-    # Match-Your-Stack:
-    #   advanced-alchemy -> command: litestar database upgrade --no-prompt
-    #   sqlspec          -> command: litestar db upgrade --no-prompt
+    # advanced-alchemy: litestar database upgrade --no-prompt
+    # sqlspec:          litestar db upgrade --no-prompt
     command: litestar database upgrade --no-prompt
-    env_file:
-      - .env.docker
+    env_file: [.env.docker]
     depends_on:
-      db:
-        condition: service_healthy
-      cache:
-        condition: service_healthy
+      db: { condition: service_healthy }
+      cache: { condition: service_healthy }
 
 volumes:
   db-data: {}
   cache-data: {}
 ```
 
-## Infrastructure-Only Stack (docker-compose.infra.yml)
+## Infrastructure-Only Stack
 
-For running only infrastructure services (database, cache, mail, object storage) while developing the app locally:
+Run backing services in Docker while developing the app locally:
 
 ```yaml
 services:
   cache:
     image: valkey/valkey:latest
-    ports:
-      - "16379:6379"
-    hostname: cache
+    ports: ["16379:6379"]
     command: valkey-server --appendonly yes
-    volumes:
-      - cache-data:/data
+    volumes: [cache-data:/data]
     healthcheck:
       test: ["CMD", "valkey-cli", "ping"]
       interval: 1s
@@ -116,15 +103,12 @@ services:
 
   db:
     image: postgres:latest
-    ports:
-      - "15432:5432"
-    hostname: db
+    ports: ["15432:5432"]
     environment:
       POSTGRES_PASSWORD: "app"
       POSTGRES_USER: "app"
       POSTGRES_DB: "app"
-    volumes:
-      - db-data:/var/lib/postgresql
+    volumes: [db-data:/var/lib/postgresql]
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "app"]
       interval: 2s
@@ -133,9 +117,7 @@ services:
 
   mailpit:
     image: axllent/mailpit:latest
-    ports:
-      - "18025:8025"  # Web UI
-      - "11025:1025"  # SMTP
+    ports: ["18025:8025", "11025:1025"]
     healthcheck:
       test: ["CMD", "sh", "-c", "wget --no-verbose --tries=1 --spider http://localhost:8025/livez || exit 1"]
       interval: 10s
@@ -144,16 +126,13 @@ services:
 
   storage:
     image: rustfs/rustfs:latest
-    ports:
-      - "19000:9000"   # S3 API
-      - "19001:9001"   # Web Console
+    ports: ["19000:9000", "19001:9001"]
     environment:
       RUSTFS_ACCESS_KEY: "app"
       RUSTFS_SECRET_KEY: "app"
       RUSTFS_VOLUMES: "/data"
       RUSTFS_CONSOLE_ENABLE: "true"
-    volumes:
-      - storage-data:/data
+    volumes: [storage-data:/data]
 
 volumes:
   db-data: {}
@@ -161,31 +140,23 @@ volumes:
   storage-data: {}
 ```
 
-Usage:
+## Usage and Design Decisions
 
 ```bash
-# Infrastructure only (run app locally with `litestar run`)
 docker compose -f docker-compose.infra.yml up -d
-
-# Full stack
 docker compose up -d
-
-# Run migrations
 docker compose run --rm migrator
 ```
 
-## Design decisions
-
 | Decision | Rationale |
 | --- | --- |
-| Valkey over Redis | Drop-in Redis replacement, fully open-source (BSD license). |
-| Port offsets (15432, 16379) | Avoid conflicts with locally installed PostgreSQL/Redis. |
-| `condition: service_healthy` | App and worker wait for healthy database and cache before starting. |
-| Separate `migrator` service | Runs once (`restart: "no"`), applies schema migrations (`litestar database upgrade --no-prompt` for `advanced-alchemy`, or `litestar db upgrade --no-prompt` for `sqlspec`), then exits. |
-| `SAQ_USE_SERVER_LIFESPAN: "false"` | Worker and app manage SAQ lifecycle independently. |
-| `.env.docker` file | All environment variables in one file. Never committed to git. |
+| Valkey over Redis | Drop-in BSD-licensed Redis replacement |
+| Port offsets (`15432`, `16379`) | Avoid collisions with host Postgres/Redis |
+| `condition: service_healthy` | App and worker wait for ready dependencies |
+| Dedicated `migrator` (`restart: "no"`) | Applies migrations once and exits |
+| `SAQ_USE_SERVER_LIFESPAN: "false"` | App and worker manage SAQ lifecycle separately |
 
-## Example .env.docker
+## Example Environment File
 
 ```bash
 LITESTAR_APP=app.server.asgi:create_app
@@ -196,3 +167,5 @@ LITESTAR_HOST=0.0.0.0
 LITESTAR_PORT=8000
 LOG_LEVEL=DEBUG
 ```
+
+Keep `.env.docker` untracked in git.

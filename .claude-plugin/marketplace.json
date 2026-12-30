@@ -1,7 +1,7 @@
 {
   "name": "litestar",
   "metadata": {
-    "description": "The Litestar Marketplace — opinionated first-party skills, plugins, subagents, commands, and MCP servers for Litestar and its ecosystem"
+    "description": "The Litestar Marketplace for first-party Litestar ecosystem agent skills and reviewer agent"
   },
   "owner": {
     "name": "litestar-org",
@@ -11,8 +11,8 @@
     {
       "name": "litestar",
       "source": "./",
-      "description": "Opinionated first-party agent skills, plugins, subagents, slash commands, and MCP servers for the Litestar framework ecosystem",
-      "version": "0.18.0",
+      "description": "Opinionated first-party agent skills and reviewer agent for the Litestar framework ecosystem",
+      "version": "0.19.0",
       "author": {
         "name": "Cody Fincher",
         "email": "cofin@litestar.dev"

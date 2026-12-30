@@ -1,15 +1,22 @@
 # Google Cloud Run
 
-Serverless container deployment for Litestar applications. Cloud Run runs your container on demand, scaling from zero to N instances based on HTTP traffic.
+- [Deploy with gcloud CLI](#deploy-with-gcloud-cli)
+- [Service Manifest](#service-manifest)
+- [Cloud SQL Connection](#cloud-sql-connection)
+- [Key Settings](#key-settings)
+- [Direct VPC Egress and Ephemeral Disk](#direct-vpc-egress-and-ephemeral-disk)
+- [Background Tasks](#background-tasks)
+- [Database Migrations via Jobs](#database-migrations-via-jobs)
+- [Identity-Aware Proxy](#identity-aware-proxy)
+
+Serverless container deployment for Litestar apps using Cloud Run Services, Jobs, Direct VPC Egress, and Cloud Tasks push workers.
 
 ## Deploy with gcloud CLI
 
 ```bash
-# Build and push to Artifact Registry
 docker build -f Dockerfile.distroless -t us-docker.pkg.dev/my-project/repo/app:v1.0.0 .
 docker push us-docker.pkg.dev/my-project/repo/app:v1.0.0
 
-# Deploy
 gcloud run deploy my-app \
     --image us-docker.pkg.dev/my-project/repo/app:v1.0.0 \
     --platform managed \
@@ -27,7 +34,7 @@ gcloud run deploy my-app \
     --allow-unauthenticated
 ```
 
-## service.yaml
+## Service Manifest
 
 ```yaml
 apiVersion: serving.knative.dev/v1
@@ -73,9 +80,9 @@ spec:
             periodSeconds: 15
 ```
 
-## Cloud SQL connection
+## Cloud SQL Connection
 
-Cloud Run connects to Cloud SQL (managed PostgreSQL) via the built-in Cloud SQL connector — no sidecar proxy needed:
+Connect via the built-in Cloud SQL Unix socket (`/cloudsql/<instance-connection-name>`):
 
 ```bash
 gcloud run deploy my-app \
@@ -83,42 +90,23 @@ gcloud run deploy my-app \
     --set-env-vars "DATABASE_URL=postgresql+asyncpg://user:pass@/dbname?host=/cloudsql/my-project:us-central1:my-instance"
 ```
 
-The Cloud SQL connector mounts a Unix socket at `/cloudsql/<instance-connection-name>`. Use the `?host=` query parameter to point asyncpg at the socket.
+Alternatively, use `google.cloud.sql.connector.Connector().connect_async(...)` when a Unix socket is not mounted.
 
-For Python-native connection (without Unix socket), use the `cloud-sql-python-connector` library:
-
-```python
-from google.cloud.sql.connector import Connector
-
-connector = Connector()
-
-
-async def get_connection() -> object:
-    """Create an asyncpg connection to Cloud SQL via the Python Connector."""
-    return await connector.connect_async(
-        "my-project:us-central1:my-instance",
-        "asyncpg",
-        user="app",
-        password="secret",
-        db="appdb",
-    )
-```
-
-## Key Cloud Run settings
+## Key Settings
 
 | Setting | Recommended | Rationale |
 | --- | --- | --- |
-| `min-instances` | 1+ | Avoids cold start on first request. Set to 0 for cost savings in dev. |
-| `max-instances` | 10-100 | Prevents runaway scaling. |
-| `concurrency` | 80 | Granian handles concurrent requests well. Match to worker count. |
-| `cpu-throttling: false` | Yes | Keeps CPU allocated even when idle. Needed for background processing. |
-| `startup-cpu-boost` | Yes | Extra CPU during startup for faster cold starts. |
-| `timeout` | 300s | Max request duration. Increase for long-running API calls. |
-| `LITESTAR_TRUSTED_PROXIES` | `"*"` | Allows `litestar-vite` `ProxyHeadersMiddleware` to trust `X-Forwarded-Proto` / `X-Forwarded-Host` from the Cloud Run load balancer. For API-only Granian deployments without `litestar-vite`, register `partial(wrap_asgi_with_proxy_headers, trusted_hosts=["*"])` from `granian.utils.proxies` in `Litestar(middleware=[...])`. |
+| `min-instances` | `1+` | Avoids cold starts; use `0` in dev |
+| `max-instances` | `10-100` | Caps runaway scaling |
+| `concurrency` | `80` | Matches concurrent Granian request handling |
+| `cpu-throttling: false` | Yes | Keeps CPU allocated for background work |
+| `startup-cpu-boost` | Yes | Faster startup during cold boots |
+| `timeout` | `300s` | Max request duration |
+| `LITESTAR_TRUSTED_PROXIES` | `"*"` | Lets `litestar-vite` `ProxyHeadersMiddleware` trust Cloud Run headers; API-only apps use `wrap_asgi_with_proxy_headers` |
 
-## Direct VPC Egress & Ephemeral Disk Volumes
+## Direct VPC Egress and Ephemeral Disk
 
-Use Direct VPC Egress to reach private Cloud SQL, Memorystore Redis/Valkey, or internal services without a Serverless VPC Access connector, and mount an ephemeral `emptyDir` volume at `/work/tmp` (`TMPDIR=/work/tmp`) for scratch processing or temporary exports:
+Reach private Cloud SQL or Memorystore Redis/Valkey without a Serverless VPC Access connector, and mount an ephemeral `emptyDir` at `/work/tmp` (`TMPDIR=/work/tmp`):
 
 ```yaml
 apiVersion: serving.knative.dev/v1
@@ -148,18 +136,15 @@ spec:
             sizeLimit: 2Gi
 ```
 
-## Background Tasks on Cloud Run (Match-Your-Stack)
+## Background Tasks
 
-Cloud Run Services scale based on incoming HTTP traffic and scale to zero when idle, so continuous polling daemons (`litestar workers run` or `litestar queues run`) should not run inside a scale-to-zero HTTP Service.
+Do not run continuous polling daemons inside scale-to-zero HTTP services.
 
-### Option A1: `litestar-queues` Private Cloud Tasks Worker & Maintenance Sweeps
+### Cloud Tasks Push Worker (`litestar-queues`)
 
-`CloudTasksExecutionConfig` (`pip install "litestar-queues[cloud-tasks]"`) keeps **no polling worker process** (`WorkerConfig(placement="external")`). When the public web service enqueues a task, `QueueService.enqueue()` persists the record (`SQLSpecBackendConfig` with `worker_wakeups=None` or `SQLAlchemyBackendConfig`) and schedules a Google Cloud Task (`schedules_on_enqueue=True`).
-
-Deploy a **private** Cloud Run push-worker service (`run.googleapis.com/ingress: internal`, no `--allow-unauthenticated`, granting `roles/run.invoker` only to the Cloud Tasks OIDC service account) to execute `POST /_litestar-queues/cloud-tasks`, and schedule a periodic Cloud Run Job (`--args "queues,run-maintenance"`) via Cloud Scheduler for stale-task recovery, external reconciliation, and retention sweeps:
+`CloudTasksExecutionConfig` (`litestar-queues[cloud-tasks]`) requires no polling worker (`WorkerConfig(placement="external")`). Deploy an internal-ingress private Service with OIDC `roles/run.invoker` only to handle `POST /_litestar-queues/cloud-tasks`, plus a Cloud Scheduler-triggered maintenance Job:
 
 ```bash
-# Private Cloud Tasks push-worker Service (internal ingress + OIDC invoker only)
 gcloud run deploy my-app-worker \
     --image us-docker.pkg.dev/my-project/repo/app:v1.0.0 \
     --region us-central1 \
@@ -167,7 +152,6 @@ gcloud run deploy my-app-worker \
     --no-allow-unauthenticated \
     --service-account worker-sa@my-project.iam.gserviceaccount.com
 
-# Periodic maintenance sweep Job (invoked by Cloud Scheduler)
 gcloud run jobs create my-app-maintenance \
     --image us-docker.pkg.dev/my-project/repo/app:v1.0.0 \
     --region us-central1 \
@@ -176,11 +160,9 @@ gcloud run jobs create my-app-maintenance \
     --service-account worker-sa@my-project.iam.gserviceaccount.com
 ```
 
-### Option A2: `litestar-queues` on Cloud Run Jobs (Isolated Per-Task Containers)
+### Cloud Run Jobs (`litestar-queues`)
 
-`CloudRunExecutionConfig` (`pip install "litestar-queues[cloudrun]"`) runs each task in an **isolated Cloud Run Job execution** via `litestar queues run-task`:
-
-- **Step 1**: Configure `QueueConfig` with a persistent `queue_backend` and `execution_backend=CloudRunExecutionConfig(...)`:
+`CloudRunExecutionConfig` (`litestar-queues[cloudrun]`) runs each task in an isolated Cloud Run Job execution via `litestar queues run-task`:
 
 ```python
 from litestar_queues import (
@@ -199,10 +181,7 @@ def create_queue_config() -> QueueConfig:
             project_id="my-project",
             region="us-central1",
             job_name="my-app-tasks",
-            profiles={
-                "default": "my-app-tasks",
-                "heavy": "my-app-tasks-heavy",
-            },
+            profiles={"default": "my-app-tasks", "heavy": "my-app-tasks-heavy"},
             timeout=900,
         ),
         worker=WorkerConfig(placement="server"),
@@ -216,8 +195,6 @@ def create_queue_config() -> QueueConfig:
     )
 ```
 
-- **Step 2**: Deploy a **Cloud Run Job** using the same container image with `litestar queues run-task` as its entrypoint and `QUEUES_CONFIG_FACTORY` pointing to a callable that returns your `QueueConfig` or `QueueService`:
-
 ```bash
 gcloud run jobs create my-app-tasks \
     --image us-docker.pkg.dev/my-project/repo/app:v1.0.0 \
@@ -229,18 +206,19 @@ gcloud run jobs create my-app-tasks \
     --service-account app-sa@my-project.iam.gserviceaccount.com
 ```
 
-The dispatcher worker reserves pending records (`reserve_external_dispatch`) and triggers a Cloud Run Job execution passing `QUEUES_TASK_ID` (plus any `CloudRunExecutionConfig.extra_env`); the Cloud Run Job loads `QUEUES_CONFIG_FACTORY`, claims the live record by `QUEUES_TASK_ID`, executes the task with heartbeats, and exits immediately. For scheduled reconciliation, stale recovery, and retention pruning, configure `QueueConfig(maintenance=QueueMaintenanceConfig(...))` and trigger a second Cloud Run Job (`--args "queues,run-maintenance"`) via Cloud Scheduler. See [`../../litestar-queues/SKILL.md`](../../litestar-queues/SKILL.md).
+The dispatcher passes `QUEUES_TASK_ID`; the Job claims it, runs with heartbeats, and exits. Pair with a `run-maintenance` Job for stale recovery and retention pruning (see `litestar-queues`).
 
-### Option B: Long-Running Workers (`litestar-saq` or `litestar-queues` Daemon)
+### Long-Running Workers (`litestar-saq` or `litestar-queues`)
 
-If you use `litestar-saq` (`litestar workers run`) or continuous `litestar queues run` / `run-consumer` workers, deploy them on **GKE**, **Compute Engine**, or a dedicated Cloud Run Worker Pool / Service with `min-instances: 1` and `cpu-throttling: false`.
+Run `litestar workers run` or continuous `litestar queues run` / `run-consumer` on GKE, Compute Engine, or a dedicated Worker Pool / Service with `min-instances: 1` and `cpu-throttling: false`.
 
-## Database Migrations via Cloud Run Jobs (Match-Your-Stack)
+## Database Migrations via Jobs
 
-Run schema migrations before deploying a new revision using a one-shot Cloud Run Job:
+Run migrations before rolling traffic:
 
 ```bash
-# Option A: advanced-alchemy (litestar database upgrade --no-prompt)
+# advanced-alchemy: --args "database,upgrade,--no-prompt"
+# sqlspec:          --args "db,upgrade,--no-prompt"
 gcloud run jobs create my-app-migrate \
     --image us-docker.pkg.dev/my-project/repo/app:v1.0.0 \
     --region us-central1 \
@@ -250,29 +228,17 @@ gcloud run jobs create my-app-migrate \
     --set-secrets "DATABASE_URL=database-url:latest,SECRET_KEY=secret-key:latest" \
     --service-account app-sa@my-project.iam.gserviceaccount.com
 
-# Option B: sqlspec (litestar db upgrade --no-prompt)
-gcloud run jobs create my-app-migrate \
-    --image us-docker.pkg.dev/my-project/repo/app:v1.0.0 \
-    --region us-central1 \
-    --command "litestar" \
-    --args "db,upgrade,--no-prompt" \
-    --set-env-vars "LITESTAR_APP=app.server.asgi:create_app" \
-    --set-secrets "DATABASE_URL=database-url:latest,SECRET_KEY=secret-key:latest" \
-    --service-account app-sa@my-project.iam.gserviceaccount.com
-
-# Execute and wait for completion before traffic rollout
 gcloud run jobs execute my-app-migrate --region us-central1 --wait
 ```
 
-## IAP (Identity-Aware Proxy)
+## Identity-Aware Proxy
 
-Cloud Run services behind IAP receive the `X-Goog-IAP-JWT-Assertion` header. See the [litestar app deployment reference](litestar-app.md) for `GoogleIAPConfig` and IAP middleware integration.
+Match `IAP_AUDIENCE` to the ingress path (see [litestar-app.md](litestar-app.md) for `GoogleIAPConfig` and middleware):
 
-- **External HTTPS Load Balancer + IAP**: audience format is `/projects/<PROJECT_NUMBER>/global/backendServices/<BACKEND_SERVICE_ID>`.
-- **Cloud Run direct IAP**: audience format is `/projects/<PROJECT_NUMBER>/locations/<REGION>/services/<SERVICE_NAME>`.
+- **External HTTPS Load Balancer + IAP**: `/projects/<PROJECT_NUMBER>/global/backendServices/<BACKEND_SERVICE_ID>`
+- **Cloud Run direct IAP**: `/projects/<PROJECT_NUMBER>/locations/<REGION>/services/<SERVICE_NAME>`
 
 ```bash
-# Enable IAP audience verification on Cloud Run (HTTPS Load Balancer backend service)
 gcloud run services update my-app \
     --region us-central1 \
     --set-env-vars "AUTH_IAP_ENABLED=true,IAP_AUDIENCE=/projects/PROJECT_NUMBER/global/backendServices/BACKEND_SERVICE_ID"

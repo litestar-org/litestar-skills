@@ -1,28 +1,30 @@
-# litestar-security — OAuth, OIDC, and Sign in with Apple Reference
+# OAuth, OIDC, and Sign in with Apple Reference
 
-Interactive OAuth 2.0 / OIDC login, `form_post` callbacks, Sign in with Apple (web, native iOS, and Server-to-Server notifications), transaction protectors, and step-up authorization.
+Contents:
 
-## Core OAuth Configuration & Callback Modes
+- [Core OAuth Configuration and Callback Modes](#core-oauth-configuration-and-callback-modes)
+- [Transaction Protectors, Helpers, and Step-Up](#transaction-protectors-helpers-and-step-up)
+- [Sign in with Apple](#sign-in-with-apple)
+
+## Core OAuth Configuration and Callback Modes
 
 `OAuthConfig` and `OAuthEndpointConfig` govern browser OAuth/OIDC sign-in, account linking, and step-up flows:
 
-- **`response_mode` (`"query"` | `"form_post"`)**: `OAuthEndpointConfig` defaults to `"query"`; `AppleOAuthProvider` defaults to `"form_post"`. `OAuthConfig.response_mode` accepts `"query"`, `"form_post"`, or a collection of both, or derives `.response_modes` automatically from `OAuthLifecycleService.response_modes`. Explicit `response_mode` must cover every registered provider mode.
-- **Generated callback routes**: `OAuthConfig` mounts `GET /oauth/{provider}/callback` (`name="oauth.callback"`, `auth=public()`) and/or `POST /oauth/{provider}/callback` (`name="oauth.callback.form_post"`, `auth=public()`, `Body(media_type=RequestEncodingType.URL_ENCODED)`, decoding `OAuthFormPostCallback`).
-- **Browser binding cookie (`oauth_binding_cookie`)**: `OAuthLifecycleService` sets `SameSite=None; Secure; HttpOnly` on `__Host-litestar-security-oauth` for `form_post` registrations (cross-site `POST` from IdP) and `SameSite=Lax` for `query` registrations.
-- **Redirects & scoped failures**: `callback_redirect=True` responds with `303 See Other` to `return_to` (or `failure_redirect` with `?error=...` for expected `_CALLBACK_FAILURES`, letting unrelated `5xx`, `429`, or `403` errors propagate). Set `callback_redirect=False` for JSON API responses.
-- **Cancelled callbacks**: `await oauth_service.cancel_callback(provider=..., state=..., request=..., response_mode=...)` burns the transaction and maps `access_denied` and `user_cancelled_authorize` to `?error=access_denied`.
-- **Optional PKCE & dynamic client secrets**: `OAuthEndpointConfig` supports `use_pkce: bool = True` (rejects `use_pkce=False` when `client_auth is OAuthClientAuth.NONE`) and callable `client_secret: SecretStr | OAuthClientSecretFactory | None` (sync callable returning `SecretStr`; rejects coroutine functions).
-- **Comma-delimited scopes**: Set `OAuthEndpointConfig(response_scope_separator=",")` for providers (such as GitHub) returning comma-delimited scopes.
-- **Redirectless code exchange**: `OAuthProviderClient.exchange_authorization_code(code=..., client_id=..., client_secret=..., scopes=..., now=...)` exchanges native authorization codes without sending `redirect_uri`.
+- **`response_mode` (`"query"` | `"form_post"`):** `OAuthEndpointConfig` defaults to `"query"`; `AppleOAuthProvider` defaults to `"form_post"`. `OAuthConfig.response_mode` accepts one mode or both, or derives `.response_modes` from `OAuthLifecycleService.response_modes`. Explicit `response_mode` must cover every registered provider.
+- **Generated callback routes:** Mounts `GET /oauth/{provider}/callback` (`name="oauth.callback"`, `auth=public()`) and/or `POST /oauth/{provider}/callback` (`name="oauth.callback.form_post"`, `auth=public()`, decoding `OAuthFormPostCallback` from URL-encoded body).
+- **Browser binding cookie (`oauth_binding_cookie`):** Sets `SameSite=None; Secure; HttpOnly` on `__Host-litestar-security-oauth` for `form_post` flows and `SameSite=Lax` for `query`.
+- **Redirects and scoped failures:** `callback_redirect=True` responds `303 See Other` to `return_to` (or `failure_redirect?error=...` for expected callback errors, letting unrelated `5xx`/`429`/`403` errors propagate). Set `callback_redirect=False` for JSON responses.
+- **Cancelled callbacks:** `await oauth_service.cancel_callback(provider=..., state=..., request=..., response_mode=...)` burns the transaction and maps `access_denied` and `user_cancelled_authorize` to `?error=access_denied`.
+- **PKCE, Basic auth, and client secrets:** `OAuthEndpointConfig` supports `use_pkce=True` (rejects `False` with `OAuthClientAuth.NONE`) and sync callable `client_secret` factories returning `SecretStr`. `OAuthProviderClient` form-encodes `client_id` and `client_secret` before HTTP Basic encoding per RFC 6749 Section 2.3.1 (while `GitHubOAuthProvider.revoke` stays on RFC 7617 Basic auth).
+- **Comma-delimited scopes & redirectless exchange:** Set `response_scope_separator=","` for GitHub-style scope responses. `OAuthProviderClient.exchange_authorization_code(...)` exchanges native authorization codes without `redirect_uri`.
+- **OIDC discovery metadata:** `OIDCDiscoveryClient` also parses and pins optional `introspection_endpoint` and `userinfo_endpoint` URLs onto `OIDCMetadata` under the same HTTPS/origin-pinning rules (used with `OAuthIntrospectionVerifier`; see [providers.md](providers.md)).
 
-## Transaction Protectors, Store Helpers & Step-Up
+## Transaction Protectors, Helpers, and Step-Up
 
-- **Envelope serialization**: Wrap `ProviderTokenSet` values with `encode_provider_tokens(tokens)` / `decode_provider_tokens(payload)` behind an `OAuthTransactionProtector`.
-- **Store helpers (`litestar_security.providers.oauth`)**:
-  - `aware_utc(value)` validates timezone-aware `datetime` values and normalizes them to UTC.
-  - `oauth_transaction_associated_data(state_digest, binding_digest, provider, *, purpose=None)` builds domain-separated AEAD associated data (`purpose` in `{None, "pkce", "nonce"}`, validating 32-byte digests).
-- **Step-up OAuth authorizer**: `StepUpOAuthAuthorizer.from_step_up_service(step_up_service, epochs=epoch_store)` binds step-up grants using stable session identity (precedence: `Authorization` header -> native security session identity -> server-side session ID -> deterministic JSON of non-empty `scope["session"]` -> raw `Cookie` header fallback -> fail closed), preventing `CookieBackendConfig` AES-GCM nonce rotation from invalidating step-up grants.
-- **Transport testing (`httpx2`)**: All outbound provider clients (`OAuthProviderClient`, `GitHubOAuthProvider`, `AppleOAuthProvider`, `OIDCDiscoveryClient`) accept `transport: httpx2.AsyncBaseTransport | None`. Use `litestar_security.testing.FakeOAuthHTTPTransport(responses=[httpx2.Response(...)])` and `FakeOAuthProvider` in tests.
+- **Envelope serialization:** Wrap `ProviderTokenSet` values with `encode_provider_tokens()` / `decode_provider_tokens()` behind an `OAuthTransactionProtector`.
+- **Store helpers (`litestar_security.providers.oauth`):** `aware_utc(value)` enforces timezone-aware UTC `datetime`; `oauth_transaction_associated_data(state_digest, binding_digest, provider, *, purpose=None)` builds domain-separated AEAD associated data (`purpose` in `{None, "pkce", "nonce"}`, 32-byte digests).
+- **Step-up authorizer:** `StepUpOAuthAuthorizer.from_step_up_service(step_up_service, epochs=epoch_store)` binds grants to stable session identity (`Authorization` -> native session identity -> server session ID -> canonical `scope["session"]` -> raw `Cookie` -> fail closed).
+- **Transport testing (`httpx2`):** Outbound clients accept `transport: httpx2.AsyncBaseTransport | None`. Use `FakeOAuthHTTPTransport(responses=[httpx2.Response(...)])` and `FakeOAuthProvider` in tests.
 
 ```python
 from litestar_security.providers import OAuthConfig
@@ -34,28 +36,14 @@ from litestar_security.providers.oauth import (
     OAuthEndpointConfig,
     OAuthTransactionProtectorKey,
     StepUpOAuthAuthorizer,
-    decode_provider_tokens,
-    encode_provider_tokens,
 )
 
 protector = AESGCMOAuthTransactionProtector(
-    active_key=OAuthTransactionProtectorKey(
-        "v2",
-        application_secret_store.get_bytes("oauth-transaction-protector/v2"),
-    ),
-    retained_keys=(
-        OAuthTransactionProtectorKey(
-            "v1",
-            application_secret_store.get_bytes("oauth-transaction-protector/v1"),
-        ),
-    ),
+    active_key=OAuthTransactionProtectorKey("v2", application_secret_store.get_bytes("oauth/v2")),
+    retained_keys=(OAuthTransactionProtectorKey("v1", application_secret_store.get_bytes("oauth/v1")),),
 )
 transactions = MemoryOAuthTransactionStore(protector=protector)
-account_store = MemoryOAuthAccountStore(
-    provider="github",
-    client_id="github-client-id",
-    protector=protector,
-)
+account_store = MemoryOAuthAccountStore(provider="github", client_id="github-client-id", protector=protector)
 
 github_endpoint = OAuthEndpointConfig(
     name="github",
@@ -77,41 +65,29 @@ oauth_config = OAuthConfig(
     callback_redirect=True,
     failure_redirect="/login",
 )
-
-step_up_authorizer = StepUpOAuthAuthorizer.from_step_up_service(
-    step_up_service,
-    epochs=security_epoch_store,
-)
+step_up_authorizer = StepUpOAuthAuthorizer.from_step_up_service(step_up_service, epochs=security_epoch_store)
 ```
 
-Retain the previous `OAuthTransactionProtectorKey` in `retained_keys` **before** promoting a new `active_key`, and verify custom protectors with `litestar_security.testing.assert_oauth_transaction_protector_conformance`.
+Retain the previous `OAuthTransactionProtectorKey` in `retained_keys` before promoting a new `active_key`, and test custom protectors with `assert_oauth_transaction_protector_conformance`.
 
-## Sign in with Apple (Web, Native iOS, & Server Notifications)
+## Sign in with Apple
 
-Sign in with Apple uses P-256 ES256 client-secret JWTs (`AppleClientSecretSigner`, lifetime bounded to `1s..180d`), `response_mode="form_post"`, and pinned Apple JWKS (`apple_jwks_source()`):
+Apple uses ES256 client-secret JWTs (`AppleClientSecretSigner`, lifetime `1s..180d`), `response_mode="form_post"`, and `apple_jwks_source()`:
 
-- **Web registration**: Register `OAuthProviderRegistration.apple(provider=apple_provider, redirect_uri=...)`. `OAuthProviderRegistration` rejects an `AppleOAuthProvider` constructed with `client_secret=None`.
-- **First-login user payload**: Apple sends `user` JSON only on first consent in the `form_post` body. `OAuthLifecycleService.complete_callback(..., response_mode="form_post", user_payload=...)` parses it with `parse_apple_user()` (bounded 4 KiB / depth 4 JSON -> `AppleUserProfile` / `AppleUserName`) and detects relay addresses via `is_private_relay_email(email)`.
-- **Native iOS exchange**: Configure `native_client_ids` (and optional `native_client_secrets` or `signer.for_client(bundle_id)`). Call `await apple_provider.exchange_native(identity_token=..., authorization_code=..., raw_nonce=..., user=...)` (or `verify_identity_token(...)` when `client_secret=None` for native-only verification). `nonce` and `raw_nonce` are mutually exclusive; `c_hash` and `azp` are validated when present. Wire structs: `AppleNativeExchange` and `AppleNativeUser` (`camelCase` wire casing, secrets redacted in `__repr__`).
-- **Server-to-Server notifications**: Verify signed Apple webhook payloads (`AppleServerNotificationPayload`) with `AppleServerNotificationVerifier(audiences=..., jwks=jwks_provider)` returning `AppleServerNotification` (`AppleServerNotificationEventType`: `EMAIL_DISABLED`, `EMAIL_ENABLED`, `CONSENT_REVOKED`, `ACCOUNT_DELETE`), `InvalidCredentials`, or `VerificationUnavailable`.
-- **Constants in `litestar_security.providers.oauth`**: `APPLE_ISSUER`, `APPLE_JWKS_URI`, `APPLE_AUTHORIZATION_ENDPOINT`, `APPLE_TOKEN_ENDPOINT`, `APPLE_REVOCATION_ENDPOINT`, `APPLE_DEFAULT_SCOPES`, `APPLE_PRIVATE_RELAY_DOMAIN`.
+- **Web registration:** `OAuthProviderRegistration.apple(provider=apple_provider, redirect_uri=...)` rejects `client_secret=None`.
+- **First-login `user` field:** Parsed via `parse_apple_user()` (4 KiB / depth 4 -> `AppleUserProfile` / `AppleUserName`); detect relay addresses with `is_private_relay_email(email)`.
+- **Native iOS exchange:** Set `native_client_ids` (and optional `native_client_secrets` / `signer.for_client(bundle_id)`). Call `await apple_provider.exchange_native(identity_token=..., authorization_code=..., raw_nonce=..., user=...)` or `verify_identity_token(...)` when `client_secret=None`. `nonce` and `raw_nonce` are mutually exclusive; wire structs `AppleNativeExchange` and `AppleNativeUser` redact secrets in `__repr__`.
+- **Server-to-Server webhooks:** Verify `AppleServerNotificationPayload` with `AppleServerNotificationVerifier(audiences=..., jwks=jwks)` returning `AppleServerNotification` (`AppleServerNotificationEventType`: `EMAIL_DISABLED`, `EMAIL_ENABLED`, `CONSENT_REVOKED`, `ACCOUNT_DELETE`), `InvalidCredentials`, or `VerificationUnavailable`.
+- **Constants (`litestar_security.providers.oauth`):** `APPLE_ISSUER`, `APPLE_JWKS_URI`, `APPLE_AUTHORIZATION_ENDPOINT`, `APPLE_TOKEN_ENDPOINT`, `APPLE_REVOCATION_ENDPOINT`, `APPLE_DEFAULT_SCOPES`, `APPLE_PRIVATE_RELAY_DOMAIN`.
 
 ```python
 from datetime import timedelta
 
-from litestar_security import (
-    AppleClientSecretSigner,
-    AppleOAuthProvider,
-    AppleServerNotificationVerifier,
-)
+from litestar_security import AppleClientSecretSigner, AppleOAuthProvider, AppleServerNotificationVerifier
 from litestar_security.providers import CachedJWKSProvider, HttpxJWKSFetcher, apple_jwks_source
 from litestar_security.providers.oauth import OAuthProviderRegistration
 
-apple_jwks = CachedJWKSProvider(
-    entries=[apple_jwks_source()],
-    fetcher=HttpxJWKSFetcher(),
-    fetcher_owned=True,
-)
+apple_jwks = CachedJWKSProvider(entries=[apple_jwks_source()], fetcher=HttpxJWKSFetcher(), fetcher_owned=True)
 apple_signer = AppleClientSecretSigner(
     team_id="TEAM123456",
     key_id="KEY1234567",
@@ -135,14 +111,3 @@ apple_notifications = AppleServerNotificationVerifier(
     jwks=apple_jwks,
 )
 ```
-
-## Cross-References
-
-- **[Providers](providers.md)** — local accounts, multi-IAP, JWKS, untyped JWT opt-in, API keys, capability tokens.
-- **[Authentication](authentication.md)** — `POST /oauth/{provider}/callback` and CSRF coexistence.
-- **[Hardening](hardening.md)** — protector key rotation, HKDF subkeys, and MFA step-up transport binding.
-
-## Official References
-
-- <https://github.com/cofin/litestar-security/blob/main/docs/providers.rst>
-- <https://github.com/cofin/litestar-security/blob/main/docs/resource-server.rst>

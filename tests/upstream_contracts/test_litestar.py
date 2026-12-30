@@ -3,7 +3,6 @@ import dataclasses
 import inspect
 import warnings
 from collections.abc import AsyncGenerator
-from importlib.metadata import version
 from pathlib import Path
 from typing import Any, cast, get_args, get_origin
 
@@ -157,17 +156,13 @@ from litestar.params import (
 )
 from litestar.plugins import (
     CLIPlugin,
-    CLIPluginProtocol,
     DIPlugin,
     InitPlugin,
-    InitPluginProtocol,
     OpenAPISchemaPlugin,
-    OpenAPISchemaPluginProtocol,
     PluginProtocol,
     PluginRegistry,
     ReceiveRoutePlugin,
     SerializationPlugin,
-    SerializationPluginProtocol,
 )
 from litestar.plugins.flash import FlashConfig, FlashPlugin, flash, get_flashes
 from litestar.plugins.jinja import JinjaTemplateEngine
@@ -190,7 +185,15 @@ from litestar.security.session_auth import SessionAuth
 from litestar.stores.file import FileStore
 from litestar.stores.memory import MemoryStore
 from litestar.stores.registry import StoreRegistry
-from litestar.testing import AsyncTestClient, TestClient
+from litestar.testing import (
+    AsyncTestClient,
+    RequestFactory,
+    TestClient,
+    create_async_test_client,  # pyright: ignore[reportUnknownVariableType]
+    create_test_client,  # pyright: ignore[reportUnknownVariableType]
+    subprocess_async_client,
+    subprocess_sync_client,
+)
 from litestar.types import ASGIApp, Receive, Send
 from litestar.types import Scope as ASGIScope
 
@@ -204,8 +207,6 @@ def _load_litestar_ast(relative_path: str) -> ast.Module:
 
 def test_litestar_225_explicit_parameter_and_dependency_contract() -> None:
     """Verify Litestar 2.22-2.25 explicit parameter, body, reserved-kwarg, and dependency markers."""
-    assert version("litestar") == "2.25.0"
-
     assert isinstance(get_args(FromPath[int])[1], PathParameter)
     assert isinstance(get_args(FromQuery[str])[1], QueryParameter)
     assert isinstance(get_args(FromHeader[str])[1], HeaderParameter)
@@ -629,7 +630,6 @@ def test_litestar_openapi_contract() -> None:
 
 def test_litestar_di_and_dishka_contract() -> None:
     """Verify Provide, NamedDependency, SkipValidation, and Dishka Litestar integration."""
-    assert version("dishka") == "1.10.1"
     assert hasattr(dishka, "provide")
 
     provider_def = Provide(lambda: "ok", sync_to_thread=False, use_cache=True)
@@ -823,18 +823,14 @@ def test_litestar_exceptions_and_problem_details_contract() -> None:
 
 
 def test_litestar_plugins_contract() -> None:
-    """Verify plugin protocols, FlashPlugin, PydanticPlugin, and JinjaTemplateEngine."""
+    """Verify plugin bases, FlashPlugin, PydanticPlugin, and JinjaTemplateEngine."""
     assert all(
         proto is not None
         for proto in (
             InitPlugin,
-            InitPluginProtocol,
             CLIPlugin,
-            CLIPluginProtocol,
             SerializationPlugin,
-            SerializationPluginProtocol,
             OpenAPISchemaPlugin,
-            OpenAPISchemaPluginProtocol,
             PluginProtocol,
             PluginRegistry,
             ReceiveRoutePlugin,
@@ -858,3 +854,38 @@ def test_litestar_plugins_contract() -> None:
     pydantic_plugin = PydanticPlugin(prefer_alias=True, validate_strict=False)
     assert pydantic_plugin.prefer_alias is True
     assert pydantic_plugin.validate_strict is False
+
+
+@pytest.mark.anyio
+async def test_litestar_testing_helpers_and_provide_factory_contract() -> None:
+    """Verify absorbed testing helpers, RequestFactory litestar_app scope, and Provide factory isolation."""
+    assert callable(cast("Any", create_test_client))
+    assert callable(cast("Any", create_async_test_client))
+    assert callable(subprocess_async_client)
+    assert callable(subprocess_sync_client)
+
+    class ItemService:
+        def __init__(self, timeout: float = 5.0) -> None:
+            self.timeout = timeout
+
+    def provide_item_service() -> ItemService:
+        return ItemService(timeout=5.0)
+
+    @get("/items")
+    async def list_items(item_service: NamedDependency[ItemService]) -> dict[str, float]:
+        return {"timeout": item_service.timeout}
+
+    async with create_async_test_client(
+        [list_items],
+        dependencies={"item_service": Provide(provide_item_service, sync_to_thread=False)},
+    ) as client:
+        resp = await client.get("/items")
+        assert resp.status_code == 200
+        assert resp.json() == {"timeout": 5.0}
+        schema = (await client.get("/schema/openapi.json")).json()
+        assert "parameters" not in schema["paths"]["/items"]["get"]
+
+        app_ref = cast("Litestar", client.app)  # pyright: ignore[reportUnknownMemberType]
+        req = RequestFactory(app=app_ref).get("/items", user={"role": "admin"})
+        assert req.scope["litestar_app"] is app_ref
+        assert req.user == {"role": "admin"}

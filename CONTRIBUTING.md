@@ -1,71 +1,63 @@
 # Contributing to `litestar-skills`
 
-See [`docs/roadmap.md`](docs/roadmap.md) for deferred candidates and graduation triggers.
+`litestar-skills` ships 17 self-contained skills and one read-only reviewer agent from a single repository root across four harnesses: Codex, Claude Code, Antigravity, and OpenCode.
 
-## Adding or Updating a Skill
+## Skill Format and Rules
 
-1. Create `skills/<your-skill-name>/SKILL.md` (and optional `skills/<your-skill-name>/references/*.md`).
-2. Populate `SKILL.md` YAML frontmatter:
-   - `name` — kebab-case, must match directory name, ≤64 characters.
-   - `description` — trigger-only; starts with `Use when`, ≤500 characters, names concrete file/import/API signals, ends with `Not for X`, and avoids forbidden terms (`Auto-activate`, `Produces`, `Expert knowledge`, `Comprehensive`).
-3. Keep `SKILL.md` strictly under **24,000 bytes** (`< 24 KB`). Extract deep-dive reference material into `references/*.md`.
-4. Author the body in this XML-tagged section order:
-   - Code Style Rules → Quick Reference → `<workflow>` → `<guardrails>` → `<validation>` → `<example>` → References Index → Official References → Shared Styleguide Baseline (linking to [`skills/litestar-styleguide/`](skills/litestar-styleguide/SKILL.md)).
-5. Apply the Litestar-first-party bias and match-your-stack neutrality where multiple first-party or supported tools exist.
-6. Run `make validate` and `make check` before opening a PR.
+Every skill lives at `skills/<name>/SKILL.md` with optional flat reference files at `skills/<name>/references/*.md`. `tools/validate.py` enforces these rules:
 
-## Single-Root Multi-Harness Architecture
+| Rule | Requirement |
+| --- | --- |
+| `name` | Kebab-case, matches directory name, 64 characters or fewer |
+| `description` | Single-line quoted string, 240 characters or fewer. State what it does, include `Use when`, end with `Don't use for` |
+| Slash flags | Include both `user-invocable: false` and `disable-slash-command: true` |
+| `SKILL.md` size | Strictly under 7,500 bytes |
+| Reference files | Flat under `references/`, each 12,000 bytes or fewer, every file linked from `SKILL.md` |
+| Long references | Files over 100 lines start with a contents list linking to section anchors |
+| Self-contained links | Never link into another skill directory (`../other-skill/...`); name sibling skills in prose |
 
-`litestar-skills` uses a single-root layout with 7 version-synced manifests (plus the minimal Codex marketplace descriptor) and zero duplicate plugin trees:
+Keep instructions imperative, concise, and free of version-history tables, generic Python boilerplate, and phrases such as `Auto-activate`, `Produces`, `Expert knowledge`, or `Comprehensive`. Give one default and one escape hatch; pair hard constraints with a short rationale explaining why.
+
+For `SKILL.md`, use a one-line purpose statement, rules that change model behavior, one minimal copy-pasteable example, and a table telling the agent when to read each reference file.
+
+## Authoring Standards
+
+- Prefer `ruff format` and `ruff check` as the single Python formatter and linter.
+- Require Python 3.11+, PEP 604 unions (`T | None`), async I/O, and Google-style docstrings.
+- Avoid inline `#` comments in repository Python code; put explanations in docstrings.
+- Test public seams with `@pytest.mark.parametrize` and official fakes rather than mock-echo tests.
+- When documenting code that is only in a prerelease or intentionally shows a legacy/anti-pattern example, mark the fenced block with `# pragma: prerelease-example`, `# pragma: legacy-example`, or `# pragma: anti-pattern-example`.
+
+## Supported Harnesses
 
 | Manifest | Purpose |
 | --- | --- |
-| `pyproject.toml` | Canonical Python package & `bump-my-version` configuration |
-| `package.json` | JavaScript/Bun tooling metadata (`exports`: `"."` and `"./server"`) |
-| `plugin.json` | Google Antigravity plugin manifest (`logo`, `suggestedPrompts`) |
-| `.claude-plugin/plugin.json` | Claude Code plugin manifest (`hooks: "./hooks/hooks-claude.json"`) |
-| `.claude-plugin/marketplace.json` | Claude Code marketplace (`source: "./"`) |
-| `.codex-plugin/plugin.json` | Codex CLI plugin manifest (`skills: "./skills/"`, `hooks: "./hooks/hooks-codex.json"`) |
-| `.cursor-plugin/plugin.json` | Cursor plugin manifest (`hooks: "./hooks/hooks-cursor.json"`, `logo`) |
+| `pyproject.toml` | Python package, validation extras, docs dependency group, and `bump-my-version` config |
+| `package.json` | OpenCode plugin entry point and Markdown linting |
+| `plugin.json` | Google Antigravity plugin manifest |
+| `.claude-plugin/plugin.json` | Claude Code plugin manifest (no hooks) |
+| `.claude-plugin/marketplace.json` | Claude Code marketplace pointing to `./` |
+| `.codex-plugin/plugin.json` | Codex CLI plugin manifest (`skills: "./skills/"`, no hooks) |
 | `.agents/plugins/marketplace.json` | Minimal Codex marketplace descriptor (`path: "./"`, no duplicate `version`) |
+| `.opencode/plugins/litestar.js` | OpenCode V2 plugin registering skills and `litestar-reviewer` (no slash commands, no session hook) |
 
-Repository contributor guidance lives here and in workspace-scoped [`.agents/rules/litestar-project.md`](.agents/rules/litestar-project.md) rather than root `AGENTS.md` so Antigravity `plugin validate --strict` passes without warnings.
+Keep the repository root free of `AGENTS.md` and `CLAUDE.md` so Antigravity `plugin validate --strict` stays warning-free. Contributor rules live here and in `.agents/rules/litestar-project.md`.
 
-## Subagent Maintenance
+## Reviewer Agent
 
-Subagents live in two synchronized files:
+`agents/litestar-reviewer.md` is the single read-only reviewer definition used by Antigravity, Claude Code, and OpenCode. Use `#` H1 headings only (required by Antigravity), `model: inherit`, `mainAgent: false`, `subagent: true`, `readonly: true`, `inheritMcp: false`, `commandExecutionPolicy: sandbox`, and YAML lists for `disallowedTools` (including `Agent`) and `skills`. Detailed criteria live in `skills/litestar/references/review.md`.
 
-1. `agents/<name>.md` — shared Markdown subagent consumed by Google Antigravity, Claude Code, and Cursor. Must declare `name`, `description`, `model: inherit`, `mainAgent: false`, `subagent: true`, `readonly: true`, `inheritMcp: false`, `commandExecutionPolicy: sandbox`, YAML lists for `disallowedTools` (including `Agent`) and `skills`, and `#` H1 section headings in the Markdown body (never `##` H2+).
-2. `.codex/agents/<name>.toml` — Codex CLI TOML subagent declaring `name`, `description`, and `developer_instructions` (never a top-level `tools` array or no-op `sandbox_mode`).
+## Health Packs
 
-Both files are validated by `tools/validate.py`.
+Pure-TOML rule packs under `packs/*.toml` expose retired upstream symbols and official test doubles via the `flow.health_packs` entry point (`tools.packs:get_packs_dir`). `tools/validate.py` checks every pack's schema.
 
-## Declarative Health Packs (`packs/*.toml`)
-
-Pure-TOML packs under `packs/` register dependency-gated rules (`[pack].detect_dependencies`), retired upstream tokens (`retired_symbols`), and official test doubles (`[fakes]`) for `flow health` without adding runtime dependencies. `tools/validate.py` validates every pack's syntax, allowed keys, rule levels, and `[fakes]` entries.
-
-## Hooks Maintenance
-
-- `hooks/session-start.sh` — pure POSIX `sh` + `awk` detector and JSON envelope emitter (`--harness agy|claude|codex|cursor|json`, skips subagent turns via `parentConversationId`, scopes `pyproject.toml` detection to dependency/tool tables).
-- `hooks/session-start.ps1` — native Windows PowerShell equivalent (`-Harness agy|claude|codex|cursor|json`) wired via `commandWindows` (`${PLUGIN_ROOT}`) in `hooks/hooks-codex.json` and `powershell` (`${CLAUDE_PLUGIN_ROOT}`) in `hooks/hooks-claude.json`.
-- `hooks/hooks-cursor.json` — invokes `sh "${CURSOR_PLUGIN_ROOT:-.}/hooks/session-start.sh" --harness cursor`.
-- `.opencode/plugins/litestar.js` — in-process Node (`node:fs` / `node:path`) OpenCode V2 plugin registering bundled skills via `ctx.skill.transform`, slash commands via `ctx.command.transform`, and `litestar-reviewer` via `AgentEditor`.
-
-## Version Sync Rule
-
-All 7 versioned manifests are tracked in `[[tool.bumpversion.files]]` in `pyproject.toml`. `uv run python tools/validate.py` verifies version parity across all 7 files (and checks `.agents/plugins/marketplace.json` omits duplicate `version`) on every run.
-
-## Releasing
+## Checks and Releases
 
 ```bash
-make release bump=patch      # or minor, major
-git push origin HEAD --tags
+make check               # ruff, markdownlint, mypy, pyright, pytest, validate, check-skills
+make docs                # sphinx-build -W -b html docs docs/_build/html
+make check-upstream-releases
+make release bump=minor  # bumps all 6 versioned manifests atomically
 ```
 
-## Code Style
-
-- **Python 3.11+**, PEP 604 unions (`T | None`), Google-style docstrings, zero inline `#` comments in repository Python code.
-- **Canonical commands via Make**: `make install`, `make lint`, `make type-check`, `make test`, `make validate`, `make check`.
-- **Linting:** `ruff` + `oxlint` + `markdownlint-cli2` (`make lint`).
-- **Type-checking:** `mypy` + `pyright` (`make type-check`).
-- **Validation:** `tools/validate.py` + `tools/check-upstream-imports.py` + `tools/check-sample-kwargs.py` + `tools/check-skill-snippets.py` (`make validate`).
+All 6 versioned manifests stay synced in `[[tool.bumpversion.files]]` in `pyproject.toml`. Push signed commits and tags after verifying `make check` and `make docs`.

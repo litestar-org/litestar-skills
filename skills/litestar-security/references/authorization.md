@@ -1,33 +1,26 @@
-# litestar-security — Authorization Reference
+# Authorization Reference
 
-Authorization answers *what the caller may do*. It lives in Litestar's native
-`guards=[...]` and evaluates synchronously against a snapshot resolved once per
-request.
+Contents:
 
-## The Snapshot
+- [Snapshot and Resolver](#snapshot-and-resolver)
+- [Predicates and Combinators](#predicates-and-combinators)
+- [Path-Bound Tenant Checks](#path-bound-tenant-checks)
+- [Custom Predicates](#custom-predicates)
+- [Step-Up Assurance and Dependencies](#step-up-assurance-and-dependencies)
 
-`AuthorizationSnapshot` is the single source of truth for a request's grants. Mapping fields (`tenant_roles`, `resources`, `attributes`) use `FrozenDict` (`dict` subclass), so snapshots serialize directly with `json.dumps` and `msgspec.json.encode`.
+## Snapshot and Resolver
+
+`AuthorizationSnapshot` is resolved once per request. Mapping fields (`tenant_roles`, `resources`, `attributes`) use `FrozenDict` (`dict` subclass), so snapshots serialize with `json.dumps` and `msgspec.json.encode`.
 
 | Field | Holds |
 | --- | --- |
-| `roles` | Global role names (`frozenset[str]`) |
-| `scopes` | Scope strings (`frozenset[str]`) |
-| `capabilities` | Capability names (`frozenset[str]`) |
+| `roles` / `scopes` / `capabilities` | Global `frozenset[str]` grants |
 | `tenant_roles` | Roles per tenant (`Mapping[str, frozenset[str]]`) |
 | `tenant_ids` | Tenants the principal belongs to (`frozenset[str]`) |
-| `resources` | Resource permissions (`frozenset[ResourcePermission]`) |
-| `attributes` | Application-defined extras (`Mapping[str, object]`) |
+| `resources` | `frozenset[ResourcePermission]` |
+| `attributes` | Application extras (`Mapping[str, object]`) |
 
-## The Resolver
-
-Configure `SecurityConfig(authorization_resolver=...)` with an object that
-implements async `resolve(principal)`. Return a snapshot for an authorized
-principal, `InvalidCredentials` for an expected denial, or
-`VerificationUnavailable` for an expected dependency failure. It runs **once
-per request** — project roles and tenant memberships already loaded on
-`principal.user` with zero extra database queries, and expand hierarchical
-workspace roles additively (`MEMBER` → `{"member"}`, `ADMIN` →
-`{"member", "admin"}`, ownership adding `{"admin", "owner"}`):
+Configure `SecurityConfig(authorization_resolver=...)` with async `resolve(principal)` returning `AuthorizationSnapshot`, `InvalidCredentials`, or `VerificationUnavailable`. Project roles already loaded on `principal.user` without extra queries, and expand hierarchical workspace roles additively:
 
 ```python
 from litestar_security import AuthorizationSnapshot, InvalidCredentials, Principal
@@ -60,76 +53,35 @@ class AppAuthorizationResolver:
         )
 ```
 
-Credential restrictions are applied on top of the resolved snapshot by
-`resolve_authorization(snapshot, restrictions)`; a narrowly scoped API key
-therefore cannot exceed the account's own grants.
+Credential restrictions intersect on top of the resolved snapshot via `resolve_authorization(snapshot, restrictions)`, so a scoped API key cannot exceed the account's grants.
 
-## Predicates
+## Predicates and Combinators
 
 | Predicate | Signature | Checks |
 | --- | --- | --- |
-| `requires_authenticated()` | — | A verified, non-anonymous principal |
+| `requires_authenticated()` | — | Verified, non-anonymous principal |
 | `requires_role(role)` | `str` | Global role membership |
 | `requires_scope(scope)` | `str` | Scope grant |
 | `requires_capability(capability)` | `str` | Capability grant |
-| `requires_tenant(*, tenant_parameter="tenant_id")` | keyword | Path tenant is one of the principal's |
+| `requires_tenant(*, tenant_parameter="tenant_id")` | keyword | Path tenant in principal's tenants |
 | `requires_tenant_role(*, tenant_parameter="tenant_id", roles=...)` | keyword | Path tenant role membership |
-| `requires_assurance(*, methods=(), traits=(), max_age=None, purpose=None)` | keyword | Recent or stronger evidence (step-up) |
+| `requires_assurance(*, methods=(), traits=(), max_age=None, purpose=None)` | keyword | Recent or stronger evidence |
 
-## Combinators
-
-Predicates compose with the `requires_*` combinator family. These are distinct from the
-identically shaped mechanism combinators used by `auth=`.
-
-| Guard combinator (for `guards=[...]`) | Mechanism combinator (for `auth=`) |
+| Guard combinator (`guards=[...]`) | Mechanism combinator (`auth=`) |
 | --- | --- |
 | `requires_any_of(*predicates)` | `any_of(*mechanism_names)` |
 | `requires_all_of(*predicates)` | `all_of(*mechanism_names)` |
 | `requires_at_least(count, *predicates)` | `at_least(count, *mechanism_names)` |
 | `requires_one_of(*predicates)` | — |
 
-Passing a predicate to `any_of()` raises `AttributeError` at import time,
-because it expects a mechanism name.
+Passing a predicate to `any_of()` fails because it expects a mechanism name. Controller-level guards apply to every child handler; handler guards add rather than replace.
 
-```python
-from typing import ClassVar
+## Path-Bound Tenant Checks
 
-from litestar import get
-from litestar_security import (
-    AuthenticationPolicy,
-    SecureController,
-    required,
-    requires_any_of,
-    requires_role,
-    requires_scope,
-)
-
-
-class ReportsController(SecureController):
-    path = "/reports"
-    auth: ClassVar[AuthenticationPolicy] = required("session")
-    guards = [requires_role("analyst")]
-
-    @get("/", guards=[requires_any_of(requires_scope("read:all"), requires_scope("read:reports"))])
-    async def list_reports(self) -> list[dict[str, str]]:
-        return []
-```
-
-Controller-level guards apply to every handler beneath them; handler guards add
-to rather than replace them.
-
-## Path-Bound Tenant & Workspace Checks
-
-`requires_tenant` and `requires_tenant_role` compare the **path value** against
-the server-resolved snapshot, so changing the identifier in the URL cannot
-grant access. Expand hierarchical workspace roles additively in your
-`authorization_resolver` (for example `MEMBER` → `{"member"}`, `ADMIN` →
-`{"member", "admin"}`, owner → `{"member", "admin", "owner"}`) and combine
-global admin roles with `requires_any_of`:
+`requires_tenant` and `requires_tenant_role` compare the path parameter against the server-resolved snapshot so URL tampering cannot widen access:
 
 ```python
 from litestar import get
-
 from litestar_security import (
     AuthorizationPredicate,
     required,
@@ -146,20 +98,14 @@ def requires_workspace_role(*roles: str) -> AuthorizationPredicate:
     )
 
 
-@get(
-    "/workspaces/{workspace_id:str}/settings",
-    auth=required(),
-    guards=[requires_workspace_role("owner")],
-)
+@get("/workspaces/{workspace_id:str}/settings", auth=required(), guards=[requires_workspace_role("owner")])
 async def workspace_settings(workspace_id: str) -> dict[str, str]:
     return {"workspace_id": workspace_id}
 ```
 
 ## Custom Predicates
 
-Subclass `AuthorizationPredicate` and return an `AuthorizationDecision` to
-compose domain-specific synchronous checks (such as self-subject path matching)
-inside `requires_any_of` or `requires_all_of`:
+Subclass `AuthorizationPredicate` and return `AuthorizationDecision` for synchronous domain checks:
 
 ```python
 from typing import Any
@@ -184,11 +130,7 @@ class SelfSubjectPredicate(AuthorizationPredicate):
 requires_self_or_admin = requires_any_of(requires_role("full-access"), SelfSubjectPredicate())
 ```
 
-## Step-Up Authentication
-
-`requires_assurance` gates on evidence quality (`methods`, `AssuranceTrait`,
-`max_age`, `purpose`) rather than grants — require a recent re-authentication
-or a stronger factor before a sensitive action:
+## Step-Up Assurance and Dependencies
 
 ```python
 from datetime import timedelta
@@ -202,30 +144,10 @@ recent_mfa = requires_assurance(
 )
 ```
 
-Available `AssuranceTrait` values: `PHISHING_RESISTANT`, `USER_VERIFIED`,
-`HARDWARE_BACKED`.
+`AssuranceTrait` values: `PHISHING_RESISTANT`, `USER_VERIFIED`, `HARDWARE_BACKED`. Verification outages fail closed as `503` instead of `403`.
 
-Unavailable verification fails closed as `503` rather than denying as `403`, so
-an outage in a verification dependency is distinguishable from a real denial.
-
-## Injecting the User
-
-| Dependency | Annotation | Behavior on anonymous |
+| Dependency | Annotation | On anonymous |
 | --- | --- | --- |
-| `principal` | `NamedDependency[Principal[User]]` | Present, `is_authenticated` is `False` |
+| `principal` | `NamedDependency[Principal[User]]` | Present, `is_authenticated=False` |
 | `security_context` | `NamedDependency[SecurityContext]` | Present, empty evidence |
-| `current_user` | `CurrentUser[User]` | Rejected — also rejects userless service principals |
-
-`principal` and `security_context` stay typed on public routes; `current_user`
-is the explicit narrowing dependency (`CurrentUser[User]` is already a
-`NamedDependency[User]` alias).
-
-## Cross-References
-
-- **[Authentication](authentication.md)** — the `auth=` axis and its combinators.
-- **[WebSockets](websockets.md)** — detached snapshot refresh for long-lived sockets.
-
-## Official References
-
-- <https://github.com/cofin/litestar-security/blob/main/docs/authentication.rst>
-- <https://github.com/cofin/litestar-security/blob/main/docs/providers.rst>
+| `current_user` | `CurrentUser[User]` | Rejected (also rejects userless service principals) |

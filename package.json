@@ -1,7 +1,7 @@
 {
   "name": "litestar-skills",
-  "version": "0.18.0",
-  "description": "Opinionated first-party agent skills, plugins, subagents, slash commands, and MCP servers for the Litestar framework ecosystem",
+  "version": "0.19.0",
+  "description": "Opinionated first-party agent skills and reviewer agent for the Litestar framework ecosystem",
   "main": ".opencode/plugins/litestar.js",
   "exports": {
     ".": "./.opencode/plugins/litestar.js",
@@ -10,13 +10,9 @@
   "files": [
     ".opencode/plugins/",
     "agents/",
-    "hooks/",
-    "hooks.json",
     "packs/",
     "plugin.json",
-    "rules/",
-    "skills/",
-    "templates/"
+    "skills/"
   ],
   "type": "module",
   "license": "MIT",
@@ -37,16 +33,12 @@
     "claude",
     "antigravity",
     "codex",
-    "opencode",
-    "cursor",
-    "mcp"
+    "opencode"
   ],
   "devDependencies": {
-    "markdownlint-cli2": "^0.22.1",
-    "oxlint": "^1.98.0"
+    "markdownlint-cli2": "^0.22.1"
   },
   "scripts": {
-    "lint:js": "oxlint",
-    "lint:md": "markdownlint-cli2 \"**/*.md\" \"#node_modules\" \"#.agents\" \"#.beads\""
+    "lint:md": "markdownlint-cli2 \"**/*.md\" \"#node_modules\" \"#.agents\" \"#.beads\" \"#docs/_build\""
   }
 }

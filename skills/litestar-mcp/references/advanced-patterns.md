@@ -1,8 +1,18 @@
-# Standalone MCP, Skills, Completions, Elicitation, State, and Production Patterns
+# Standalone MCP, Skills, State, Audit Hooks, and Subscriptions
 
-## Standalone MCP App & Stdio Transports
+Contents:
 
-Use `MCP(...)` when the application is primarily an MCP server. Use `LitestarMCP(...)` when adding MCP to an existing Litestar app. Both support `mount(...)`, `add_provider(...)`, `add_transform(...)`, and completion registration (`@mcp.completion(...)` / `register_completion(...)`); `MCP.from_openapi(...)` builds a standalone server directly from an OpenAPI spec.
+- [Standalone MCP and Stdio Bridge](#standalone-mcp-and-stdio-bridge)
+- [Skills Over MCP](#skills-over-mcp)
+- [Tool Execution and DI Errors](#tool-execution-and-di-errors)
+- [Elicitation and Protected Tool State](#elicitation-and-protected-tool-state)
+- [Redacted Tool Audit Hooks](#redacted-tool-audit-hooks)
+- [Subscriptions, Binary Links, and Security](#subscriptions-binary-links-and-security)
+- [Description Bounds and Extra Options](#description-bounds-and-extra-options)
+
+## Standalone MCP and Stdio Bridge
+
+Use `MCP(...)` when the app is primarily an MCP server and `LitestarMCP(...)` when adding MCP to an existing app. Both support `mount(...)`, `add_provider(...)`, `add_transform(...)`, and `@mcp.completion(...)`; `MCP.from_openapi(...)` builds from an OpenAPI spec.
 
 ```python
 from litestar_mcp import CompletionResult, MCP, MCPStdioContext
@@ -12,59 +22,47 @@ mcp = MCP("inventory-mcp", instructions="Expose inventory tools.")
 
 @mcp.tool(name="lookup_product", description="Look up a product by SKU.", version="1.0.0")
 def lookup_product(sku: str) -> dict[str, str]:
-    """Return product status for the requested SKU."""
     return {"sku": sku, "status": "active"}
 
 
 @mcp.resource(uri="inventory://status", name="inventory_status")
 def inventory_status() -> dict[str, str]:
-    """Return inventory service health."""
     return {"status": "healthy"}
 
 
 @mcp.prompt(name="summarize_product")
 def summarize_product(sku: str) -> str:
-    """Create a prompt summarizing a product."""
     return f"Summarize product {sku}."
 
 
 @mcp.completion(prompt="summarize_product", argument="sku")
 def complete_sku(value: str) -> CompletionResult:
-    """Autocomplete product SKU prefixes."""
-    candidates = [sku for sku in ("SKU-100", "SKU-200") if sku.startswith(value)]
-    return CompletionResult(values=candidates)
+    return CompletionResult(values=[sku for sku in ("SKU-100", "SKU-200") if sku.startswith(value)])
 
 
 app = mcp.app
-
 
 if __name__ == "__main__":
     stdio_context = MCPStdioContext(
         client_id="desktop-agent",
         owner_id="alice",
         auth={"sub": "alice", "role": "operator"},
-        session={"tenant": "acme"},
-        state={"deployment": "production"},
     )
     mcp.run(transport="stdio", stdio_context=stdio_context)
 ```
 
-`mcp.app` lazily builds the underlying `Litestar` instance; access it after registering standalone decorators. Call `mcp.run(transport="streamable-http", port=8000)` for HTTP (`"stdio"` for line-delimited stdio; `"sse"` is not a valid transport). `@mcp.tool`, `@mcp.resource`, and `@mcp.prompt` accept normal Litestar route-handler kwargs plus `title`, `icons`, `meta`, and `version` (and `output_schema` on `@mcp.tool`); pass `route_name` when the Litestar handler itself needs a name. Standalone `@mcp.tool()` uses the same JSON-body dispatch path as `LitestarMCP.register_tool()`, preserving nested structs, lists, mappings, explicit `None`, empty lists, reserved parameter names, `type_encoders`, and validation errors.
-
-### Stdio-to-Streamable-HTTP Bridge
-
-Use the bridge when a local MCP client speaks stdio against a running Streamable HTTP endpoint (`httpx2` is included in `litestar-mcp`):
+Access `mcp.app` after registering decorators. Valid `mcp.run(transport=...)` values are `"streamable-http"` (default) and `"stdio"` (`"sse"` is invalid). Standalone `@mcp.tool()` shares the JSON-body dispatch path with `LitestarMCP.register_tool()`, preserving nested structs, empty lists, explicit `None`, reserved names, and `type_encoders`.
 
 ```bash
 litestar mcp bridge --endpoint https://api.example.com/mcp --bearer-env MCP_ACCESS_TOKEN
 litestar --app app.main:app mcp stdio
 ```
 
-For programmatic embedding, import `run_stdio_streamable_http_bridge` from `litestar_mcp.mcp.bridge` (or `run_stdio` / `run_stdio_async` from `litestar_mcp.mcp.stdio`). Before sending a new `initialize`, the bridge stops any open session SSE stream, resets negotiated version/session/tool-header state, and omits unnegotiated `MCP-Protocol-Version` and `Mcp-Session-Id` headers so the server negotiates version cleanly. It raises `RuntimeError` if a `2xx` `application/json` response is not a JSON-RPC 2.0 object and suppresses response envelope writes to `stdout` when `request_id` is `None`.
+For embedding, use `run_stdio_streamable_http_bridge` (`litestar_mcp.mcp.bridge`) or `run_stdio` / `run_stdio_async` (`litestar_mcp.mcp.stdio`). Before a new `initialize`, the bridge resets negotiated state, keeps `2025-*` handshakes on `2025-*` even when `params._meta` contains `io.modelcontextprotocol/*` keys, waits on `tasks/result` without a read timeout, raises `RuntimeError` on non-JSON-RPC `2xx` JSON responses, and suppresses `stdout` writes when `request_id` is `None`.
 
-## Skills Over MCP (`MCPSkillsConfig`, `Skill.from_content`, and `load_skill_from_markdown`)
+## Skills Over MCP
 
-Configure `MCPConfig(skills=MCPSkillsConfig(...))` to serve `<path>/<name>/SKILL.md` directories over `io.modelcontextprotocol/skills`, exclude specific skills via `exclude_skills=frozenset({"draft-skill"})`, or load individual `SKILL.md` files directly with `Skill.from_content(...)` / `load_skill_from_markdown(...)`:
+Configure `MCPConfig(skills=MCPSkillsConfig(...))` to serve `<path>/<name>/SKILL.md` directories over `io.modelcontextprotocol/skills`, or load inline content with `Skill.from_content(...)` / `load_skill_from_markdown(...)`:
 
 ```python
 from pathlib import Path
@@ -73,7 +71,7 @@ from litestar import Litestar
 from litestar_mcp import LitestarMCP, MCPConfig, MCPSkillsConfig, Skill
 
 inline_skill = Skill.from_content(
-    "---\nname: triage-playbook\ndescription: Standard triage steps.\n---\n# Playbook\nVerify logs.\n",
+    "---\nname: triage\ndescription: Standard triage steps.\n---\n# Playbook\nVerify logs.\n",
     files={"references/checklist.md": "1. Check error rate.\n"},
 )
 
@@ -88,7 +86,6 @@ app = Litestar(
                     directory_read=True,
                     max_files_per_skill=512,
                     max_bytes_per_skill=16_777_216,
-                    expose_as_prompts=False,
                     list_changed=True,
                 ),
             )
@@ -97,18 +94,17 @@ app = Litestar(
 )
 ```
 
-At startup, `SkillCatalog.from_config` rejects symlinked skill directories, symlinked `SKILL.md` files, and symlinked auxiliary files. Both filesystem parsing and `Skill.from_content` reject YAML anchors/aliases and verify SHA-256 digests on `resources/read` (`SkillIntegrityError`). For controller-based skills/prompts, pass `SkillController` / `PromptController` classes or instances to `MCPConfig(skill_controllers=..., prompt_controllers=...)`.
+`SkillCatalog.from_config` rejects symlinked skill directories, `SKILL.md` files, and auxiliary files. Both filesystem loading and `Skill.from_content` reject YAML anchors/aliases and verify SHA-256 digests on `resources/read` (`SkillIntegrityError`). Use `MCPConfig(skill_controllers=..., prompt_controllers=...)` for controller-based skills and prompts.
 
-## Tool Execution, `resolved_dependencies`, and `ToolArgumentError`
+## Tool Execution and DI Errors
 
-When invoking a `Tool` outside Litestar's HTTP dispatcher, pass pre-resolved DI services via `resolved_dependencies=...`. Caller `arguments` that collide with injected or DI parameter names raise `ToolArgumentError` (`litestar_mcp.core.tools`):
+Outside HTTP dispatch, pass pre-resolved dependencies via `resolved_dependencies=...`. Caller arguments colliding with injected or DI parameter names raise `ToolArgumentError`:
 
 ```python
 from typing import Annotated
 
 from litestar_mcp import tool
 from litestar_mcp.core.context import ToolContext
-from litestar_mcp.core.tools import ToolArgumentError
 
 
 class Marker:
@@ -130,14 +126,14 @@ async def invoke_lookup() -> dict[str, str]:
     )
 ```
 
-## Declarative Elicitation (`Elicit` / `Resolve`) & Protected Tool State
+## Elicitation and Protected Tool State
 
-Configure `MCPConfig(tool_request_state=MCPRequestStateConfig(...))` when tools return `MCPInputRequiredResult`, call `confirm_tool_call(message, confirmation_id=...)`, or annotate parameters with `Elicit(...)` / `Resolve(...)`. The server stores continuation state and returns an opaque handle bound to the authenticated owner, tool name, and canonicalized arguments (normalizing finite integer-valued floats, keeping `bool` distinct from `int`, rejecting non-finite floats). Successful retries redeem the handle atomically before dispatch or task admission.
+Enable `MCPConfig(tool_request_state=MCPRequestStateConfig(...))` when tools return `MCPInputRequiredResult`, call `confirm_tool_call(message, confirmation_id=...)`, or annotate parameters with `Elicit(...)` / `Resolve(...)`. Continuation handles are single-use, expire, and bind to owner, tool name, and canonicalized arguments.
 
-- **Single-process default**: `MCPRequestStateConfig(ttl_seconds=300, max_pending=1024)` uses an in-memory store scoped per `MCPConfig` instance.
-- **Multi-worker Redis**: Pass `store=RedisRequestStateStore(redis_client)` (async Redis 6.2+ implementing `set(..., ex=..., nx=True)` and `getdel(...)`), a stable `secret: bytes` of at least 32 bytes, and a non-blank `namespace`.
-- **Custom caller scoping**: Pass `owner_key=lambda ctx: ...` when subject IDs collide across issuers or tenants; on stdio, set a trusted `MCPStdioContext.owner_id`.
-- **Read-only client metadata**: `MCPRequestContext.meta` exposes a frozen (`MappingProxyType` / `tuple`) snapshot of `params._meta` on `tools/call` (inline calls and in-process tasks; `None` on `QueueTaskExecutor` workers). Treat values in `meta` as untrusted client input.
+- **Single process:** `MCPRequestStateConfig(ttl_seconds=300, max_pending=1024)` (in-memory per `MCPConfig`).
+- **Multi-worker Redis:** Pass `store=RedisRequestStateStore(redis_client)` (Redis 6.2+ with `set(..., ex=..., nx=True)` and `getdel(...)`), a `secret` of `>= 32` bytes, and a non-blank `namespace`.
+- **Owner scoping:** Pass `owner_key=lambda ctx: ...` if subject IDs collide across tenants; on stdio, set `MCPStdioContext.owner_id`.
+- **Untrusted metadata:** `MCPRequestContext.meta` is a frozen snapshot of `params._meta` (`None` on `QueueTaskExecutor` workers).
 
 ```python
 from typing import Annotated, Any
@@ -156,14 +152,11 @@ from litestar_mcp import (
 
 
 class ReleaseApproval(msgspec.Struct):
-    """Structured form elicitation response."""
-
     ticket: str
     approved: bool
 
 
 def build_state_config(redis_client: Any, signing_key: bytes) -> MCPConfig:
-    """Enable shared single-use tool continuations across application workers."""
     return MCPConfig(
         tasks=True,
         tool_request_state=MCPRequestStateConfig(
@@ -178,7 +171,6 @@ def build_state_config(redis_client: Any, signing_key: bytes) -> MCPConfig:
 @mcp_tool(task_support="required", task_input_before_start=True)
 @post("/reports/publish")
 async def publish_report() -> MCPInputRequiredResult | dict[str, str]:
-    """Require explicit user confirmation before publishing a report."""
     if challenge := confirm_tool_call("Publish this report?", confirmation_id="publish-report"):
         return challenge
     return {"status": "published"}
@@ -188,13 +180,12 @@ async def publish_report() -> MCPInputRequiredResult | dict[str, str]:
 async def promote_release(
     approval: Annotated[ReleaseApproval, Elicit("Approve release promotion")],
 ) -> dict[str, str | bool]:
-    """Collect typed approval input via declarative elicitation."""
     return {"ticket": approval.ticket, "approved": approval.approved}
 ```
 
-## Redacted Tool Audit Hooks (`BeforeToolCallHook` / `AfterToolCallHook`)
+## Redacted Tool Audit Hooks
 
-Wire `before_tool_call` and `after_tool_call` to a `litestar-security` `SecurityEventSink` (`litestar_security.accounts`) logging only argument keys, elapsed duration, and exception class names, never raw parameter values or secrets:
+Wire `before_tool_call` and `after_tool_call` to a `SecurityEventSink` logging only argument keys, duration, and exception types, never raw values or secrets:
 
 ```python
 from datetime import datetime, timezone
@@ -207,8 +198,6 @@ from litestar_security.accounts import SecurityEvent, SecurityEventSink
 
 
 class AuditLogEventSink(SecurityEventSink):
-    """Application-owned SecurityEventSink persisting secret-free tool audit events."""
-
     def __init__(self) -> None:
         self.events: list[SecurityEvent] = []
 
@@ -220,7 +209,6 @@ audit_sink = AuditLogEventSink()
 
 
 async def before_tool_audit(tool_name: str, arguments: dict[str, Any], request: Request[Any, Any, Any], /) -> None:
-    """Record tool invocation start with redacted argument key names only."""
     await audit_sink.emit(
         SecurityEvent(
             event_id=str(uuid4()),
@@ -242,7 +230,6 @@ async def after_tool_audit(
     exception: Exception | None,
     duration: float,
 ) -> None:
-    """Record completion outcome, duration, and exception type without sensitive payloads."""
     _ = (result, request)
     await audit_sink.emit(
         SecurityEvent(
@@ -260,19 +247,13 @@ async def after_tool_audit(
 
 
 mcp_plugin = LitestarMCP(
-    MCPConfig(
-        name="Audited MCP",
-        before_tool_call=before_tool_audit,
-        after_tool_call=after_tool_audit,
-    )
+    MCPConfig(name="Audited MCP", before_tool_call=before_tool_audit, after_tool_call=after_tool_audit)
 )
 ```
 
-## Multi-Replica Subscriptions, Binary Resources, & `litestar-security`
+## Subscriptions, Binary Links, and Security
 
-Pass a `ChannelsPlugin` (or channels backend) to `MCPConfig(subscription_channels=channels, max_subscriptions_per_session=1024)` so `subscriptions/listen` and resource updates fan out across replicas via `SubscriptionManager` (`MCP_SUBSCRIPTION_BROKER_CHANNEL`).
-
-Return `MCPResourceLink` when a stable resource URI can be fetched later, `MCPBlobResource` only when binary must be embedded immediately, and delegate route auth + RFC 9728 metadata to `litestar-security` when sharing auth with the rest of your Litestar app (or use built-in `OAuthAuthConfig` from [oauth-and-middleware.md](oauth-and-middleware.md)):
+Pass a `ChannelsPlugin` to `MCPConfig(subscription_channels=channels, max_subscriptions_per_session=1024)` so `subscriptions/listen` fans out across replicas via `SubscriptionManager` (`MCP_SUBSCRIPTION_BROKER_CHANNEL`). Return `MCPResourceLink` for fetchable binary artifacts and pair with `litestar-security` `ProtectedResourceConfig` when sharing route auth:
 
 ```python
 from litestar import Litestar, Response, get
@@ -285,13 +266,11 @@ from litestar_security.providers.oauth import ProtectedResourceConfig
 
 @get("/reports/latest-link", mcp_tool="generate_report")
 async def generate_report() -> MCPResourceLink:
-    """Provide a linked resource pointing to the generated report."""
     return MCPResourceLink(name="report.pdf", uri="litestar://latest_report", mime_type="application/pdf", size=4)
 
 
 @get("/reports/latest", mcp_resource="latest_report", mcp_resource_mime_type="application/pdf")
 async def latest_report() -> Response[bytes]:
-    """Stream binary content for the latest report."""
     return Response(content=b"%PDF", media_type="application/pdf")
 
 
@@ -303,25 +282,16 @@ security_config = SecurityConfig(
         scopes_supported=("mcp:read", "mcp:write"),
     ),
 )
-
 app = Litestar(
     route_handlers=[generate_report, latest_report],
     plugins=[
         channels,
+        LitestarMCP(MCPConfig(name="Protected MCP API", auth=required("oidc"), subscription_channels=channels)),
         SecurityPlugin(security_config),
-        LitestarMCP(
-            MCPConfig(
-                name="Protected MCP API",
-                auth=required("oidc"),
-                subscription_channels=channels,
-            )
-        ),
     ],
 )
 ```
 
-## Description Bounds & Extra `MCPConfig` Options
+## Description Bounds and Extra Options
 
-`validate_tool_descriptions(...)` (`litestar_mcp.utils`) and `litestar mcp export-tool-spec --strict-bounds` enforce `max_tool_description_length`, `max_param_description_length`, and `max_output_field_description_length` recursively across `$defs`, `definitions`, `properties`, `items`, `prefixItems`, `additionalProperties`, `anyOf`, `oneOf`, and `allOf` branches (keeping root schema summaries exempt). `MCPConfig` also accepts `opt_keys` (`MCPOptKeys()`), `infer_http_method_annotations=True`, `ui_mime_types=None`, and `filter_app_only_tools=False`.
-
-For A2A 1.0 and ACP integrations, see [acp-and-a2a.md](acp-and-a2a.md). For agents, providers, classifiers, hooks, and durable workflows, see [agents-workflows-and-providers.md](agents-workflows-and-providers.md).
+`validate_tool_descriptions(...)` (`litestar_mcp.utils`) and `litestar mcp export-tool-spec --strict-bounds` check `max_tool_description_length`, `max_param_description_length`, and `max_output_field_description_length` recursively across `$defs`, `definitions`, `properties`, `items`, `prefixItems`, `additionalProperties`, `anyOf`, `oneOf`, and `allOf` (root schema summary exempt). `MCPConfig` also accepts `opt_keys`, `infer_http_method_annotations=True`, `ui_mime_types=None`, and `filter_app_only_tools=False`.

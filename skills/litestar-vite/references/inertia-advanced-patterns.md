@@ -1,14 +1,21 @@
 # litestar-vite — Advanced Inertia Patterns
 
-Reference for Laravel Precognition validation, automatic exception handling, browser history encryption, `InertiaRequest` inspection, asset version conflict handling, SSR circuit breakers, and end-to-end controller + page workflows. See [Inertia Reference](inertia.md) for core setup and [Deferred, Partial & Merge Props](inertia-deferred-and-merge-props.md) for prop wrappers.
+- [Precognition Validation](#precognition-validation)
+- [Automatic Exception Handling & Error Bags](#automatic-exception-handling--error-bags)
+- [History Encryption & Version Conflicts](#history-encryption--version-conflicts)
+- [Request Inspection (InertiaRequest)](#request-inspection-inertiarequest)
+- [SSR Resilience & Circuit Breaker](#ssr-resilience--circuit-breaker)
+- [Authenticated Controller & Page Example](#authenticated-controller--page-example)
 
-## Precognition (Real-Time Form Validation)
+See [inertia.md](inertia.md) for core setup and [inertia-deferred-and-merge-props.md](inertia-deferred-and-merge-props.md) for prop wrappers.
+
+## Precognition Validation
 
 Enable `InertiaConfig(precognition=True)` and decorate form handlers with `@precognition`:
 
-1. Client sends a request with `Precognition: true` (and optionally `Precognition-Validate-Only: name,email`).
-2. If DTO validation succeeds, the server returns `204 No Content` with `Precognition-Success: true` (`PrecognitionResponse`) and skips the handler body.
-3. If validation fails, the server returns `422 Unprocessable Entity` with `Precognition: true` and `{ message, errors: Record<string, string[]> }` formatted for `laravel-precognition-*` clients.
+1. Client sends `Precognition: true` (optionally `Precognition-Validate-Only: name,email`).
+2. Valid DTOs return `204 No Content` with `Precognition-Success: true` (`PrecognitionResponse`) without executing the handler body.
+3. Invalid DTOs return `422` with `Precognition: true` and `{ message, errors: Record<string, string[]> }`. `normalize_validation_errors()` handles `Enum` error codes, `ValidationException.extra`, and bracketed array-index keys (normalized to dot paths like `items.0.name`).
 
 ```python
 from litestar import Request, post
@@ -21,33 +28,25 @@ inertia_config = InertiaConfig(precognition=True)
 @post("/projects")
 @precognition
 async def create_project(data: JSONBody[ProjectCreateDTO], request: Request) -> InertiaRedirect:
-    """Create a project for a non-Precognition submission."""
     await project_service.create(data)
     return InertiaRedirect(request, "/projects")
 ```
 
-Client-side utilities exported from `litestar-vite-plugin/inertia-helpers`:
+Client helpers from `litestar-vite-plugin/inertia-helpers`: `PrecognitionHeaders`, `isPrecognitionSuccess`, `isPrecognitionError`, `extractPrecognitionErrors`, `PrecognitionValidationErrors`, and `PrecognitionFormConfig`.
 
-- `PrecognitionHeaders` (`PRECOGNITION`, `PRECOGNITION_SUCCESS`, `VALIDATE_ONLY`)
-- `isPrecognitionSuccess(response: Response): boolean`
-- `isPrecognitionError(response: Response): boolean`
-- `extractPrecognitionErrors(response: Response): Promise<PrecognitionValidationErrors>`
-- Types: `PrecognitionValidationErrors`, `PrecognitionFormConfig`
+## Automatic Exception Handling & Error Bags
 
-## Automatic Exception Handling & Scoped Error Bags
+`exception_to_http_response` handles `Exception`, `HTTPException`, and installed repository errors (`AdvancedAlchemyRepositoryError`, `SQLSpecRepositoryError`):
 
-`InertiaPlugin` registers `exception_to_http_response` for `Exception` and `HTTPException` (plus `AdvancedAlchemyRepositoryError` and `SQLSpecRepositoryError` when installed):
+- `ValidationException` (422), `HTTP_400_BAD_REQUEST`, and `PermissionDeniedException` (403) on Inertia routes flash the detail (`category="error"`), extract field errors via `error(request, field, message)`, and return `InertiaBack(request)`.
+- **`X-Inertia` 5xx masking**: Honors `X-Inertia: true` even on plain `Request` objects. When `app.debug=False`, 5xx errors log server-side and mask responses to `"Internal Server Error"` (omitting `extra`).
+- **Scoped error bags**: `X-Inertia-Error-Bag: createUser` namespaces errors under `props["errors"]["createUser"]`.
+- `NotAuthorizedException` (401) redirects to `redirect_unauthorized_to` (appending `?error=` without a writable session); `NotFoundException` (404/405) redirects to `redirect_404`.
 
-- **`ValidationException` (422), `HTTP_400_BAD_REQUEST`, and `PermissionDeniedException` (403)** on Inertia routes automatically flash the exception detail (`category="error"`), extract field-level errors from `exc.extra` via `error(request, field, message)`, and return `InertiaBack(request)`.
-- **`X-Inertia` 5xx masking (`0.34.0+`)**: `exception_to_http_response` detects `X-Inertia: true` headers even on plain `Request` instances (before routing or middleware). When `app.debug=False`, 5xx server exceptions are logged server-side and masked to `"Internal Server Error"` (and Inertia error payloads omit `extra` on `status_code >= 500`).
-- **Scoped error bags**: When the client sends `X-Inertia-Error-Bag: createUser` (e.g. `post("/users", { errorBag: "createUser" })`), `get_shared_props` automatically namespaces validation errors under `props["errors"]["createUser"]`.
-- **`NotAuthorizedException` (401)** redirects to `InertiaConfig.redirect_unauthorized_to` when configured (falling back to `?error=<detail>` when no writable session exists).
-- **`NotFoundException` (404/405)** redirects to `InertiaConfig.redirect_404` when configured.
+## History Encryption & Version Conflicts
 
-## History Encryption & Asset Version Conflicts
-
-- **History encryption**: Enable globally via `InertiaConfig(encrypt_history=True)` or per response via `InertiaResponse(..., encrypt_history=True)` so the client encrypts browser history state via the Web Crypto API. Clear history state on logout or login transitions via `clear_history(request)` or `InertiaResponse(..., clear_history=True)`.
-- **Asset version conflict (`409`)**: Each page includes the asset version hash from `ViteAssetLoader` and responses expose `X-Inertia-Version`. When a stale version arrives on an Inertia `GET`, middleware returns `409 Conflict` with `X-Inertia-Location` so the client performs a full window reload. Non-`GET` submissions proceed to their handlers normally so form payloads are not lost.
+- **History encryption**: Set `InertiaConfig(encrypt_history=True)` or `InertiaResponse(..., encrypt_history=True)`. Clear state on login/logout via `clear_history(request)` or `InertiaResponse(..., clear_history=True)`.
+- **Asset version conflicts (`409`)**: Responses carry `X-Inertia-Version`. Stale `GET` visits return `409 Conflict` + `X-Inertia-Location` for full reload; mutations continue so payloads are not lost.
 
 ```python
 from litestar import Request, get, post
@@ -56,39 +55,30 @@ from litestar_vite.inertia import InertiaBack, InertiaResponse, clear_history
 
 @post("/logout")
 async def logout(request: Request) -> InertiaBack:
-    """Clear browser history state on logout."""
     clear_history(request)
     return InertiaBack(request)
 
 
 @get("/login", component="Auth/Login")
 async def login_page() -> InertiaResponse:
-    """Start a page with a fresh browser history-encryption key."""
     return InertiaResponse(content={}, clear_history=True)
 ```
 
-## Request Inspection (`InertiaRequest`)
+## Request Inspection (InertiaRequest)
 
-`InertiaPlugin` sets `request_class=InertiaRequest`. Every request exposes:
-
-| Property | Type | Description |
+| Property | Type | Meaning |
 | --- | --- | --- |
-| `request.is_inertia` | `bool` | `True` when `X-Inertia: true` header is present |
-| `request.inertia_enabled` | `bool` | `True` when the route handler defines a `component=` / `page=` opt key |
-| `request.inertia_version` | `str \| None` | Client asset version from `X-Inertia-Version` header |
-| `request.is_partial_render` | `bool` | `True` when `X-Inertia-Partial-Component` matches the route's component and partial filter headers are present |
-| `request.partial_keys` | `set[str]` | Keys requested via `X-Inertia-Partial-Data` |
-| `request.partial_except_keys` | `set[str]` | Keys excluded via `X-Inertia-Partial-Except` |
-| `request.except_once_props_keys` | `set[str]` | Cached `once` prop keys excluded via `X-Inertia-Except-Once-Props` |
-| `request.reset_keys` | `set[str]` | Prop keys to reset on client state via `X-Inertia-Reset` |
-| `request.error_bag` | `str \| None` | Error bag name from `X-Inertia-Error-Bag` |
-| `request.merge_intent` | `str \| None` | Infinite-scroll merge direction (`"append"` or `"prepend"`) from `X-Inertia-Infinite-Scroll-Merge-Intent` |
-| `request.is_precognition` | `bool` | `True` when `Precognition: true` header is present |
-| `request.precognition_validate_only` | `set[str]` | Field subset from `Precognition-Validate-Only` |
+| `is_inertia` | `bool` | `X-Inertia: true` header present |
+| `inertia_enabled` | `bool` | Route handler defines `component=` / `page=` |
+| `inertia_version` | `str \| None` | `X-Inertia-Version` value |
+| `is_partial_render` | `bool` | Partial component matches route and filter headers present |
+| `partial_keys` / `partial_except_keys` | `set[str]` | `X-Inertia-Partial-Data` / `X-Inertia-Partial-Except` |
+| `except_once_props_keys` / `reset_keys` | `set[str]` | `X-Inertia-Except-Once-Props` / `X-Inertia-Reset` |
+| `error_bag` | `str \| None` | `X-Inertia-Error-Bag` |
+| `merge_intent` | `str \| None` | `"append"` or `"prepend"` from `X-Inertia-Infinite-Scroll-Merge-Intent` |
+| `is_precognition` / `precognition_validate_only` | `bool` / `set[str]` | Precognition headers |
 
-## SSR Resilience & Circuit Breaker (`0.32.0+`)
-
-Configure `InertiaSSRConfig` to manage SSR process lifecycle, timeouts, and automatic CSR fallback when the Node SSR worker is unavailable:
+## SSR Resilience & Circuit Breaker
 
 ```python
 from litestar_vite import InertiaConfig, InertiaSSRConfig
@@ -102,95 +92,56 @@ inertia = InertiaConfig(
         circuit_breaker_enabled=True,
         circuit_breaker_failure_threshold=3,
         circuit_breaker_reset_timeout=30.0,
-    ),
+    )
 )
 ```
 
-- In development, `TCPStreamIPCTransport` connects to `/__litestar_ssr__` (`litestarViteSsrPlugin` from `litestar-vite-plugin/dev-ssr` using Vite 7+ `ModuleRunner`).
-- In production (`0.33.0+`), `resolve_ssr_transport(config, ssr_config)` chooses the transport from `RuntimeConfig.ssr_transport`: `"stdio"` spawns `StdioIPCTransport` using `InertiaSSRConfig.command` (or `resolve_ssr_command` for `node` / `bun` / `deno`), `"wasm"` runs in-process QuickJS via `WasmIPCTransport` (`litestar-vite[wasm]`), and `"auto"` (default) uses `StdioIPCTransport` when `command` or a JS runtime binary is available, otherwise falling back to `WasmIPCTransport`.
-- `<!--inertia-head-->`, `<!--inertia-body-->` / `<!--inertia-->`, and bare `@inertiaHead` / `@inertia` slot tokens in `root_template` are replaced with SSR head/body output (`inject_inertia_ssr_tags`), falling back to `#app`.
+- **Dev**: `TCPStreamIPCTransport` calls `/__litestar_ssr__` (`litestarViteSsrPlugin` using Vite 7+ `ModuleRunner`).
+- **Prod**: `resolve_ssr_transport(config, ssr_config)` honors `RuntimeConfig.ssr_transport`: `"stdio"` spawns `StdioIPCTransport` (`InertiaSSRConfig.command` or `resolve_ssr_command`), `"wasm"` runs in-process QuickJS `WasmIPCTransport` (`litestar-vite[wasm]`, raising `IPCWorkerCrashError` on unsettled promises or resource exhaustion), `"auto"` picks `stdio` when available and otherwise `wasm`.
+- **Slots**: `inject_inertia_ssr_tags` replaces `<!--inertia-head-->`, `<!--inertia-body-->` / `<!--inertia-->`, and `@inertiaHead` / `@inertia`, falling back to `#app`.
 
-## End-to-End Authenticated Controller & Page Example
+## Authenticated Controller & Page Example
 
 ```python
-"""app/domain/projects/controllers.py"""
-
-from __future__ import annotations
-
 from litestar import Controller, Request, get, post
 from litestar_vite.inertia import InertiaBack, error, flash
 
-from app.domain.accounts.guards import requires_active_user
-from app.domain.projects.schemas import Project, ProjectCreate
-from app.domain.projects.services import ProjectService
-
 
 class ProjectsController(Controller):
-    """Projects management controller."""
-
     path = "/projects"
     guards = [requires_active_user]
 
     @get("/", component="projects/Index")
     async def index(self, projects_service: ProjectService, request: Request) -> dict[str, list[Project]]:
-        """List projects for the current user."""
-        return {
-            "projects": await projects_service.list_for_user(request.user.id),
-        }
+        return {"projects": await projects_service.list_for_user(request.user.id)}
 
     @post("/")
-    async def create(
-        self,
-        data: ProjectCreate,
-        projects_service: ProjectService,
-        request: Request,
-    ) -> InertiaBack:
-        """Create a project or return field validation errors on duplicate name."""
+    async def create(self, data: ProjectCreate, projects_service: ProjectService, request: Request) -> InertiaBack:
         if await projects_service.exists(name=data.name, owner_id=request.user.id):
             error(request, "name", "You already have a project with this name.")
             return InertiaBack(request)
-
         await projects_service.create(data, owner_id=request.user.id)
         flash(request, "Project created.", category="success")
         return InertiaBack(request)
 ```
 
 ```tsx
-// resources/js/pages/projects/Index.tsx
-import { useForm, usePage, router } from "@inertiajs/react"
+import { router, useForm, usePage } from "@inertiajs/react"
 import type { Project } from "@/generated/api"
 
 export default function ProjectsIndex() {
-  const {
-    props: { projects },
-    flash,
-  } = usePage<{ projects: Project[] }>()
-
-  const { data, setData, post, processing, errors, reset } = useForm({ name: "", description: "" })
-
-  const onSubmit = (e: React.FormEvent) => {
-    e.preventDefault()
-    post("/projects", { onSuccess: () => reset() })
-  }
-
+  const { props: { projects }, flash } = usePage<{ projects: Project[] }>()
+  const { data, setData, post, processing, errors, reset } = useForm({ name: "" })
   return (
     <>
-      {flash.success?.map((msg, idx) => (
-        <div key={idx} className="flash">{msg}</div>
-      ))}
-
-      <form onSubmit={onSubmit}>
-        <input value={data.name} onChange={(e) => setData("name", e.target.value)} placeholder="Project name" />
-        {errors.name && <div className="error">{errors.name}</div>}
-        <textarea value={data.description} onChange={(e) => setData("description", e.target.value)} />
+      {flash.success?.map((msg, i) => <div key={i}>{msg}</div>)}
+      <form onSubmit={(e) => { e.preventDefault(); post("/projects", { onSuccess: () => reset() }) }}>
+        <input value={data.name} onChange={(e) => setData("name", e.target.value)} />
+        {errors.name && <span>{errors.name}</span>}
         <button disabled={processing}>Create</button>
       </form>
-
       <button onClick={() => router.reload({ only: ["projects"] })}>Refresh</button>
-
-      <ul>
-        {projects.map((p) => <li key={p.id}>{p.name}</li>)}
-      </ul>
+      <ul>{projects.map((p) => <li key={p.id}>{p.name}</li>)}</ul>
     </>
   )
 }

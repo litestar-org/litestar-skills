@@ -1,9 +1,8 @@
-"""Validate manifests, hooks, subagents, skills, links, and repository layout."""
+"""Validate manifests, OpenCode plugin, subagents, skills, packs, links, and layout."""
 
 from __future__ import annotations
 
 import json
-import os
 import re
 import sys
 import tomllib as _tomllib
@@ -21,19 +20,20 @@ __all__ = [
     "FRONTMATTER_RE",
     "INLINE_CODE_RE",
     "MAX_DESCRIPTION_CHARS",
+    "MAX_REFERENCE_BYTES",
+    "MAX_REFERENCE_LINES_WITHOUT_TOC",
     "MAX_SKILL_BYTES",
     "MD_LINK_RE",
     "PLUGIN_ID",
     "REPO_NAME",
     "REPO_ROOT",
-    "REQUIRED_SKILL_XML_TAGS",
     "RETIRED_SPRAWL_PATHS",
     "main",
     "parse_simple_frontmatter",
     "validate_anti_sprawl",
-    "validate_hooks",
     "validate_manifests",
     "validate_markdown_links",
+    "validate_opencode_plugin",
     "validate_packs",
     "validate_repository",
     "validate_skills",
@@ -43,8 +43,10 @@ __all__ = [
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PLUGIN_ID = "litestar"
 REPO_NAME = "litestar-skills"
-MAX_SKILL_BYTES = 24_000
-MAX_DESCRIPTION_CHARS = 500
+MAX_SKILL_BYTES = 7_500
+MAX_REFERENCE_BYTES = 12_000
+MAX_REFERENCE_LINES_WITHOUT_TOC = 100
+MAX_DESCRIPTION_CHARS = 240
 ALLOWED_ANTIGRAVITY_PLUGIN_KEYS: frozenset[str] = frozenset(
     {
         "$schema",
@@ -87,34 +89,27 @@ FORBIDDEN_DESCRIPTION_TERMS = (
     "Expert knowledge",
     "Comprehensive",
 )
-REQUIRED_SKILL_XML_TAGS = (
-    "<workflow>",
-    "</workflow>",
-    "<guardrails>",
-    "</guardrails>",
-    "<validation>",
-    "</validation>",
-    "<example>",
-    "</example>",
-)
 RETIRED_SPRAWL_PATHS = (
     "AGENTS.md",
     "CLAUDE.md",
     "GEMINI.md",
     ".github/agents",
+    ".cursor-plugin",
+    ".claude-plugin/INSTALL.md",
+    ".codex",
+    "docs/policy.md",
+    "docs/roadmap.md",
+    "hooks",
+    "hooks.json",
+    "rules",
+    "templates",
+    "mcp-servers",
+    ".oxlintrc.json",
     "plugins",
     "commands",
     "agents/claude",
     ".opencode/agents",
     ".opencode/INSTALL.md",
-    ".codex/INSTALL.md",
-    ".codex/hooks.json",
-    ".codex/config.toml",
-    "hooks/lib",
-    "hooks/hooks.json",
-    "hooks/hooks-agy.json",
-    "hooks/run-hook.cmd",
-    "hooks/session-start.js",
     "tools/agent-sources",
     "tools/generate-agents.py",
     "tools/sync-codex-package.py",
@@ -122,6 +117,9 @@ RETIRED_SPRAWL_PATHS = (
     "tools/sync-manifests.py",
     "tools/validate-codex-manifest.py",
     "tools/validate-skills.py",
+    "tools/check-upstream-imports.py",
+    "tools/check-sample-kwargs.py",
+    "tools/check-skill-snippets.py",
     "tools/install.sh",
     "tools/install.ps1",
     "tools/uninstall.sh",
@@ -132,23 +130,16 @@ BUMPVERSION_EXPECTED_FILES = {
     ".claude-plugin/plugin.json",
     ".claude-plugin/marketplace.json",
     ".codex-plugin/plugin.json",
-    ".cursor-plugin/plugin.json",
 }
 FRONTMATTER_RE = re.compile(r"^---\r?\n(.*?)\r?\n---\r?\n?(.*)$", re.DOTALL)
 FENCED_BLOCK_RE = re.compile(r"^(`{3,})[^\n]*\n.*?\n\1[ \t]*$", re.MULTILINE | re.DOTALL)
 INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
 MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
+TOC_ANCHOR_RE = re.compile(r"^\s*[-*]\s+\[[^\]]+\]\(#[^)]+\)", re.MULTILINE)
 
 
 def parse_simple_frontmatter(raw: str) -> tuple[dict[str, str | list[str]], str] | None:
-    """Parse YAML frontmatter supporting scalar values and simple string lists.
-
-    Args:
-        raw: Full Markdown file content.
-
-    Returns:
-        A tuple of ``(frontmatter_dict, body)`` or ``None`` when frontmatter is invalid.
-    """
+    """Parse YAML frontmatter supporting single-line scalars and simple string lists."""
     match = FRONTMATTER_RE.match(raw)
     if not match:
         return None
@@ -182,7 +173,7 @@ def parse_simple_frontmatter(raw: str) -> tuple[dict[str, str | list[str]], str]
 
 
 def validate_manifests(repo_root: Path, errors: list[str]) -> None:
-    """Validate version synchronization across all 7 versioned manifests and the Codex marketplace."""
+    """Validate version sync and harness contracts across the 6 versioned manifests."""
     pyproject_path = repo_root / "pyproject.toml"
     if not pyproject_path.is_file():
         errors.append(f"Missing required manifest: {pyproject_path}")
@@ -218,6 +209,9 @@ def validate_manifests(repo_root: Path, errors: list[str]) -> None:
     missing_bump_files = BUMPVERSION_EXPECTED_FILES - bumpversion_files
     if missing_bump_files:
         errors.append(f"pyproject.toml [[tool.bumpversion.files]] missing manifests: {sorted(missing_bump_files)}")
+    extra_bump_files = bumpversion_files - (BUMPVERSION_EXPECTED_FILES | {"pyproject.toml"})
+    if extra_bump_files:
+        errors.append(f"pyproject.toml [[tool.bumpversion.files]] has unexpected manifests: {sorted(extra_bump_files)}")
 
     pkg_data = _load_json(repo_root / "package.json", errors)
     if pkg_data is not None:
@@ -260,9 +254,7 @@ def validate_manifests(repo_root: Path, errors: list[str]) -> None:
             errors.append(
                 f".claude-plugin/plugin.json version {claude_plugin.get('version')!r} != {expected_version!r}"
             )
-        if claude_plugin.get("hooks") != "./hooks/hooks-claude.json":
-            errors.append(".claude-plugin/plugin.json hooks must be './hooks/hooks-claude.json'")
-        for forbidden_key in ("skills", "commands"):
+        for forbidden_key in ("hooks", "skills", "commands"):
             if forbidden_key in claude_plugin:
                 errors.append(f".claude-plugin/plugin.json must not declare {forbidden_key!r}")
 
@@ -292,25 +284,8 @@ def validate_manifests(repo_root: Path, errors: list[str]) -> None:
             errors.append(f".codex-plugin/plugin.json version {codex_plugin.get('version')!r} != {expected_version!r}")
         if codex_plugin.get("skills") not in ("./skills", "./skills/"):
             errors.append(".codex-plugin/plugin.json skills must be './skills/'")
-        if codex_plugin.get("hooks") != "./hooks/hooks-codex.json":
-            errors.append(".codex-plugin/plugin.json hooks must be './hooks/hooks-codex.json'")
-
-    cursor_plugin = _load_json(repo_root / ".cursor-plugin" / "plugin.json", errors)
-    if cursor_plugin is not None:
-        if cursor_plugin.get("name") != PLUGIN_ID:
-            errors.append(f".cursor-plugin/plugin.json name must be {PLUGIN_ID!r}")
-        if cursor_plugin.get("version") != expected_version:
-            errors.append(
-                f".cursor-plugin/plugin.json version {cursor_plugin.get('version')!r} != {expected_version!r}"
-            )
-        if cursor_plugin.get("hooks") not in ("./hooks/hooks-cursor.json", "hooks/hooks-cursor.json"):
-            errors.append(".cursor-plugin/plugin.json hooks must be './hooks/hooks-cursor.json'")
-        cursor_logo = cursor_plugin.get("logo")
-        if isinstance(cursor_logo, str):
-            _validate_logo_path(repo_root, ".cursor-plugin/plugin.json", cursor_logo, errors)
-        for forbidden_key in ("skills", "commands"):
-            if forbidden_key in cursor_plugin:
-                errors.append(f".cursor-plugin/plugin.json must not declare {forbidden_key!r}")
+        if "hooks" in codex_plugin:
+            errors.append(".codex-plugin/plugin.json must not declare 'hooks'")
 
     agents_mp = _load_json(repo_root / ".agents" / "plugins" / "marketplace.json", errors)
     if agents_mp is not None:
@@ -328,132 +303,30 @@ def validate_manifests(repo_root: Path, errors: list[str]) -> None:
                 errors.append(".agents/plugins/marketplace.json source.path must be './'")
 
 
-def validate_hooks(repo_root: Path, errors: list[str]) -> None:
-    """Validate SessionStart hook manifests, scripts, OpenCode plugin, and Antigravity rules."""
-    agy_hooks = _load_json(repo_root / "hooks.json", errors)
-    if agy_hooks is not None:
-        if "hooks" in agy_hooks:
-            errors.append("hooks.json must not wrap hooks under a top-level 'hooks' key")
-        priming = agy_hooks.get(f"{PLUGIN_ID}-priming")
-        session_start = priming.get("SessionStart") if _is_str_dict(priming) else None
-        if not _is_any_list(session_start) or not session_start or not _is_str_dict(session_start[0]):
-            errors.append(f"hooks.json missing '{PLUGIN_ID}-priming.SessionStart' list")
-        else:
-            cmd = session_start[0].get("command", "")
-            if cmd != "sh ./hooks/session-start.sh --harness agy":
-                errors.append(f"hooks.json unexpected command {cmd!r}")
-
-    claude_hooks = _load_json(repo_root / "hooks" / "hooks-claude.json", errors)
-    if claude_hooks is not None:
-        hooks_table = claude_hooks.get("hooks")
-        nested = hooks_table.get("SessionStart") if _is_str_dict(hooks_table) else None
-        if not _is_any_list(nested) or not nested or not _is_str_dict(nested[0]):
-            errors.append("hooks/hooks-claude.json missing 'hooks.SessionStart'")
-        else:
-            inner = nested[0].get("hooks")
-            if not _is_any_list(inner) or not inner or not _is_str_dict(inner[0]):
-                errors.append("hooks/hooks-claude.json missing inner hook definition")
-            else:
-                hook_def = inner[0]
-                cmd_posix = hook_def.get("command")
-                cmd_ps = hook_def.get("powershell")
-                if not isinstance(cmd_posix, str) or "session-start.sh" not in cmd_posix:
-                    errors.append("hooks/hooks-claude.json missing POSIX session-start.sh command")
-                if "commandWindows" in hook_def:
-                    errors.append("hooks/hooks-claude.json must not declare Codex-only 'commandWindows'")
-                if not isinstance(cmd_ps, str) or "session-start.ps1" not in cmd_ps:
-                    errors.append(
-                        "hooks/hooks-claude.json must declare 'powershell' key for VS Code Windows compatibility"
-                    )
-
-    codex_hooks = _load_json(repo_root / "hooks" / "hooks-codex.json", errors)
-    if codex_hooks is not None:
-        codex_table = codex_hooks.get("hooks")
-        nested_codex = codex_table.get("SessionStart") if _is_str_dict(codex_table) else None
-        if not _is_any_list(nested_codex) or not nested_codex or not _is_str_dict(nested_codex[0]):
-            errors.append("hooks/hooks-codex.json missing 'hooks.SessionStart'")
-        else:
-            inner_codex = nested_codex[0].get("hooks")
-            if not _is_any_list(inner_codex) or not inner_codex or not _is_str_dict(inner_codex[0]):
-                errors.append("hooks/hooks-codex.json missing inner hook definition")
-            else:
-                codex_def = inner_codex[0]
-                codex_posix = codex_def.get("command")
-                codex_win = codex_def.get("commandWindows")
-                if not isinstance(codex_posix, str) or "session-start.sh" not in codex_posix:
-                    errors.append("hooks/hooks-codex.json missing POSIX session-start.sh command")
-                elif "${CODEX_PLUGIN_ROOT}" in codex_posix:
-                    errors.append("hooks/hooks-codex.json must use '${PLUGIN_ROOT}', not '${CODEX_PLUGIN_ROOT}'")
-                elif "${CLAUDE_PLUGIN_ROOT}" in codex_posix:
-                    errors.append("hooks/hooks-codex.json must use '${PLUGIN_ROOT}', not '${CLAUDE_PLUGIN_ROOT}'")
-                elif "${PLUGIN_ROOT}" not in codex_posix:
-                    errors.append("hooks/hooks-codex.json command must reference '${PLUGIN_ROOT}'")
-                if not isinstance(codex_win, str) or "session-start.ps1" not in codex_win:
-                    errors.append("hooks/hooks-codex.json missing commandWindows PowerShell entry")
-                elif "${CODEX_PLUGIN_ROOT}" in codex_win:
-                    errors.append("hooks/hooks-codex.json must use '${PLUGIN_ROOT}', not '${CODEX_PLUGIN_ROOT}'")
-                elif "${CLAUDE_PLUGIN_ROOT}" in codex_win:
-                    errors.append("hooks/hooks-codex.json must use '${PLUGIN_ROOT}', not '${CLAUDE_PLUGIN_ROOT}'")
-                elif "${CLAUDE_PLUGIN_ROOT:-" in codex_win or "${PLUGIN_ROOT:-" in codex_win:
-                    errors.append(
-                        "hooks/hooks-codex.json commandWindows must use exact '${PLUGIN_ROOT}' "
-                        "token without shell fallback syntax"
-                    )
-                elif "${PLUGIN_ROOT}" not in codex_win:
-                    errors.append("hooks/hooks-codex.json commandWindows must reference '${PLUGIN_ROOT}'")
-                if "powershell" in codex_def:
-                    errors.append("hooks/hooks-codex.json must not declare VS Code-only 'powershell' key")
-
-    cursor_hooks = _load_json(repo_root / "hooks" / "hooks-cursor.json", errors)
-    if cursor_hooks is not None:
-        cursor_table = cursor_hooks.get("hooks")
-        nested_cursor = cursor_table.get("sessionStart") if _is_str_dict(cursor_table) else None
-        if not _is_any_list(nested_cursor) or not nested_cursor or not _is_str_dict(nested_cursor[0]):
-            errors.append("hooks/hooks-cursor.json missing 'hooks.sessionStart'")
-        elif nested_cursor[0].get("command") != 'sh "${CURSOR_PLUGIN_ROOT:-.}/hooks/session-start.sh" --harness cursor':
-            errors.append(
-                'hooks/hooks-cursor.json must invoke \'sh "${CURSOR_PLUGIN_ROOT:-.}/hooks/session-start.sh" '
-                "--harness cursor'"
-            )
-
-    sh_script = repo_root / "hooks" / "session-start.sh"
-    if not sh_script.is_file():
-        errors.append("Missing hooks/session-start.sh")
-    else:
-        content = sh_script.read_text(encoding="utf-8")
-        if not content.startswith("#!/bin/sh"):
-            errors.append("hooks/session-start.sh must start with '#!/bin/sh'")
-        if os.name != "nt" and not os.access(sh_script, os.X_OK):
-            errors.append("hooks/session-start.sh must be executable (chmod +x)")
-
-    ps1_script = repo_root / "hooks" / "session-start.ps1"
-    if not ps1_script.is_file():
-        errors.append("Missing hooks/session-start.ps1")
-
+def validate_opencode_plugin(repo_root: Path, errors: list[str]) -> None:
+    """Validate the slim OpenCode V2 plugin registers skills and agent without commands or hooks."""
     opencode_plugin = repo_root / ".opencode" / "plugins" / f"{PLUGIN_ID}.js"
     if not opencode_plugin.is_file():
         errors.append(f"Missing .opencode/plugins/{PLUGIN_ID}.js")
-    else:
-        js_text = opencode_plugin.read_text(encoding="utf-8")
-        if "node:fs" not in js_text or "node:path" not in js_text:
-            errors.append(f".opencode/plugins/{PLUGIN_ID}.js must use in-process node:fs and node:path")
-        if f'id: "{PLUGIN_ID}"' not in js_text or "async setup(ctx)" not in js_text:
-            errors.append(
-                f".opencode/plugins/{PLUGIN_ID}.js must export OpenCode V2 {{ id: '{PLUGIN_ID}', async setup(ctx) }}"
-            )
-        for required_v2 in ("editor.update", "skill", "ctx?.location?.directory"):
-            if required_v2 not in js_text:
-                errors.append(f".opencode/plugins/{PLUGIN_ID}.js missing OpenCode V2 integration token {required_v2!r}")
-
-    agy_rule = repo_root / "rules" / f"{PLUGIN_ID}-antigravity.md"
-    if not agy_rule.is_file():
-        errors.append(f"Missing rules/{PLUGIN_ID}-antigravity.md")
+        return
+    js_text = opencode_plugin.read_text(encoding="utf-8")
+    if "node:fs" not in js_text or "node:path" not in js_text:
+        errors.append(f".opencode/plugins/{PLUGIN_ID}.js must use in-process node:fs and node:path")
+    if f'id: "{PLUGIN_ID}"' not in js_text or "async setup(ctx)" not in js_text:
+        errors.append(
+            f".opencode/plugins/{PLUGIN_ID}.js must export OpenCode V2 {{ id: '{PLUGIN_ID}', async setup(ctx) }}"
+        )
+    for required_token in ("ctx?.skill?.transform", "ctx?.agent?.transform", "editor.update"):
+        if required_token not in js_text:
+            errors.append(f".opencode/plugins/{PLUGIN_ID}.js missing required token {required_token!r}")
+    for forbidden_token in ("command.transform", "session.hook"):
+        if forbidden_token in js_text:
+            errors.append(f".opencode/plugins/{PLUGIN_ID}.js must not register {forbidden_token!r}")
 
 
 def validate_subagents(repo_root: Path, errors: list[str]) -> None:
-    """Validate Markdown subagents in agents/ and matching Codex TOML agents."""
+    """Validate Markdown subagents under ``agents/``."""
     agents_dir = repo_root / "agents"
-    codex_agents_dir = repo_root / ".codex" / "agents"
     if not agents_dir.is_dir():
         errors.append("Missing agents/ directory")
         return
@@ -511,29 +384,9 @@ def validate_subagents(repo_root: Path, errors: list[str]) -> None:
         if h2_plus_matches:
             errors.append(f"{md_path}: subagent body must use only '# ' H1 headings, found H2+")
 
-        toml_path = codex_agents_dir / f"{stem}.toml"
-        if not toml_path.is_file():
-            errors.append(f"Missing matching Codex subagent: {toml_path}")
-            continue
-        try:
-            toml_data: dict[str, Any] = _tomllib.loads(toml_path.read_text(encoding="utf-8"))
-        except (_tomllib.TOMLDecodeError, OSError) as exc:
-            errors.append(f"Invalid TOML in {toml_path}: {exc}")
-            continue
-        if toml_data.get("name") != stem:
-            errors.append(f"{toml_path}: name must be {stem!r}")
-        if not isinstance(toml_data.get("description"), str) or not toml_data.get("description"):
-            errors.append(f"{toml_path}: missing description")
-        if not isinstance(toml_data.get("developer_instructions"), str) or not toml_data.get("developer_instructions"):
-            errors.append(f"{toml_path}: missing developer_instructions")
-        if "tools" in toml_data:
-            errors.append(f"{toml_path}: must not declare top-level 'tools'")
-        if "sandbox_mode" in toml_data:
-            errors.append(f"{toml_path}: remove no-op sandbox_mode key; Codex CLI inherits parent session sandbox")
-
 
 def validate_skills(repo_root: Path, errors: list[str]) -> None:
-    """Validate skill byte budgets, frontmatter rules, and required XML tags."""
+    """Validate skill byte caps, frontmatter flags, descriptions, and flat references."""
     skills_dir = repo_root / "skills"
     if not skills_dir.is_dir():
         errors.append("Missing skills/ directory")
@@ -564,35 +417,64 @@ def validate_skills(repo_root: Path, errors: list[str]) -> None:
         if not isinstance(desc, str) or not desc:
             errors.append(f"{skill_md}: missing description")
         else:
-            if not desc.startswith("Use when"):
-                errors.append(f"{skill_md}: description must start with 'Use when'")
+            if desc in {">", ">-", "|", "|-"} or "\n" in desc:
+                errors.append(f"{skill_md}: description must be a single-line quoted string")
+            if "Use when" not in desc:
+                errors.append(f"{skill_md}: description must include 'Use when'")
+            if "Don't use for" not in desc:
+                errors.append(f'{skill_md}: description must include "Don\'t use for"')
             if len(desc) > MAX_DESCRIPTION_CHARS:
                 errors.append(f"{skill_md}: description length {len(desc)} > {MAX_DESCRIPTION_CHARS}")
             for forbidden in FORBIDDEN_DESCRIPTION_TERMS:
                 if forbidden.lower() in desc.lower():
                     errors.append(f"{skill_md}: description contains forbidden phrase {forbidden!r}")
 
-        for tag in REQUIRED_SKILL_XML_TAGS:
-            if tag not in body:
-                errors.append(f"{skill_md}: missing required XML tag {tag}")
+        if fm.get("user-invocable") != "false":
+            errors.append(f"{skill_md}: must set 'user-invocable: false'")
+        if fm.get("disable-slash-command") != "true":
+            errors.append(f"{skill_md}: must set 'disable-slash-command: true'")
+
+        refs_dir = skill_dir / "references"
+        if refs_dir.is_dir():
+            for child in sorted(refs_dir.iterdir()):
+                if child.is_dir():
+                    errors.append(f"{child}: references/ must be flat (no subdirectories)")
+                    continue
+                if child.suffix != ".md":
+                    continue
+                ref_bytes = child.read_bytes().replace(b"\r\n", b"\n")
+                if len(ref_bytes) > MAX_REFERENCE_BYTES:
+                    errors.append(f"{child}: size {len(ref_bytes)} bytes exceeds {MAX_REFERENCE_BYTES} byte limit")
+                ref_text = ref_bytes.decode("utf-8")
+                rel_ref = f"references/{child.name}"
+                if rel_ref not in body:
+                    errors.append(f"{skill_md}: reference {rel_ref!r} is not linked from SKILL.md")
+                line_count = len(ref_text.splitlines())
+                if line_count > MAX_REFERENCE_LINES_WITHOUT_TOC and not _has_contents_toc(ref_text):
+                    errors.append(
+                        f"{child}: has {line_count} lines (> {MAX_REFERENCE_LINES_WITHOUT_TOC}) "
+                        "and must include a contents list with #anchor links near the top"
+                    )
 
 
 def validate_markdown_links(repo_root: Path, errors: list[str]) -> None:
-    """Validate that relative Markdown links resolve to existing files inside repo_root."""
+    """Validate relative Markdown links resolve inside repo_root and never cross skill boundaries."""
     md_files: list[Path] = []
     for top_doc in ("README.md", "CONTRIBUTING.md"):
         candidate = repo_root / top_doc
         if candidate.is_file():
             md_files.append(candidate)
-    for folder in ("skills", "agents", "rules", ".agents/rules"):
+    for folder in ("skills", "agents", ".agents/rules"):
         base = repo_root / folder
         if base.is_dir():
             md_files.extend(sorted(base.rglob("*.md")))
 
     resolved_root = repo_root.resolve()
+    skills_root = (repo_root / "skills").resolve()
     for md_file in md_files:
         text = md_file.read_text(encoding="utf-8").replace("\r\n", "\n")
         scrubbed = INLINE_CODE_RE.sub("", FENCED_BLOCK_RE.sub("", text))
+        owning_skill_root = _owning_skill_root(md_file.resolve(), skills_root)
         for match in MD_LINK_RE.finditer(scrubbed):
             raw_target = match.group(1).strip()
             if not raw_target or raw_target.startswith(("#", "http://", "https://", "mailto:")):
@@ -606,12 +488,21 @@ def validate_markdown_links(repo_root: Path, errors: list[str]) -> None:
             except ValueError:
                 errors.append(f"{md_file}: link {raw_target!r} escapes repository root")
                 continue
+            if owning_skill_root is not None:
+                try:
+                    resolved_target.relative_to(owning_skill_root)
+                except ValueError:
+                    errors.append(
+                        f"{md_file}: link {raw_target!r} escapes skill directory {owning_skill_root.name!r}; "
+                        "skills must stay self-contained"
+                    )
+                    continue
             if not resolved_target.exists():
                 errors.append(f"{md_file}: broken relative link {raw_target!r}")
 
 
 def validate_anti_sprawl(repo_root: Path, errors: list[str]) -> None:
-    """Validate absence of retired multi-harness sprawl paths and private lockfile URLs."""
+    """Validate absence of retired sprawl paths and private lockfile URLs."""
     for rel_path in RETIRED_SPRAWL_PATHS:
         candidate = repo_root / rel_path
         if candidate.exists():
@@ -720,7 +611,7 @@ def validate_repository(repo_root: Path = REPO_ROOT) -> list[str]:
     """Run all repository validation checks and return collected error messages."""
     errors: list[str] = []
     validate_manifests(repo_root, errors)
-    validate_hooks(repo_root, errors)
+    validate_opencode_plugin(repo_root, errors)
     validate_subagents(repo_root, errors)
     validate_skills(repo_root, errors)
     validate_packs(repo_root, errors)
@@ -737,8 +628,25 @@ def main() -> int:
             sys.stderr.write(f"ERROR: {err}\n")
         sys.stderr.write(f"\nValidation failed with {len(errors)} error(s).\n")
         return 1
-    sys.stdout.write("All manifests, hooks, subagents, skills, and links validated.\n")
+    sys.stdout.write("All manifests, OpenCode plugin, subagents, skills, packs, and links validated.\n")
     return 0
+
+
+def _owning_skill_root(md_path: Path, skills_root: Path) -> Path | None:
+    """Return ``skills/<name>`` when ``md_path`` lives inside a skill directory."""
+    try:
+        rel = md_path.relative_to(skills_root)
+    except ValueError:
+        return None
+    if len(rel.parts) < 2:
+        return None
+    return skills_root / rel.parts[0]
+
+
+def _has_contents_toc(ref_text: str) -> bool:
+    """Return True when the first 40 lines contain a bulleted ``#anchor`` contents list."""
+    head = "\n".join(ref_text.splitlines()[:40])
+    return bool(TOC_ANCHOR_RE.search(head))
 
 
 def _validate_logo_path(repo_root: Path, manifest_label: str, logo: str, errors: list[str]) -> None:

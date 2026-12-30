@@ -1,150 +1,160 @@
-# Granian & litestar-granian CLI Reference
+# CLI Reference
 
-Complete reference for CLI options available in `litestar run` (provided by
-`litestar-granian`). The standalone `granian` CLI is a separate surface.
+Options for `litestar run` (`GranianPlugin`) and differences from standalone `granian`.
 
-## `litestar run` Options Matrix
+- [Sockets and Binding](#sockets-and-binding)
+- [Concurrency, Runtimes, and Backpressure](#concurrency-runtimes-and-backpressure)
+- [HTTP Protocols and Tuning](#http-protocols-and-tuning)
+- [TLS and SSL](#tls-and-ssl)
+- [Logging](#logging)
+- [Worker Lifecycle and Resilience](#worker-lifecycle-and-resilience)
+- [Development and Auto-Reload](#development-and-auto-reload)
+- [Metrics, Static Serving, and Operations](#metrics-static-serving-and-operations)
+- [Removed Flags and Envvars](#removed-flags-and-envvars)
+- [Standalone `granian` CLI Differences](#standalone-granian-cli-differences)
 
-When `GranianPlugin` is registered, Litestar's `run` command provides the following options:
+Litestar options appear first; remaining options derive from Granian's CLI (`GRANIAN_<NAME>`). Unsupported `GRANIAN_*` vars (and `GRANIAN_WORKERS_KILL_TIMEOUT` on free-threaded Python) are stripped from the child env.
 
-### Sockets and Network Binding
+## Sockets and Binding
 
-| Option | Environment Variable | Type / Choices | Default | Description |
-| --- | --- | --- | --- | --- |
-| `-H`, `--host` | `LITESTAR_HOST` / `GRANIAN_HOST` | `TEXT` | `127.0.0.1` | Host address to bind to. |
-| `-p`, `--port` | `LITESTAR_PORT` / `GRANIAN_PORT` | `INTEGER` | `8000` | Port to bind to. |
-| `-U`, `--uds`, `--unix-domain-socket` | `LITESTAR_UNIX_DOMAIN_SOCKET` / `GRANIAN_UDS` | `PATH` | `None` | Unix Domain Socket path to bind to (POSIX only). |
-| `--uds-permissions` | `GRANIAN_UDS_PERMISSIONS` | `OCTAL` | `None` | Unix Domain Socket file permissions (e.g. `660`). |
-| `-F`, `--fd`, `--file-descriptor` | `LITESTAR_FILE_DESCRIPTOR` | `INTEGER` | `None` | Inherited pre-bound file descriptor (POSIX only; socket activation). |
-| `--url-path-prefix` | `GRANIAN_URL_PATH_PREFIX` | `TEXT` | `None` | URL path prefix the application is mounted behind. |
+| Option | Envvar | Type / Choices | Default |
+| --- | --- | --- | --- |
+| `-H`, `--host` | `LITESTAR_HOST`, `GRANIAN_HOST` | `TEXT` | `127.0.0.1` |
+| `-p`, `--port` | `LITESTAR_PORT`, `GRANIAN_PORT` | `INTEGER` | `8000` |
+| `-U`, `--uds`, `--unix-domain-socket` | `LITESTAR_UNIX_DOMAIN_SOCKET`, `GRANIAN_UDS` | `PATH` | unset |
+| `--uds-permissions` | `GRANIAN_UDS_PERMISSIONS` | `OCTAL` | `None` |
+| `-F`, `--fd`, `--file-descriptor` | `LITESTAR_FILE_DESCRIPTOR` | `INTEGER` | unset |
+| `--url-path-prefix` | `GRANIAN_URL_PATH_PREFIX` | `TEXT` | unset |
 
-### Concurrency and Runtime Model
+## Concurrency, Runtimes, and Backpressure
 
-| Option | Environment Variable | Type / Choices | Default | Description |
-| --- | --- | --- | --- | --- |
-| `-W`, `--wc`, `--web-concurrency`, `--workers` | `LITESTAR_WEB_CONCURRENCY` / `WEB_CONCURRENCY` / `GRANIAN_WORKERS` | `INTEGER >= 1` | `1` | Number of workers (processes on GIL builds; threads on free-threaded builds). |
-| `--runtime-mode` | `GRANIAN_RUNTIME_MODE` | `auto`, `mt`, `st` | `auto` | Runtime threading mode (`auto`, multi-threaded `mt`, single-threaded `st`; `auto` resolves to `mt` on ASGI). |
-| `--runtime-threads` | `GRANIAN_RUNTIME_THREADS` | `INTEGER >= 1` | `1` | Number of Rust network-I/O threads per worker. |
-| `--runtime-blocking-threads` | `GRANIAN_RUNTIME_BLOCKING_THREADS` | `INTEGER >= 1` | `None` (`512` in Granian) | Number of runtime I/O blocking threads per worker. |
-| `--blocking-threads` | `GRANIAN_BLOCKING_THREADS` | `INTEGER >= 1` | `None` (`1` on ASGI) | Number of Python-interpreter threads per worker; fixed to `1` on ASGI/RSGI (`> 1` raises `ConfigurationError`). |
-| `--blocking-threads-idle-timeout` | `GRANIAN_BLOCKING_THREADS_IDLE_TIMEOUT` | `DURATION` (5-600s) | `30` | Idle timeout in seconds before terminating unused blocking threads. |
-| `--loop` | `GRANIAN_LOOP` | `auto`, `asyncio`, `rloop`, `uvloop`, `winloop` | `auto` | Event loop implementation. |
-| `--task-impl` | `GRANIAN_TASK_IMPL` | `asyncio`, `rust` | `asyncio` | Async task scheduling implementation (`rust` is experimental and falls back to `asyncio` on Python >= 3.12). |
-| `--backlog` | `GRANIAN_BACKLOG` | `INTEGER >= 128` | `1024` | Global connection backlog queue capacity. |
-| `--backpressure` | `GRANIAN_BACKPRESSURE` | `INTEGER >= 1` | `backlog / workers` | Maximum accepted connections per worker before the accept loop pauses. |
+| Option | Envvar | Type / Choices | Default |
+| --- | --- | --- | --- |
+| `-W`, `--wc`, `--web-concurrency`, `--workers` | `LITESTAR_WEB_CONCURRENCY`, `WEB_CONCURRENCY`, `GRANIAN_WORKERS` | `INT >= 1` | `1` |
+| `--runtime-mode` | `GRANIAN_RUNTIME_MODE` | `auto`, `mt`, `st` | `auto` (`mt` on ASGI) |
+| `--runtime-threads` | `GRANIAN_RUNTIME_THREADS` | `INT >= 1` | `1` |
+| `--runtime-blocking-threads` | `GRANIAN_RUNTIME_BLOCKING_THREADS` | `INT >= 1` | unset (`512` in Granian) |
+| `--py-runtime` | `GRANIAN_PY_RUNTIME` | `asyncio`, `trio`, `tonio`, `tonio-colored` | unset (`asyncio` on ASGI) |
+| `--py-runtime-threads` | `GRANIAN_PY_RUNTIME_THREADS` | `INT >= 1` | `1` |
+| `--loop` | `GRANIAN_LOOP` | `auto`, `asyncio`, `rloop`, `uvloop`, `winloop`, `zuvloop` | `auto` |
+| `--backlog` | `GRANIAN_BACKLOG` | `INT >= 128` | `1024` |
+| `--backpressure` | `GRANIAN_BACKPRESSURE` | `INT >= 1` | unset (`backlog / workers`) |
+| `--backpressure-timeout` | `GRANIAN_BACKPRESSURE_TIMEOUT` | `INT` (100-10000 ms) | `1000` |
+| `--backpressure-response` | `GRANIAN_BACKPRESSURE_RESPONSE` | `429`, `503`, `524` | `503` |
 
-### Protocols and HTTP Tuning
+## HTTP Protocols and Tuning
 
-| Option | Environment Variable | Type / Choices | Default | Description |
-| --- | --- | --- | --- | --- |
-| `--http` | `GRANIAN_HTTP` | `auto`, `1`, `2` | `auto` | HTTP protocol version. |
-| `--ws` / `--no-ws` | `GRANIAN_WEBSOCKETS` | `BOOLEAN` | `True` | WebSockets support (auto-disabled in HTTP/2-only mode). |
-| `--http1-buffer-size` | `GRANIAN_HTTP1_BUFFER_SIZE` | `INTEGER >= 8192` | `417792` | Maximum buffer size for HTTP/1 connections. |
-| `--http1-header-read-timeout` | `GRANIAN_HTTP1_HEADER_READ_TIMEOUT` | `INTEGER (1-60000ms)` | `30000` | Timeout in milliseconds to read HTTP/1 headers. |
-| `--http1-keep-alive` / `--no-http1-keep-alive` | `GRANIAN_HTTP1_KEEP_ALIVE` | `BOOLEAN` | `True` | Enable HTTP/1 persistent connections. |
-| `--http1-pipeline-flush` / `--no-http1-pipeline-flush` | `GRANIAN_HTTP1_PIPELINE_FLUSH` | `BOOLEAN` | `False` | Aggregate HTTP/1 flushes for pipelined responses (experimental). |
-| `--http2-adaptive-window` / `--no-http2-adaptive-window` | `GRANIAN_HTTP2_ADAPTIVE_WINDOW` | `BOOLEAN` | `False` | Enable adaptive flow control for HTTP/2. |
-| `--http2-initial-connection-window-size` | `GRANIAN_HTTP2_INITIAL_CONNECTION_WINDOW_SIZE` | `INTEGER >= 1024` | `1048576` | Connection-level flow control window size for HTTP/2. |
-| `--http2-initial-stream-window-size` | `GRANIAN_HTTP2_INITIAL_STREAM_WINDOW_SIZE` | `INTEGER >= 1024` | `1048576` | Stream-level flow control window size (`SETTINGS_INITIAL_WINDOW_SIZE`). |
-| `--http2-keep-alive-interval` | `GRANIAN_HTTP2_KEEP_ALIVE_INTERVAL` | `INTEGER (1-60000ms)` | `None` | Interval in milliseconds between HTTP/2 ping frames. |
-| `--http2-keep-alive-timeout` | `GRANIAN_HTTP2_KEEP_ALIVE_TIMEOUT` | `DURATION >= 1s` | `20` | Timeout in seconds for HTTP/2 ping acknowledgement. |
-| `--http2-max-concurrent-streams` | `GRANIAN_HTTP2_MAX_CONCURRENT_STREAMS` | `INTEGER >= 10` | `200` | Maximum concurrent streams per connection (`SETTINGS_MAX_CONCURRENT_STREAMS`). |
-| `--http2-max-frame-size` | `GRANIAN_HTTP2_MAX_FRAME_SIZE` | `INTEGER >= 1024` | `16384` | Maximum frame size for HTTP/2. |
-| `--http2-max-headers-size` | `GRANIAN_HTTP2_MAX_HEADERS_SIZE` | `INTEGER >= 1` | `16777216` | Maximum size of received header frames in bytes. |
-| `--http2-max-send-buffer-size` | `GRANIAN_HTTP2_MAX_SEND_BUFFER_SIZE` | `INTEGER >= 1024` | `409600` | Maximum write buffer size per HTTP/2 stream. |
+| Option | Envvar | Type / Choices | Default |
+| --- | --- | --- | --- |
+| `--http` | `GRANIAN_HTTP` | `auto`, `1`, `2` | `auto` |
+| `--ws` / `--no-ws` | `GRANIAN_WEBSOCKETS` | `BOOL` | `True` |
+| `--http1-buffer-size` | `GRANIAN_HTTP1_BUFFER_SIZE` | `INT >= 8192` | `417792` |
+| `--http1-header-read-timeout` | `GRANIAN_HTTP1_HEADER_READ_TIMEOUT` | `INT` (1-60000 ms) | `30000` |
+| `--http1-keep-alive` / `--no-http1-keep-alive` | `GRANIAN_HTTP1_KEEP_ALIVE` | `BOOL` | `True` |
+| `--http1-pipeline-flush` / `--no-http1-pipeline-flush` | `GRANIAN_HTTP1_PIPELINE_FLUSH` | `BOOL` | `False` |
+| `--http2-adaptive-window` / `--no-http2-adaptive-window` | `GRANIAN_HTTP2_ADAPTIVE_WINDOW` | `BOOL` | `False` |
+| `--http2-initial-connection-window-size` | `GRANIAN_HTTP2_INITIAL_CONNECTION_WINDOW_SIZE` | `INT >= 1024` | `1048576` |
+| `--http2-initial-stream-window-size` | `GRANIAN_HTTP2_INITIAL_STREAM_WINDOW_SIZE` | `INT >= 1024` | `1048576` |
+| `--http2-keep-alive-interval` | `GRANIAN_HTTP2_KEEP_ALIVE_INTERVAL` | `INT` (1-60000 ms) | `None` |
+| `--http2-keep-alive-timeout` | `GRANIAN_HTTP2_KEEP_ALIVE_TIMEOUT` | `DURATION >= 1s` | `20` |
+| `--http2-max-concurrent-streams` | `GRANIAN_HTTP2_MAX_CONCURRENT_STREAMS` | `INT >= 10` | `200` |
+| `--http2-max-frame-size` | `GRANIAN_HTTP2_MAX_FRAME_SIZE` | `INT >= 1024` | `16384` |
+| `--http2-max-headers-size` | `GRANIAN_HTTP2_MAX_HEADERS_SIZE` | `INT >= 1` | `16777216` |
+| `--http2-max-send-buffer-size` | `GRANIAN_HTTP2_MAX_SEND_BUFFER_SIZE` | `INT >= 1024` | `409600` |
 
-### TLS and SSL
+## TLS and SSL
 
-| Option | Environment Variable | Type / Choices | Default | Description |
-| --- | --- | --- | --- | --- |
-| `--ssl-certfile`, `--ssl-certificate` | `LITESTAR_SSL_CERT_PATH` / `GRANIAN_SSL_CERTIFICATE` | `FILE` | `None` | Path to SSL/TLS certificate chain file. |
-| `--ssl-keyfile` | `LITESTAR_SSL_KEY_PATH` / `GRANIAN_SSL_KEYFILE` | `FILE` | `None` | Path to SSL/TLS private key file (PKCS#8 format only). |
-| `--ssl-keyfile-password` | `GRANIAN_SSL_KEYFILE_PASSWORD` | `TEXT` | `None` | Password for encrypted private key file. |
-| `--ssl-protocol-min` | `GRANIAN_SSL_PROTOCOL_MIN` | `tls1.2`, `tls1.3` | `tls1.3` | Minimum supported TLS protocol version. |
-| `--ssl-ca` | `GRANIAN_SSL_CA` | `FILE` | `None` | Root CA certificate file for client verification (mTLS). |
-| `--ssl-crl` | `GRANIAN_SSL_CRL` | `FILE` (repeatable) | `None` | Certificate Revocation List (CRL) files. |
-| `--ssl-client-verify` / `--no-ssl-client-verify` | `LITESTAR_SSL_CLIENT_VERIFY` / `GRANIAN_SSL_CLIENT_VERIFY` | `BOOLEAN` | `False` | Enable client certificate verification (requires `--ssl-ca`). |
-| `--create-self-signed-cert` | `LITESTAR_CREATE_SELF_SIGNED_CERT` | `BOOLEAN` | `False` | Generate ephemeral self-signed certificates when cert/key files are missing. |
+| Option | Envvar | Type / Choices | Default |
+| --- | --- | --- | --- |
+| `--ssl-certfile`, `--ssl-certificate` | `LITESTAR_SSL_CERT_PATH`, `GRANIAN_SSL_CERTIFICATE` | `FILE` | unset |
+| `--ssl-keyfile` | `LITESTAR_SSL_KEY_PATH`, `GRANIAN_SSL_KEYFILE` | `FILE` (PKCS#8) | unset |
+| `--ssl-keyfile-password` | `GRANIAN_SSL_KEYFILE_PASSWORD` | `TEXT` | unset |
+| `--ssl-protocol-min` | `GRANIAN_SSL_PROTOCOL_MIN` | `tls1.2`, `tls1.3` | `tls1.3` |
+| `--ssl-ciphers` | `GRANIAN_SSL_CIPHERS` | repeatable `SSLCipherSuites` | unset |
+| `--ssl-ca` | `GRANIAN_SSL_CA` | `FILE` | unset |
+| `--ssl-crl` | `GRANIAN_SSL_CRL` | repeatable `FILE` | unset |
+| `--ssl-client-verify` / `--no-ssl-client-verify` | `LITESTAR_SSL_CLIENT_VERIFY`, `GRANIAN_SSL_CLIENT_VERIFY` | `BOOL` | `False` |
+| `--create-self-signed-cert` | `LITESTAR_CREATE_SELF_SIGNED_CERT` | `BOOL` | unset |
 
-### Logging
+`--ssl-ciphers` takes rustls names in preference order (`TLS13_AES_256_GCM_SHA384`, `TLS13_AES_128_GCM_SHA256`, `TLS13_CHACHA20_POLY1305_SHA256`, `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384`, `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`, `TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256`, `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`, `TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256`, `TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256`). With `--ssl-protocol-min tls1.3` and cert/key, include at least one `TLS13_*` suite.
 
-| Option | Environment Variable | Type / Choices | Default | Description |
-| --- | --- | --- | --- | --- |
-| `--granian-log` / `--granian-no-log` | `GRANIAN_LOG_ENABLED` | `BOOLEAN` | `True` | Enable or disable Granian internal server logging. |
-| `--granian-log-level` | `GRANIAN_LOG_LEVEL` | `critical`, `error`, `warning`, `warn`, `info`, `debug`, `notset` | `info` | Log level for Granian loggers. |
-| `--granian-access-log`, `--access-log` / `--granian-no-access-log`, `--no-access-log` | `GRANIAN_LOG_ACCESS_ENABLED` | `BOOLEAN` | `False` | Enable access logging. |
-| `--granian-access-log-fmt`, `--access-log-fmt` | `GRANIAN_LOG_ACCESS_FMT` | `TEXT` | `None` | Custom access log format string (supports `%(addr)s`, `%(time)s`, `%(dt_ms).3f`, `%(status)d`, `%(path)s`, `%(query_string)s`, `%(method)s`, `%(scheme)s`, `%(protocol)s`, `%(header{Name})s`). |
-| `--log-config` | `GRANIAN_LOG_CONFIG` | `FILE` | `None` | Explicit JSON logging configuration path (overrides automatic bridge). |
+## Logging
 
-### Worker Lifecycle and Resilience
+| Option | Envvar | Type / Choices | Default |
+| --- | --- | --- | --- |
+| `--granian-log` / `--granian-no-log` | `GRANIAN_LOG_ENABLED` | `BOOL` | `True` |
+| `--granian-log-level` | `GRANIAN_LOG_LEVEL` | `critical`, `error`, `warning`, `warn`, `info`, `debug`, `notset` | `info` |
+| `--granian-access-log`, `--access-log` / `--granian-no-access-log`, `--no-access-log` | `GRANIAN_LOG_ACCESS_ENABLED` | `BOOL` | `False` |
+| `--granian-access-log-fmt`, `--access-log-fmt` | `GRANIAN_LOG_ACCESS_FMT` | `TEXT` | unset |
+| `--log-config` | `GRANIAN_LOG_CONFIG` | `FILE` | unset |
 
-| Option | Environment Variable | Type / Choices | Default | Description |
-| --- | --- | --- | --- | --- |
-| `--respawn-failed-workers` / `--no-respawn-failed-workers` | `GRANIAN_RESPAWN_FAILED_WORKERS` | `BOOLEAN` | `False` | Automatically respawn workers on unexpected exits. |
-| `--respawn-interval` | `GRANIAN_RESPAWN_INTERVAL` | `FLOAT` | `3.5` | Sleep interval in seconds between worker respawns. |
-| `--workers-lifetime` | `GRANIAN_WORKERS_LIFETIME` | `DURATION >= 60s` | `None` | Maximum runtime in seconds or duration string (e.g. `1h`) before graceful respawn. |
-| `--workers-kill-timeout` | `GRANIAN_WORKERS_KILL_TIMEOUT` | `DURATION (1-1800s)` | `5` (plus 5 seconds in the Litestar supervisor) | Seconds to wait for graceful worker shutdown before forced termination. |
-| `--workers-max-rss` | `GRANIAN_WORKERS_MAX_RSS` | `INTEGER >= 1` (MiB) | `None` | Maximum resident memory in MiB before recycling worker (not on free-threaded Python). |
-| `--rss-sample-interval` | `GRANIAN_RSS_SAMPLE_INTERVAL` | `DURATION (1-300s)` | `30` | Memory sampling interval for resource monitor. |
-| `--rss-samples` | `GRANIAN_RSS_SAMPLES` | `INTEGER >= 1` | `1` | Consecutive samples exceeding RSS limit required before respawn. |
+Format tokens: `%(addr)s`, `%(time)s`, `%(dt_ms).3f`, `%(status)d`, `%(path)s`, `%(query_string)s`, `%(method)s`, `%(scheme)s`, `%(protocol)s`, `%(header{Name})s`. Default: `[%(time)s] %(addr)s - "%(method)s %(path)s %(protocol)s" %(status)d %(dt_ms).3f`.
 
-### Development and Auto-Reload
+## Worker Lifecycle and Resilience
 
-| Option | Environment Variable | Type / Choices | Default | Description |
-| --- | --- | --- | --- | --- |
-| `-r`, `--reload` / `--no-reload` | `LITESTAR_RELOAD` / `GRANIAN_RELOAD` | `BOOLEAN` | `False` | Auto-reload on file changes (not on free-threaded Python). |
-| `-R`, `--reload-dir`, `--reload-paths` | `LITESTAR_RELOAD_DIRS` / `GRANIAN_RELOAD_PATHS` | `PATH` (repeatable) | Working dir | Specific filesystem paths to watch for changes (implicitly enables reload). |
-| `-I`, `--reload-include` | `LITESTAR_RELOAD_INCLUDES` | `TEXT` (repeatable) | `None` | Glob patterns to include in reload monitoring (e.g. `"*.py"`; implicitly enables reload). |
-| `-E`, `--reload-exclude` | `LITESTAR_RELOAD_EXCLUDES` | `TEXT` (repeatable) | `None` | Glob patterns or directories to exclude from reload monitoring (implicitly enables reload). |
-| `--reload-ignore-dirs` | `GRANIAN_RELOAD_IGNORE_DIRS` | `TEXT` (repeatable) | `None` | Directory names to ignore during file watching. |
-| `--reload-ignore-patterns` | `GRANIAN_RELOAD_IGNORE_PATTERNS` | `TEXT` (repeatable) | `None` | Regex patterns for file/directory names to ignore. |
-| `--reload-ignore-paths` | `GRANIAN_RELOAD_IGNORE_PATHS` | `PATH` (repeatable) | `None` | Absolute paths to ignore. |
-| `--reload-tick` | `GRANIAN_RELOAD_TICK` | `INTEGER (50-5000ms)` | `50` | Watcher poll interval in milliseconds. |
-| `--reload-ignore-worker-failure` / `--no-reload-ignore-worker-failure` | `GRANIAN_RELOAD_IGNORE_WORKER_FAILURE` | `BOOLEAN` | `False` | Keep watcher alive if worker process fails during startup. |
-| `-d`, `--debug` | `LITESTAR_DEBUG` | `BOOLEAN` | `False` | Enables Litestar debug exception pages. |
-| `-P`, `--pdb`, `--use-pdb` | `LITESTAR_PDB` | `BOOLEAN` | `False` | Drop into PDB post-mortem debugger on unhandled exceptions. |
+| Option | Envvar | Type / Choices | Default |
+| --- | --- | --- | --- |
+| `--respawn-failed-workers` / `--no-respawn-failed-workers` | `GRANIAN_RESPAWN_FAILED_WORKERS` | `BOOL` | `False` |
+| `--respawn-interval` | `GRANIAN_RESPAWN_INTERVAL` | `FLOAT` | `3.5` |
+| `--workers-lifetime` | `GRANIAN_WORKERS_LIFETIME` | `DURATION >= 60s` | unset |
+| `--workers-kill-timeout` | `GRANIAN_WORKERS_KILL_TIMEOUT` | `DURATION` (1-1800s) | `5` (+5s parent grace) |
+| `--workers-max-rss` | `GRANIAN_WORKERS_MAX_RSS` | `INT >= 1` (MiB) | unset |
+| `--rss-sample-interval` | `GRANIAN_RSS_SAMPLE_INTERVAL` | `DURATION` (1-300s) | `30` |
+| `--rss-samples` | `GRANIAN_RSS_SAMPLES` | `INT >= 1` | `1` |
 
-### Metrics and Static Serving
+## Development and Auto-Reload
 
-| Option | Environment Variable | Type / Choices | Default | Description |
-| --- | --- | --- | --- | --- |
-| `--metrics` / `--no-metrics` | `GRANIAN_METRICS_ENABLED` | `BOOLEAN` | `False` | Enable Granian's Prometheus metrics endpoint. |
-| `--metrics-scrape-interval` | `GRANIAN_METRICS_SCRAPE_INTERVAL` | `DURATION (1-60s)` | `15` | Metric scrape and collection interval in seconds. |
-| `--metrics-address` | `GRANIAN_METRICS_ADDRESS` | `TEXT` | `127.0.0.1` | Exporter host address to bind Prometheus server to. |
-| `--metrics-port` | `GRANIAN_METRICS_PORT` | `INTEGER (1-65535)` | `9090` | Exporter port to bind Prometheus server to. |
-| `--static-path-route` | `GRANIAN_STATIC_PATH_ROUTE` | `TEXT` (repeatable) | `None` | Route prefix for native static serving (e.g. `/static`). |
-| `--static-path-mount` | `GRANIAN_STATIC_PATH_MOUNT` | `DIRECTORY` (repeatable) | `None` | Filesystem directory to mount natively. |
-| `--static-path-dir-to-file` | `GRANIAN_STATIC_PATH_DIR_TO_FILE` | `TEXT` | `None` | Index file served when a directory is requested (e.g. `index.html`). |
-| `--static-path-expires` | `GRANIAN_STATIC_PATH_EXPIRES` | `DURATION` | `86400` | Cache-Control `max-age` in seconds or duration string (`0` to disable). |
+| Option | Envvar | Type / Choices | Default |
+| --- | --- | --- | --- |
+| `-r`, `--reload` / `--no-reload` | `LITESTAR_RELOAD`, `GRANIAN_RELOAD` | `BOOL` | `False` |
+| `-R`, `--reload-dir`, `--reload-paths` | `LITESTAR_RELOAD_DIRS`, `GRANIAN_RELOAD_PATHS` | repeatable `PATH` | working dir |
+| `-I`, `--reload-include` | `LITESTAR_RELOAD_INCLUDES` | repeatable `TEXT` | unset |
+| `-E`, `--reload-exclude` | `LITESTAR_RELOAD_EXCLUDES` | repeatable `TEXT` | unset |
+| `--reload-ignore-dirs` | `GRANIAN_RELOAD_IGNORE_DIRS` | repeatable `TEXT` | unset |
+| `--reload-ignore-patterns` | `GRANIAN_RELOAD_IGNORE_PATTERNS` | repeatable `TEXT` | unset |
+| `--reload-ignore-paths` | `GRANIAN_RELOAD_IGNORE_PATHS` | repeatable `PATH` | unset |
+| `--reload-tick` | `GRANIAN_RELOAD_TICK` | `INT` (50-5000 ms) | `50` |
+| `--reload-ignore-worker-failure` / `--no-reload-ignore-worker-failure` | `GRANIAN_RELOAD_IGNORE_WORKER_FAILURE` | `BOOL` | `False` |
+| `-d`, `--debug` | `LITESTAR_DEBUG` | `BOOL` | unset |
+| `-P`, `--pdb`, `--use-pdb` | `LITESTAR_PDB` | `BOOL` | unset |
+| `-q`, `--quiet-console` | `LITESTAR_QUIET_CONSOLE` | `BOOL` | `False` |
 
-### Operations and Process Management
+`-R`, `-I`, or `-E` enables reload implicitly. On Litestar 3.0, `--debug`/`--pdb` export `LITESTAR_FORCE_DEBUG`/`LITESTAR_FORCE_PDB` on CLI use and warn if the app already exists.
 
-| Option | Environment Variable | Type / Choices | Default | Description |
-| --- | --- | --- | --- | --- |
-| `--process-name` | `GRANIAN_PROCESS_NAME` | `TEXT` | `None` | Custom process name (requires `granian[pname]`). |
-| `--pid-file` | `GRANIAN_PID_FILE` | `FILE` | `None` | Path to write supervisor PID file. |
-| `--working-dir` | `GRANIAN_WORKING_DIR` | `DIRECTORY` | Current dir (or `--app-dir`) | Set server process working directory; when omitted, `--app-dir` is forwarded (or prepended to `PYTHONPATH` when a distinct `--working-dir` is given). |
-| `--env-files` | `GRANIAN_ENV_FILES` | `FILE` (repeatable) | `None` | Dotenv environment files to load (requires `granian[dotenv]`). |
+## Metrics, Static Serving, and Operations
 
-### Deprecated and Retired Flags
+| Option | Envvar | Type / Choices | Default |
+| --- | --- | --- | --- |
+| `--metrics` / `--no-metrics` | `GRANIAN_METRICS_ENABLED` | `BOOL` | `False` |
+| `--metrics-scrape-interval` | `GRANIAN_METRICS_SCRAPE_INTERVAL` | `DURATION` (1-60s) | `15` |
+| `--metrics-address` | `GRANIAN_METRICS_ADDRESS` | `TEXT` | `127.0.0.1` |
+| `--metrics-port` | `GRANIAN_METRICS_PORT` | `INT` (1-65535) | `9090` |
+| `--static-path-route` | `GRANIAN_STATIC_PATH_ROUTE` | repeatable `TEXT` | unset |
+| `--static-path-mount` | `GRANIAN_STATIC_PATH_MOUNT` | repeatable `DIR` | unset |
+| `--static-path-dir-to-file` | `GRANIAN_STATIC_PATH_DIR_TO_FILE` | `TEXT` | `None` |
+| `--static-path-expires` | `GRANIAN_STATIC_PATH_EXPIRES` | `DURATION >= 0` | `86400` |
+| `--process-name` | `GRANIAN_PROCESS_NAME` | `TEXT` | unset (`granian[pname]`) |
+| `--pid-file` | `GRANIAN_PID_FILE` | `FILE` | unset |
+| `--working-dir` | `GRANIAN_WORKING_DIR` | `DIR` | cwd or `--app-dir` |
+| `--env-files` | `GRANIAN_ENV_FILES` | repeatable `FILE` | unset (`granian[dotenv]`) |
 
-- **Deprecated Flags (Ignored with Warning):**
-  - `--in-subprocess` / `--no-subprocess` (`LITESTAR_GRANIAN_IN_SUBPROCESS`): Supervised execution is always used.
-  - `--use-litestar-logger` / `--no-litestar-logger` (`LITESTAR_GRANIAN_USE_LITESTAR_LOGGER`): Formatter matching is automatic.
-- **Retired Upstream (Do Not Use):**
-  - Retired Granian flags: `--threads`, `--threading-mode`, `--log-access`, `--log-access-format`, `--log-access-fmt`.
-  - Use `--runtime-threads`, `--runtime-mode`, `--granian-access-log` (or `--access-log`), and `--granian-access-log-fmt` (or `--access-log-fmt`) instead.
-  - Non-existent Uvicorn proxy flags (`--proxy-headers`, `--forwarded-allow-ips`): use `granian.utils.proxies.wrap_asgi_with_proxy_headers` in `Litestar(middleware=[...])`.
+## Removed Flags and Envvars
+
+- Rejected on `litestar run` (0.19 / Granian 3.0): `--task-impl`, `--blocking-threads`, `--blocking-threads-idle-timeout`, `--in-subprocess`, `--no-subprocess`, `--use-litestar-logger`, `--no-litestar-logger`.
+- Stripped from child env: `GRANIAN_TASK_IMPL`, `GRANIAN_BLOCKING_THREADS`, `GRANIAN_BLOCKING_THREADS_IDLE_TIMEOUT`, and `GRANIAN_WORKERS_KILL_TIMEOUT` on free-threaded Python.
+- Uvicorn flags (`--proxy-headers`, `--forwarded-allow-ips`) do not exist; use `wrap_asgi_with_proxy_headers`.
+- Extras: `[cli]` installs `click` only (UI deps `rich`/`rich-click` are optional via `_cli_compat`); loop extras: `rloop`, `uvloop`, `winloop`, `zuvloop`.
 
 ## Standalone `granian` CLI Differences
 
-When invoking the standalone `granian` CLI directly (`granian --interface asgi app:app`) instead of `litestar run`, note these surface differences:
-
-| Concern | `litestar run` (`litestar-granian`) | Standalone `granian` |
+| Concern | `litestar run` | Standalone `granian` |
 | --- | --- | --- |
-| Target & interface | `litestar --app app:app run` (always passes `--interface=asgi` and auto-detects `--factory`) | `granian --interface asgi app:app` (defaults to `--interface rsgi`; pass `--factory` / `--no-factory` explicitly) |
-| Server logging | `--granian-log` / `--granian-no-log`, `--granian-log-level` | `--log` / `--no-log`, `--log-level` |
-| Access logging | `--granian-access-log` (`--access-log`), `--granian-no-access-log` (`--no-access-log`), `--granian-access-log-fmt` (`--access-log-fmt`) | `--access-log` / `--no-access-log`, `--access-log-fmt` |
-| Worker kill timeout | Defaults to `5` seconds (plus `5` seconds in the Litestar supervisor) | Defaults to `None` (`disabled`) |
-| Static mounts | Every `--static-path-route` must be paired with a `--static-path-mount` | Single `--static-path-mount` without `--static-path-route` defaults route to `/static` |
-| Litestar-only flags | `-d` / `--debug`, `-P` / `--pdb` / `--use-pdb`, `--create-self-signed-cert`, `--ssl-certfile`, `-F` / `--fd` / `--file-descriptor`, `-I` / `--reload-include`, `-E` / `--reload-exclude`, `-R` / `--reload-dir`, `-W` / `--wc` / `--web-concurrency` | Not present on standalone `granian` (`--ssl-certificate`, `--reload-paths`, and `--workers` only) |
+| Target & interface | Forces `--interface=asgi`; auto `--factory` | Default `--interface rsgi`; explicit `--interface asgi`, `--factory` |
+| Python runtimes | `asyncio`, `trio`, `tonio`, `tonio-colored` | All `PyRuntimes` (`+ gevent`, `tonio-gen`, `threading`) |
+| WSGI thread pool | Omitted | `--blocking-threads`, `--blocking-threads-idle-timeout` |
+| Server logging | `--granian-log`/`--granian-no-log`, `--granian-log-level` | `--log`/`--no-log`, `--log-level` |
+| Access logging | `--granian-access-log`/`--access-log`, `*-fmt` | `--access-log`/`--no-access-log`, `--access-log-fmt` |
+| Kill timeout | Default `5`s (+5s grace; omitted on free-threaded child) | Unset; `ConfigurationError` on free-threaded `MTServer` |
+| Static mounts | Route/mount counts must match | Single mount without route defaults to `/static` |
+| Envvars | `LITESTAR_*`, `GRANIAN_*` wired | No Click `envvar=` bindings |
+| Litestar-only flags | `-d`, `-P`, `-q`, `--create-self-signed-cert`, `--ssl-certfile`, `-F`, `-I`, `-E`, `-R`, `-W`/`--wc`/`--web-concurrency` | Not present (`--ssl-certificate`, `--reload-paths`, `--workers` only) |

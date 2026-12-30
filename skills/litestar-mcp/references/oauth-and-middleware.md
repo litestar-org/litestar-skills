@@ -1,10 +1,15 @@
 # OAuth 2.1, JSON-RPC Middleware, and Readiness Validation
 
-## Built-In OAuth 2.1 (`litestar_mcp.mcp.auth`)
+Contents:
 
-Install `litestar-mcp[oauth]` (`pyjwt[crypto]>=2.10.1`) to protect MCP endpoints with built-in OAuth 2.1 token verification, RFC 9728 Protected Resource Metadata, and optional upstream OAuth proxy routes (DCR / CIMD / PKCE). For applications already using `SecurityPlugin`, delegate via `MCPConfig(auth=required(...))` and `ProtectedResourceConfig` instead (see [`litestar-security`](../../litestar-security/SKILL.md)).
+- [Built-In OAuth 2.1](#built-in-oauth-21)
+- [Opaque Google and OIDC Token Verification](#opaque-google-and-oidc-token-verification)
+- [JSON-RPC Middleware](#json-rpc-middleware)
+- [Readiness Validation](#readiness-validation)
 
-### Token Verifiers and `OAuthAuthConfig`
+## Built-In OAuth 2.1
+
+Install `litestar-mcp[oauth]` (`pyjwt[crypto]>=2.10.1`) for built-in OAuth 2.1 verification, RFC 9728 metadata, and optional upstream OAuth proxy routes (DCR / CIMD / PKCE). When the app already uses `litestar-security`, delegate via `MCPConfig(auth=required(...))` and `ProtectedResourceConfig` instead.
 
 ```python
 from litestar import Litestar
@@ -33,22 +38,47 @@ oauth = OAuthAuthConfig(
 app = Litestar(plugins=[LitestarMCP(MCPConfig(name="OAuth MCP", oauth=oauth))])
 ```
 
-Available verifiers and helpers in `litestar_mcp.mcp.auth` (also re-exported from `litestar_mcp`):
-
-| Surface | Purpose |
+| Surface (`litestar_mcp.mcp.auth`) | Purpose |
 | --- | --- |
-| `JWTVerifier` | Validates asymmetric JWTs (`RS256`, `ES256`, `PS256`, `EdDSA`) against `jwks_uri` or `public_key` with SSRF guards (`allow_insecure_http=False`, `allow_private_networks=False`) |
-| `IntrospectionTokenVerifier` | Validates opaque bearer tokens via RFC 7662 token introspection |
-| `StaticTokenVerifier` | Fixed token mapping (`Mapping[str, VerifiedToken \| Mapping[str, Any]]`) for unit tests and local dev |
+| `JWTVerifier` | Verifies asymmetric JWTs (`RS256`, `ES256`, `PS256`, `EdDSA`) against `jwks_uri` or `public_key` (`allow_insecure_http=False`, `allow_private_networks=False`) |
+| `IntrospectionTokenVerifier` | Verifies opaque bearer tokens via RFC 7662 token introspection |
+| `TokenInfoVerifier` | Verifies opaque Google `tokeninfo` or OIDC `userinfo` access tokens (no RFC 7662 required) |
+| `StaticTokenVerifier` | Fixed token mapping for unit tests and local development |
 | `OAuthMetadataConfig` | Serves RFC 9728 `ProtectedResourceMetadata` on root and scoped `/.well-known/oauth-protected-resource` routes |
-| `OAuthProxyConfig` / `OAuthProxyService` | Proxies upstream OAuth providers (`github_oauth_provider`, `google_oauth_provider`, `oidc_provider`, `UpstreamOAuthProviderConfig`) with PKCE S256, DCR (`enable_dcr=True`), CIMD (`enable_cimd=True`), and redirect allowlists |
-| `MCPOAuthMiddleware` | Enforces bearer token verification and emits RFC 9728 `WWW-Authenticate` challenges |
+| `OAuthProxyConfig` / `OAuthProxyService` | Proxies `github_oauth_provider`, `google_oauth_provider`, and `oidc_provider` with PKCE S256, DCR, CIMD, and redirect allowlists |
+| `MCPOAuthMiddleware` | Enforces bearer auth and emits RFC 9728 `WWW-Authenticate` challenges |
 
-Always configure explicit `allowed_redirect_uris` or `allowed_redirect_hosts` on `OAuthProxyConfig` in production, and keep `allow_insecure_http=False` and `allow_private_networks=False` outside local loopback tests.
+Always set explicit `allowed_redirect_uris` or `allowed_redirect_hosts` on `OAuthProxyConfig` in production, and leave `allow_insecure_http=False` and `allow_private_networks=False` outside local loopback tests.
 
-## JSON-RPC Middleware (`litestar_mcp.mcp.middleware`)
+## Opaque Google and OIDC Token Verification
 
-Attach middleware via `MCPConfig(middleware=[...])` (or directly on `JSONRPCRouter(middleware=...)`). Middleware wraps every JSON-RPC dispatch in order (`MCPMiddleware` base class):
+Use `TokenInfoVerifier` when `google_oauth_provider` or an OIDC provider returns opaque access tokens without RFC 7662 introspection. It validates `aud` or `azp`, `exp`, `iss`, and `sub`, with optional verified-email enforcement and bounded caching:
+
+```python
+from litestar_mcp import OAuthAuthConfig, TokenInfoVerifier
+
+google_verifier = TokenInfoVerifier(
+    audience="1234567890-app.apps.googleusercontent.com",
+    require_verified_email=True,
+    cache_ttl_seconds=60.0,
+    cache_max_entries=1024,
+)
+
+oidc_userinfo_verifier = TokenInfoVerifier(
+    url="https://idp.example.com/userinfo",
+    use_bearer_header=True,
+    issuer="https://idp.example.com",
+    audience="orders-mcp",
+    cache_ttl_seconds=60.0,
+)
+```
+
+- Pass your OAuth client ID as `audience` for Google `tokeninfo` (the default `url="https://oauth2.googleapis.com/tokeninfo"`).
+- Most OIDC `userinfo` endpoints omit which client a token was issued to; pass `audience=None` only if tokens issued to any client of that provider are acceptable.
+
+## JSON-RPC Middleware
+
+Attach `MCPMiddleware` instances via `MCPConfig(middleware=[...])` (or `JSONRPCRouter(middleware=...)`). Middleware wraps every JSON-RPC dispatch in order:
 
 ```python
 from litestar_mcp import (
@@ -81,27 +111,26 @@ mcp_plugin = LitestarMCP(
 
 | Middleware | Responsibility |
 | --- | --- |
-| `ErrorHandlingMiddleware` | Maps unhandled tool/handler exceptions to structured JSON-RPC errors without leaking tracebacks |
+| `ErrorHandlingMiddleware` | Maps unhandled exceptions to structured JSON-RPC errors without leaking tracebacks |
 | `LoggingMiddleware` | Emits structured method, latency, and status logs |
 | `TimingMiddleware` | Measures per-request dispatch duration |
-| `RateLimitingMiddleware` | Enforces per-caller / per-method request rate limits |
-| `ResponseCachingMiddleware` | Caches read-only methods (`DEFAULT_CACHEABLE_METHODS`) in the `MCP_CACHE_STORE_NAME` Litestar store |
+| `RateLimitingMiddleware` | Enforces per-caller / per-method rate limits |
+| `ResponseCachingMiddleware` | Caches read-only methods (`DEFAULT_CACHEABLE_METHODS`) in `MCP_CACHE_STORE_NAME` |
 | `RetryMiddleware` | Retries transient failures on idempotent methods (`DEFAULT_RETRYABLE_METHODS`) |
-| `TelemetryMiddleware` | Emits OpenTelemetry spans via its `.span_manager` (`SpanManager.configure_tracer(...)` sets a custom tracer) |
+| `TelemetryMiddleware` | Emits OpenTelemetry spans via `.span_manager` (`SpanManager.configure_tracer(...)` swaps tracers) |
 
 Install `litestar-mcp[opentelemetry]` when enabling `MCPConfig(telemetry=TelemetryConfig(enable_spans=True))` or `TelemetryMiddleware`.
 
-## Readiness Validation (`litestar_mcp.mcp.validator`)
+## Readiness Validation
 
-Run `validate_mcp_readiness(app, ...)` in tests or CI (or `litestar mcp validate` on the CLI) to catch JSON Schema 2020-12 issues, oversized tool names/descriptions, missing annotations, and OAuth misconfigurations before deployment:
+Run `validate_mcp_readiness(app, ...)` in CI/tests (or `litestar mcp validate`) to catch JSON Schema 2020-12 errors, oversized names/descriptions, missing annotations, and OAuth misconfigurations:
 
 ```python
 from litestar import Litestar
-from litestar_mcp import LitestarMCP, MCPConfig, validate_mcp_readiness
+from litestar_mcp import validate_mcp_readiness
 
 
 def check_mcp_app(app: Litestar) -> None:
-    """Assert an MCP application passes strict readiness validation."""
     report = validate_mcp_readiness(
         app,
         strict=True,
@@ -112,4 +141,4 @@ def check_mcp_app(app: Litestar) -> None:
     assert report.ok, report.issues
 ```
 
-Additional focused validators in `litestar_mcp.mcp.validator`: `validate_json_schema_2020_12`, `validate_tool_catalog`, and `validate_oauth_readiness` (returning `ReadinessReport` and `ValidationIssue` entries with `ValidationSeverity`).
+Focused helpers in `litestar_mcp.mcp.validator`: `validate_json_schema_2020_12`, `validate_tool_catalog`, and `validate_oauth_readiness` (returning `ReadinessReport` and `ValidationIssue` with `ValidationSeverity`).
