@@ -1,13 +1,18 @@
 # Testing
 
-Test Autowire through a real `Litestar` application when registration behavior
-matters. Test the public discovery functions directly when isolating package
-traversal or import failures.
+- [Clear caches](#clear-caches)
+- [Test controller registration](#test-controller-registration)
+- [Test listeners](#test-listeners)
+- [Test custom integrations and loaders](#test-custom-integrations-and-loaders)
+- [Test import errors](#test-import-errors)
+- [Test feature filtering and worker helpers](#test-feature-filtering-and-worker-helpers)
+- [Test optional integrations](#test-optional-integrations)
+
+Test Autowire through a real `Litestar` app for registration behavior, and call the public `discover_*` / `find_*` functions directly to isolate traversal or import failures.
 
 ## Clear caches
 
-Discovery caches successful imports and optional-module misses. Use an
-autouse fixture when tests create temporary packages:
+Discovery caches successful imports and missing optional modules. Clear caches around tests that create temporary packages, and delete temporary package names from `sys.modules` before recreating them:
 
 ```python
 from collections.abc import Iterator
@@ -23,14 +28,9 @@ def isolate_autowire_cache() -> Iterator[None]:
     clear_autowire_cache()
 ```
 
-Also remove temporary package names from `sys.modules` before recreating them.
-Changing files or `sys.path` alone does not invalidate Python's import cache or
-Autowire's discovery cache.
-
 ## Test controller registration
 
-Create a package under `tmp_path`, prepend the directory to `sys.path`, and
-construct the application:
+Create a domain package under `tmp_path` without `__init__.py` to exercise PEP 420 discovery (add `__init__.py` to test regular packages):
 
 ```python
 import sys
@@ -62,40 +62,19 @@ class AccountController(Controller):
     monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
 
     app = Litestar(
-        plugins=[
-            AutowirePlugin(
-                AutowireConfig(domain_packages=["sample_app.domains"]),
-            )
-        ],
+        plugins=[AutowirePlugin(AutowireConfig(domain_packages=["sample_app.domains"]))],
     )
-
     with TestClient(app=app) as client:
-        response = client.get("/accounts")
-
-    assert response.status_code == 200
+        assert client.get("/accounts").status_code == 200
 ```
-
-This layout intentionally omits `__init__.py` and therefore exercises PEP 420
-namespace discovery. Add `__init__.py` files when testing regular-package
-behavior instead.
 
 ## Test listeners
 
-Place a `@listener(...)` object in `events.py` or `listeners.py`, construct the
-app, and assert against `app.event_emitter.listeners`. Disable controller
-discovery when the test concerns listeners only:
+Place a `@listener(...)` in `events.py` or `listeners.py`, build the app with `discover_controllers=False`, and assert on `app.event_emitter.listeners`.
 
-```python
-config = AutowireConfig(
-    domain_packages=["sample_app.domains"],
-    discover_controllers=False,
-)
-```
+## Test custom integrations and loaders
 
-## Test custom integrations
-
-Use a small integration object and assert against the resulting app config or
-application:
+Pass a small concrete integration object (do not mock `AutowireIntegration`) to exercise runtime protocol validation and ordering together:
 
 ```python
 from litestar_autowire import AutowireContext
@@ -108,32 +87,18 @@ class MarkerIntegration:
         context.app_config.state["autowire_marker"] = True
 ```
 
-Do not mock `AutowireIntegration`; a concrete object verifies runtime protocol
-validation and lifecycle ordering together.
-
-For `AutowireLoader`, create only the target module that should load and record
-the module paths passed to the loader. Test callable and
-`"pkg.module:callable"` forms separately. Return an integer only when the test
-also asserts the deferred startup task count.
+For `AutowireLoader`, test callable and `"pkg.module:callable"` forms separately and assert which module paths were passed. Return an `int` only when asserting `context.task_count` (`bool` returns are ignored).
 
 ## Test import errors
 
-Protect the fail-fast boundary with two separate cases:
+Cover both boundaries:
 
-1. Configure a package or component module that does not exist and assert that
-   discovery returns no component for it.
-2. Create an existing package that imports a deliberately missing dependency
-   and assert that the exact `ModuleNotFoundError` propagates.
+1. A nonexistent configured package or optional module returns no component.
+2. An existing module importing a unique missing dependency raises `ModuleNotFoundError` with `exc_info.value.name` equal to that dependency.
 
-Use a unique dependency name and assert `exc_info.value.name`. Do not broadly
-match error text; the missing-module name proves Autowire did not misclassify an
-internal dependency as an optional target.
+## Test feature filtering and worker helpers
 
-## Test feature filtering & worker helpers
-
-Verify pre-import filtering by placing an invalid import (or import counter) in
-an excluded sibling package and asserting the excluded package never enters
-`sys.modules`:
+Put a raising statement or invalid import in an excluded sibling package and assert it never enters `sys.modules`:
 
 ```python
 from litestar_autowire import AutowireConfig
@@ -146,41 +111,17 @@ config = AutowireConfig(
 assert config.resolve_feature_packages() == ("sample_app.domains.accounts",)
 ```
 
-Test `config.load_queue_tasks()` directly for worker/CLI parity, and test
-`detect_integrations=True` vs `detect_integrations=False` with a Dishka
-controller or `QueuePlugin` registered on `Litestar(plugins=[...])`.
+Test `config.load_queue_tasks()` for worker/CLI parity, and test `detect_integrations=True` vs `False` with a Dishka controller or `QueuePlugin` registered on `Litestar(plugins=[...])`.
 
 ## Test optional integrations
 
-- **Dishka**: provide or monkeypatch `dishka.integrations.litestar.DishkaRouter`;
-  assert controllers are reachable through the selected router. Because
-  `DishkaRouter.register` mutates `ControllerSubclass.get_route_handlers`
-  in-place (see [Integrations — Dishka controller gotchas](integrations.md#dishka-controller-gotchas)),
-  isolate reused controller classes by:
-  1. Snapshotting `get_route_handlers` with
-     `monkeypatch.setattr(AccountController, "get_route_handlers", AccountController.get_route_handlers)`
-     before constructing the Dishka app;
-  2. Calling `setup_dishka(container, app)` or attaching a lightweight ASGI
-     middleware setting `scope.setdefault("state", {})["dishka_container"]`; or
-  3. Generating isolated controller modules under `tmp_path` per test.
-  Under `from __future__ import annotations`, keep injected types at module
-  top-level (`# noqa: TC001, TC002`) so `typing.get_type_hints()` resolves them.
-- **Queues**: for unfiltered roots, monkeypatch `litestar_queues.discover_tasks`
-  and assert `(domain_package, task_module, force_reload_tasks)`; for filtered
-  roots (`include_features` / `exclude_features` / `feature_filter`), stub both
-  `litestar_queues.load_task_modules` and `litestar_queues.get_task_registry`.
-- **Missing extras**: remove only the top-level optional package and assert the
-  documented `RuntimeError`.
-- **Broken optional dependencies**: raise `ModuleNotFoundError` for a nested
-  dependency and assert it propagates unchanged.
+- **Dishka**: because `DishkaRouter.register` mutates `Controller.get_route_handlers` in-place (see [Integrations](integrations.md#dishka-controller-gotchas)), restore it with `monkeypatch.setattr(MyController, "get_route_handlers", MyController.get_route_handlers)` before constructing the Dishka app, call `setup_dishka(container, app)`, or generate isolated modules under `tmp_path`. Keep injected types in module globals (`# noqa: TC001, TC002`).
+- **Queues**: for unfiltered roots, monkeypatch `litestar_queues.discover_tasks`; for filtered roots, stub both `litestar_queues.load_task_modules` and `litestar_queues.get_task_registry`.
+- **Missing extras**: remove only the top-level optional package and assert `RuntimeError`.
+- **Nested dependency failures**: raise `ModuleNotFoundError` for a nested import and assert it propagates unchanged.
 
 ## Related references
 
 - [Discovery](discovery.md)
 - [Integrations](integrations.md)
 - [Skill overview](../SKILL.md)
-- [Litestar Testing](../../litestar-testing/SKILL.md)
-
-## Tagged tests
-
-- <https://github.com/cofin/litestar-autowire/blob/v0.3.0/tests/unit/test_autowire_plugin.py>

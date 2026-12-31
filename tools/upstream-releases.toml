@@ -9,41 +9,41 @@ imports = ["litestar"]
 [[package]]
 pypi = "advanced-alchemy"
 version = "1.12.0"
-prerelease = "1.13.0b5"
-date = "2026-12-07"
-tag = "v1.13.0b5"
+prerelease = "1.13.0rc1"
+date = "2026-12-20"
+tag = "v1.13.0rc1"
 skills = ["skills/advanced-alchemy"]
 imports = ["advanced_alchemy"]
 
 [[package]]
 pypi = "sqlspec"
-version = "0.76.2"
-date = "2026-12-15"
-tag = "v0.76.2"
+version = "0.78.0"
+date = "2026-12-28"
+tag = "v0.78.0"
 skills = ["skills/sqlspec"]
 imports = ["sqlspec"]
 
 [[package]]
 pypi = "litestar-queues"
-version = "0.17.0"
-date = "2026-12-12"
-tag = "v0.17.0"
+version = "0.21.0"
+date = "2026-12-28"
+tag = "v0.21.0"
 skills = ["skills/litestar-queues"]
 imports = ["litestar_queues"]
 
 [[package]]
 pypi = "litestar-vite"
-version = "0.36.2"
-date = "2026-12-16"
-tag = "v0.36.2"
+version = "0.38.0"
+date = "2026-12-30"
+tag = "v0.38.0"
 skills = ["skills/litestar-vite"]
 imports = ["litestar_vite"]
 
 [[package]]
 pypi = "litestar-mcp"
-version = "0.25.0"
-date = "2026-12-18"
-tag = "v0.25.0"
+version = "0.26.0"
+date = "2026-12-22"
+tag = "v0.26.0"
 skills = ["skills/litestar-mcp"]
 imports = ["litestar_mcp"]
 
@@ -57,9 +57,9 @@ imports = ["litestar_saq"]
 
 [[package]]
 pypi = "litestar-granian"
-version = "0.17.1"
-date = "2026-12-08"
-tag = "v0.17.1"
+version = "0.19.1"
+date = "2026-12-30"
+tag = "v0.19.1"
 skills = ["skills/litestar-granian"]
 imports = ["litestar_granian"]
 
@@ -89,9 +89,9 @@ imports = ["pytest_databases"]
 
 [[package]]
 pypi = "polyfactory"
-version = "3.5.0"
-date = "2026-10-31"
-tag = "v3.5.0"
+version = "3.5.1"
+date = "2026-12-29"
+tag = "v3.5.1"
 skills = ["skills/polyfactory"]
 imports = ["polyfactory"]
 
@@ -113,8 +113,8 @@ imports = ["litestar_autowire"]
 
 [[package]]
 pypi = "litestar-security"
-version = "0.12.1"
-date = "2026-12-14"
-tag = "v0.12.1"
+version = "0.13.0"
+date = "2026-12-22"
+tag = "v0.13.0"
 skills = ["skills/litestar-security"]
 imports = ["litestar_security"]

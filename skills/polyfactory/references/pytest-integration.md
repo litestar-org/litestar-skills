@@ -1,8 +1,14 @@
-# Pytest integration
+# Pytest Integration
 
-Polyfactory exposes `register_fixture`, which injects a pytest fixture into the caller's module. Invoke it in a test module or `conftest.py` that pytest collects. Installing Polyfactory alone does not register factory classes automatically.
+- [register_fixture Decorator](#register_fixture-decorator)
+- [Naming, Scope, and Separate Registration](#naming-scope-and-separate-registration)
+- [Cross-Model Wiring](#cross-model-wiring)
+- [Async Persistence and Collection Boundary](#async-persistence-and-collection-boundary)
+- [Interaction with parametrize](#interaction-with-parametrize)
 
-## `@register_fixture` — the canonical decorator
+Invoke `register_fixture` in a pytest-collected test module or `conftest.py`; installing polyfactory alone does not register factory classes automatically.
+
+## `@register_fixture` Decorator
 
 ```python
 from polyfactory.factories.dataclass_factory import DataclassFactory
@@ -19,42 +25,33 @@ def test_order(order_factory: type[OrderFactory]) -> None:
     assert order.id > 0
 ```
 
-What happens:
+- Returns `OrderFactory` unchanged, so direct `OrderFactory.build()` imports continue to work.
+- Injects a snake-cased fixture (`order_factory`) returning the factory **class** (not a model instance).
 
-1. `OrderFactory` remains a regular factory class — importable, usable directly via `OrderFactory.build()`.
-2. A pytest fixture named `order_factory` (snake-case of the class name) is registered.
-3. The fixture returns the factory class itself, not an instance. Call `.build()` / `.batch()` on the fixture to get model instances.
+## Naming, Scope, and Separate Registration
 
-This dual nature — factory + fixture — is why the decorator is preferred over hand-rolling `@pytest.fixture` wrappers.
-
-## Naming
-
-Snake-case conversion: `OrderFactory` → `order_factory`, `OrderItemFactory` → `order_item_factory`, `HTTPSessionFactory` → `http_session_factory`. To override, pass `name=`:
+Defaults: `scope="function"`, `autouse=False`, snake-cased class name (`HTTPSessionFactory` → `http_session_factory`). Override any parameter:
 
 ```python
-@register_fixture(name="orders")
+@register_fixture(scope="session", autouse=False, name="orders")
 class OrderFactory(DataclassFactory[Order]):
     pass
-
-
-def test_x(orders: type[OrderFactory]) -> None: ...
 ```
 
-## Scope and autouse
-
-Default `scope` is `"function"` and `autouse` is `False`. Override either on `@register_fixture(scope=..., autouse=..., name=...)`:
+When the factory class lives in `tests/factories.py`, register it from `tests/conftest.py`:
 
 ```python
-@register_fixture(scope="session", autouse=False)
-class CustomerFactory(DataclassFactory[Customer]):
-    pass
+from polyfactory.pytest_plugin import register_fixture
+from tests.factories import OrderFactory
+
+register_fixture(OrderFactory, name="orders")
 ```
 
-The fixture returns a class, and each `.build()` still creates new model data. Keep function scope unless another fixture explicitly requires a broader dependency scope.
+Passing a non-`BaseFactory` subclass raises `ParameterException`.
 
-## Cross-model wiring
+## Cross-Model Wiring
 
-When one factory's field should use another factory, prefer default factory registration:
+Use `__set_as_default_factory_for_type__ = True` for broad nested reuse, or `Use(CustomerFactory.build)` for a local override on one parent factory:
 
 ```python
 from polyfactory import Use
@@ -72,74 +69,23 @@ class OrderFactory(DataclassFactory[Order]):
     customer = Use(CustomerFactory.build)
 ```
 
-Use `__set_as_default_factory_for_type__ = True` when the same nested factory should be used broadly. Use `Use(CustomerFactory.build)` when one parent factory needs an explicit local override.
+## Async Persistence and Collection Boundary
 
-## Registering separately
+`create_async()` / `create_batch_async()` require an async persistence handler (built into `BeanieDocumentFactory` or configured via `__async_persistence__` / `__async_session__`). There is no `build_async()`.
 
-Call `register_fixture()` after the class definition when the factory and pytest registration live in different modules:
+`register_fixture` mutates the caller's module globals, so calling it inside a non-collected helper module registers nothing with pytest. Skip registering factories used in only one test — call `.build()` inline instead.
 
-```python
-from polyfactory.pytest_plugin import register_fixture
+## Interaction with `parametrize`
 
-from tests.factories import OrderFactory
-
-
-register_fixture(OrderFactory, name="orders")
-
-
-def test_order(orders: type[OrderFactory]) -> None:
-    assert orders.build().id > 0
-```
-
-The call injects `orders` into the current module, so place it at module scope in a pytest-discovered file. `register_fixture` accepts only `BaseFactory` subclasses and raises `ParameterException` otherwise.
-
-## Async persistence
-
-Async factory methods build and persist instances. They require an async persistence handler; `BeanieDocumentFactory` supplies one:
-
-```python
-import pytest
-
-from polyfactory.factories.beanie_odm_factory import BeanieDocumentFactory
-from polyfactory.pytest_plugin import register_fixture
-
-
-@register_fixture
-class UserFactory(BeanieDocumentFactory[User]):
-    pass
-
-
-@pytest.mark.anyio
-async def test_user(user_factory: type[UserFactory]) -> None:
-    user = await user_factory.create_async()
-    assert user.id is not None
-```
-
-Polyfactory has no `build_async()`. Use `build()` for in-memory construction and `create_async()` / `create_batch_async()` only for configured persistence.
-
-## When NOT to register as a fixture
-
-- Factories used in exactly one test — call `.build()` inline; the indirection isn't worth it.
-- Factories used to seed data outside test bodies (conftest setup, CLI scripts) — register as a regular pytest fixture only if the seeding happens during a test.
-
-## Collection boundary
-
-`register_fixture` writes the pytest fixture into the caller's global namespace. Calling it from an ordinary helper module does not make pytest collect that module. Decorate in the test module, or import the factory into `conftest.py` and call `register_fixture(Factory)` there.
-
-## Interaction with parametrize
-
-`@pytest.mark.parametrize` runs once per parameter — call the fixture inside the test body, not at parametrize-time:
+Call fixtures inside the test body; call classmethod `coverage()` at module collection time:
 
 ```python
 @pytest.mark.parametrize("status", ["pending", "paid", "shipped"])
-def test_order_status_transitions(order_factory: type[OrderFactory], status: str) -> None:
+def test_order_status(order_factory: type[OrderFactory], status: str) -> None:
     order = order_factory.build(status=status)
-    ...
-```
+    assert order.status == status
 
-Factory methods are class methods, so module-level coverage generation is valid without fixture setup:
 
-```python
 @pytest.mark.parametrize("contact", list(ContactFactory.coverage()))
 def test_contact_dispatch(contact: Contact) -> None: ...
 ```

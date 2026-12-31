@@ -113,7 +113,7 @@ lock: setup-env                                     ## Rebuild lockfiles from sc
 .PHONY: clean
 clean:                                              ## Cleanup temporary build artifacts
 	@echo "${INFO} Cleaning working directory... 🧹"
-	@rm -rf .pytest_cache .ruff_cache .mypy_cache .cache build/ dist/ .eggs/ .coverage coverage.xml coverage.json htmlcov/ >/dev/null 2>&1
+	@rm -rf .pytest_cache .ruff_cache .mypy_cache .cache build/ dist/ docs/_build/ .eggs/ .coverage coverage.xml coverage.json htmlcov/ >/dev/null 2>&1
 	@find . \( -path ./.venv -o -path ./.git -o -path ./node_modules \) -prune -o -name '*.egg-info' -exec rm -rf {} + >/dev/null 2>&1
 	@find . \( -path ./.venv -o -path ./.git -o -path ./node_modules \) -prune -o -name '*.pyc' -exec rm -f {} + >/dev/null 2>&1
 	@find . \( -path ./.venv -o -path ./.git -o -path ./node_modules \) -prune -o -type d -name '__pycache__' -exec rm -rf {} + >/dev/null 2>&1
@@ -124,17 +124,10 @@ clean:                                              ## Cleanup temporary build a
 # =============================================================================
 
 .PHONY: test
-test:                                               ## Run Python and JavaScript tests
+test:                                               ## Run Python tests
 	@echo "${INFO} Running test cases... 🧪"
 	@uv run pytest tests
-	@bun test 2>/dev/null || echo "${INFO} (no bun tests yet)"
 	@echo "${OK} Tests complete ✨"
-
-.PHONY: test-hooks
-test-hooks:                                         ## Run hook tests
-	@echo "${INFO} Running hook tests... 🪝"
-	@uv run pytest tests/test_validate.py -k session_start -v
-	@echo "${OK} Hook tests complete"
 
 .PHONY: coverage
 coverage:                                           ## Run tests with coverage report
@@ -188,49 +181,43 @@ ruff:                                               ## Run ruff linter and forma
 	@uv run ruff format --check .
 	@echo "${OK} ruff checks passed ✨"
 
-.PHONY: oxlint
-oxlint:                                             ## Run oxlint on JavaScript and TypeScript
-	@echo "${INFO} Running oxlint... 🔍"
-	@bunx oxlint
-	@echo "${OK} oxlint checks passed ✨"
-
 .PHONY: markdownlint
 markdownlint:                                       ## Run markdownlint on all markdown files
 	@echo "${INFO} Running markdownlint... 🔍"
-	@bunx markdownlint-cli2 "**/*.md" "#node_modules" "#.agents" "#.beads"
+	@bunx markdownlint-cli2 "**/*.md" "#node_modules" "#.agents" "#.beads" "#docs/_build"
 	@echo "${OK} markdownlint checks passed ✨"
 
 .PHONY: lint
-lint: ruff oxlint markdownlint                      ## Run all linters
+lint: ruff markdownlint                             ## Run all linters
 	@echo "${OK} All linting checks passed ✨"
+
+.PHONY: docs
+docs:                                               ## Build Sphinx documentation with warnings as errors
+	@echo "${INFO} Building Sphinx docs... 📚"
+	@uv run --group docs sphinx-build -W -b html docs docs/_build/html
+	@echo "${OK} Documentation build complete ✨"
 
 # -----------------------------------------------------------------------------
 # Skills and Repository Validation
 # -----------------------------------------------------------------------------
 
 .PHONY: validate-skills
-validate-skills:                                    ## Validate manifests, hooks, subagents, skills, and links
+validate-skills:                                    ## Validate manifests, OpenCode plugin, subagent, skills, packs, and links
 	@echo "${INFO} Validating repository... 🔍"
 	@uv run python tools/validate.py
 	@echo "${OK} Repository validation complete ✨"
 
-.PHONY: check-upstream-imports
-check-upstream-imports:                             ## Verify every Python import in skill code samples resolves against installed upstream library versions
-	@echo "${INFO} Checking upstream API imports in skill code samples... 🔍"
-	@uv run python tools/check-upstream-imports.py
-	@echo "${OK} Upstream imports verified ✨"
+.PHONY: check-skills
+check-skills:                                       ## Check skill imports, sample kwargs, Python/TS snippets, and prose hygiene
+	@echo "${INFO} Checking skills... 🔍"
+	@uv run python tools/check_skills.py
+	@echo "${OK} Skill checks passed ✨"
 
-.PHONY: check-upstream-imports-strict
-check-upstream-imports-strict:                      ## CI import check; fail when any represented upstream package is missing
-	@echo "${INFO} Strictly checking upstream API imports... 🔍"
-	@uv run python tools/check-upstream-imports.py --strict-missing
-	@echo "${OK} Strict upstream imports verified ✨"
-
-.PHONY: check-sample-kwargs
-check-sample-kwargs:                                ## Verify keyword arguments in skill code samples match installed upstream signatures
-	@echo "${INFO} Checking sample keyword arguments... 🔍"
-	@uv run python tools/check-sample-kwargs.py
-	@echo "${OK} Sample keyword arguments verified ✨"
+.PHONY: check-skills-strict
+check-skills-strict:                                ## CI skill check; fail when any represented upstream package is missing
+	@echo "${INFO} Strictly checking skills... 🔍"
+	@uv run python tools/check_skills.py --strict-missing
+	@echo "${OK} Strict skill checks passed ✨"
 
 .PHONY: check-upstream-releases
 check-upstream-releases:                            ## Verify audited releases match PyPI, validation floors, and uv.lock
@@ -244,14 +231,8 @@ upstream-contracts:                                 ## Run tagged package contra
 	@uv run pytest tests/upstream_contracts tests/test_upstream_stale_tokens.py -q
 	@echo "${OK} Upstream package contracts passed ✨"
 
-.PHONY: check-skill-snippets
-check-skill-snippets:                               ## Check fenced skill code snippets and prose hygiene
-	@echo "${INFO} Checking skill snippets and prose hygiene... 🔍"
-	@uv run python tools/check-skill-snippets.py
-	@echo "${OK} Skill snippets and prose hygiene verified ✨"
-
 .PHONY: validate
-validate: validate-skills check-upstream-imports check-sample-kwargs check-skill-snippets  ## Run all repo-integrity validators
+validate: validate-skills check-skills              ## Run all repo-integrity validators
 	@echo "${OK} All validators passed ✨"
 
 # -----------------------------------------------------------------------------

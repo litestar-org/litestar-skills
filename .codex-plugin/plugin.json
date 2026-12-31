@@ -1,6 +1,6 @@
 {
   "name": "litestar",
-  "version": "0.18.0",
+  "version": "0.19.0",
   "description": "Opinionated first-party agent skills for the Litestar framework ecosystem",
   "author": {
     "name": "Cody Fincher",
@@ -11,7 +11,6 @@
   "license": "MIT",
   "keywords": ["litestar", "skills", "agent", "ai", "sqlspec", "advanced-alchemy"],
   "skills": "./skills/",
-  "hooks": "./hooks/hooks-codex.json",
   "interface": {
     "displayName": "Litestar",
     "shortDescription": "First-party Litestar framework skills: handlers, DTOs, DI, plugins, MCP, SAQ, Granian, SQLSpec, Advanced Alchemy",
@@ -19,7 +18,7 @@
     "capabilities": ["Read", "Write"],
     "defaultPrompt": [
       "Expose this SQLAlchemy model as a Litestar Controller with full CRUD routes",
-      "Serve an AI model from Litestar — streaming responses, batching, background workers via SAQ",
+      "Serve an AI model from Litestar with streaming responses, batching, and background workers using litestar-queues or SAQ",
       "Implement JWT auth with refresh tokens, rotation, and secure cookie storage"
     ]
   }

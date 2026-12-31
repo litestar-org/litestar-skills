@@ -28,18 +28,13 @@ jobs:
       - name: Setup Python
         run: uv python install ${{ matrix.python }}
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-
       - name: Install dependencies
-        run: |
-          uv sync --extra dev
-          bun install
+        run: uv sync --extra dev
 
       - name: Run tests
         run: make test
 
-      - name: Validate repository and skill snippets
+      - name: Validate repository and skills
         run: |
           uv run python tools/validate.py
-          uv run python tools/check-skill-snippets.py
+          uv run python tools/check_skills.py

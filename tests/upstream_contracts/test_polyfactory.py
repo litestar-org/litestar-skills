@@ -1,12 +1,14 @@
+"""Upstream contract verification for polyfactory."""
+
 import ast
 import asyncio
 import importlib.util
 import inspect
 from dataclasses import dataclass, field
-from importlib.metadata import version
 from pathlib import Path
 from typing import Annotated, Any, NotRequired, Required, TypedDict, cast
 
+import attrs
 import msgspec
 import polyfactory
 import polyfactory.factories
@@ -33,10 +35,7 @@ from polyfactory.factories.beanie_odm_factory import BeanieDocumentFactory
 from polyfactory.factories.dataclass_factory import DataclassFactory
 from polyfactory.factories.msgspec_factory import MsgspecFactory
 from polyfactory.factories.pydantic_factory import ModelFactory
-from polyfactory.factories.sqlalchemy_factory import (
-    SQLAlchemyFactory,
-    SQLAlchemyPersistenceMethod,
-)
+from polyfactory.factories.sqlalchemy_factory import SQLAlchemyFactory, SQLAlchemyPersistenceMethod
 from polyfactory.factories.typed_dict_factory import TypedDictFactory
 from polyfactory.pytest_plugin import register_fixture
 from sqlalchemy import Computed, Integer, String
@@ -44,9 +43,12 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, MappedAsDataclass, mapped_co
 from typing_extensions import ReadOnly
 
 
-def test_polyfactory_350_public_exports_and_factory_bases() -> None:
-    """Verify polyfactory 3.5.0 version, top-level exports, submodule export boundaries, and all 8 factory bases."""
-    assert version("polyfactory") == "3.5.0"
+def test_public_exports_and_defaults() -> None:
+    """Verify export boundaries, BaseFactory defaults, and optional odmantic factory class name.
+
+    Uses ast.parse solely for polyfactory.factories.odmantic_odm_factory because the optional
+    odmantic dependency is not installed in the validation environment.
+    """
     assert hasattr(BaseFactory, "__forward_references__")
     assert hasattr(BaseFactory, "__base_factory_overrides__")
     assert hasattr(ModelFactory, "__forward_ref_resolution_type_mapping__")
@@ -56,6 +58,7 @@ def test_polyfactory_350_public_exports_and_factory_bases() -> None:
     assert not hasattr(polyfactory.factories, "SQLAlchemyFactory")
     assert not hasattr(polyfactory, "register_fixture")
     assert not hasattr(polyfactory, "post_generated")
+    assert not hasattr(BaseFactory, "build_async")
     assert BaseFactory.__allow_none_optionals__ is True
     assert BaseFactory.__check_model__ is True
     assert BaseFactory.__use_defaults__ is False
@@ -63,37 +66,36 @@ def test_polyfactory_350_public_exports_and_factory_bases() -> None:
     assert BaseFactory.__randomize_collection_length__ is False
     assert BaseFactory.__min_collection_length__ == 0
     assert BaseFactory.__max_collection_length__ == 5
-    assert BaseFactory.__faker__ is not None
-    assert BaseFactory.__random__ is not None
-    assert hasattr(BaseFactory, "build")
-    assert hasattr(BaseFactory, "batch")
-    assert hasattr(BaseFactory, "coverage")
-    assert hasattr(BaseFactory, "create_async")
-    assert hasattr(BaseFactory, "create_batch_async")
-    assert hasattr(BaseFactory, "create_sync")
-    assert hasattr(BaseFactory, "create_batch_sync")
-    assert hasattr(BaseFactory, "seed_random")
-    assert hasattr(BaseFactory, "add_provider")
-    assert not hasattr(BaseFactory, "build_async")
-    assert issubclass(ModelFactory, BaseFactory)
-    assert issubclass(DataclassFactory, BaseFactory)
-    assert issubclass(MsgspecFactory, BaseFactory)
-    assert issubclass(AttrsFactory, BaseFactory)
-    assert issubclass(TypedDictFactory, BaseFactory)
-    assert issubclass(SQLAlchemyFactory, BaseFactory)
-    assert issubclass(BeanieDocumentFactory, ModelFactory)
-    assert AsyncPersistenceProtocol is not None
-    assert SyncPersistenceProtocol is not None
 
     odmantic_spec = importlib.util.find_spec("polyfactory.factories.odmantic_odm_factory")
     assert odmantic_spec is not None and odmantic_spec.origin is not None
-    odmantic_tree = ast.parse(Path(odmantic_spec.origin).read_text(encoding="utf-8"))
-    class_names = {node.name for node in ast.walk(odmantic_tree) if isinstance(node, ast.ClassDef)}
+    class_names = {
+        node.name
+        for node in ast.walk(ast.parse(Path(odmantic_spec.origin).read_text(encoding="utf-8")))
+        if isinstance(node, ast.ClassDef)
+    }
     assert "OdmanticModelFactory" in class_names
 
 
-def test_polyfactory_350_fields_and_post_generated_contract() -> None:
-    """Verify Use, Ignore(), Require(), PostGenerated, @post_generated, seed_random, and add_provider behavior."""
+@pytest.mark.parametrize(
+    ("factory_cls", "base_cls"),
+    [
+        (ModelFactory, BaseFactory),
+        (DataclassFactory, BaseFactory),
+        (MsgspecFactory, BaseFactory),
+        (AttrsFactory, BaseFactory),
+        (TypedDictFactory, BaseFactory),
+        (SQLAlchemyFactory, BaseFactory),
+        (BeanieDocumentFactory, ModelFactory),
+    ],
+)
+def test_factory_base_subclasses(factory_cls: type[Any], base_cls: type[Any]) -> None:
+    """Verify inheritance hierarchy for importable factory base classes."""
+    assert issubclass(factory_cls, base_cls)
+
+
+def test_fields_determinism_and_nested_defaults() -> None:
+    """Verify Use, Ignore, Require, PostGenerated, @post_generated, bounds, and default nested factories."""
     assert list(inspect.signature(PostGenerated).parameters)[:2] == ["fn", "args"]
 
     class CustomToken(str):
@@ -129,18 +131,14 @@ def test_polyfactory_350_fields_and_post_generated_contract() -> None:
             return f"{status}:{order_id}"
 
     assert vars(OrderFactory)["__model__"] is Order
-
-    with pytest.raises(MissingBuildKwargException):
+    with pytest.raises(MissingBuildKwargException, match="Require kwarg tenant_id is missing"):
         OrderFactory.build()
 
     OrderFactory.seed_random(42)
     built = OrderFactory.build(tenant_id="acme")
     OrderFactory.seed_random(42)
-    rebuilt = OrderFactory.build(tenant_id="acme")
-    assert built == rebuilt
-    assert built.status == "pending"
-    assert built.total_cents == 500
-    assert built.tenant_id == "acme"
+    assert built == OrderFactory.build(tenant_id="acme")
+    assert (built.status, built.total_cents, built.tenant_id) == ("pending", 500, "acme")
     assert built.token == CustomToken("tok_fixed")
     assert built.internal_note == "default-note"
     assert built.reference == f"ord-{built.order_id}"
@@ -152,26 +150,21 @@ def test_polyfactory_350_fields_and_post_generated_contract() -> None:
         post_generated(build_reference)
 
     @dataclass
-    class CollectionBox:
+    class Box:
         items: list[str]
 
-    class DefaultCollectionFactory(DataclassFactory[CollectionBox]):
+    class DefaultBoxFactory(DataclassFactory[Box]):
         __min_collection_length__ = 3
 
-    class RandomizedCollectionFactory(DataclassFactory[CollectionBox]):
+    class RandBoxFactory(DataclassFactory[Box]):
         __randomize_collection_length__ = True
         __min_collection_length__ = 3
         __max_collection_length__ = 3
 
-    assert len(DefaultCollectionFactory.build().items) == 1
-    assert len(RandomizedCollectionFactory.build().items) == 3
-
-    with pytest.raises(ConfigurationException):
-        DataclassFactory.create_factory(
-            CollectionBox,
-            __min_collection_length__=6,
-            __max_collection_length__=2,
-        )
+    assert len(DefaultBoxFactory.build().items) == 1
+    assert len(RandBoxFactory.build().items) == 3
+    with pytest.raises(ConfigurationException, match="Minimum collection length"):
+        DataclassFactory.create_factory(Box, __min_collection_length__=6, __max_collection_length__=2)
 
     @dataclass
     class NestedCustomer:
@@ -191,53 +184,63 @@ def test_polyfactory_350_fields_and_post_generated_contract() -> None:
     assert NestedCustomerFactory.__set_as_default_factory_for_type__ is True
     assert NestedEnvelopeFactory.build().customer.label == "pinned-customer"
 
-    sync_store: list[Order] = []
-    async_store: list[Order] = []
 
-    class OrderSyncPersistence(SyncPersistenceProtocol[Order]):
-        def save(self, data: Order) -> Order:
+def test_persistence_protocols() -> None:
+    """Verify sync and async persistence protocol methods."""
+
+    @dataclass
+    class Item:
+        sku: str
+
+    sync_store: list[Item] = []
+    async_store: list[Item] = []
+
+    class ItemSyncPersistence(SyncPersistenceProtocol[Item]):
+        def save(self, data: Item) -> Item:
             sync_store.append(data)
             return data
 
-        def save_many(self, data: list[Order]) -> list[Order]:
+        def save_many(self, data: list[Item]) -> list[Item]:
             sync_store.extend(data)
             return data
 
-    class OrderAsyncPersistence(AsyncPersistenceProtocol[Order]):
-        async def save(self, data: Order) -> Order:
+    class ItemAsyncPersistence(AsyncPersistenceProtocol[Item]):
+        async def save(self, data: Item) -> Item:
             async_store.append(data)
             return data
 
-        async def save_many(self, data: list[Order]) -> list[Order]:
+        async def save_many(self, data: list[Item]) -> list[Item]:
             async_store.extend(data)
             return data
 
-    class PersistedOrderFactory(OrderFactory):
-        __sync_persistence__ = OrderSyncPersistence
-        __async_persistence__ = OrderAsyncPersistence
+    class PersistedItemFactory(DataclassFactory[Item]):
+        __sync_persistence__ = ItemSyncPersistence
+        __async_persistence__ = ItemAsyncPersistence
 
-    PersistedOrderFactory.create_sync(tenant_id="acme")
-    PersistedOrderFactory.create_batch_sync(2, tenant_id="acme")
+    PersistedItemFactory.create_sync()
+    PersistedItemFactory.create_batch_sync(2)
     assert len(sync_store) == 3
 
-    asyncio.run(PersistedOrderFactory.create_async(tenant_id="acme"))
-    asyncio.run(PersistedOrderFactory.create_batch_async(2, tenant_id="acme"))
+    asyncio.run(PersistedItemFactory.create_async())
+    asyncio.run(PersistedItemFactory.create_batch_async(2))
     assert len(async_store) == 3
 
 
-def test_polyfactory_350_pydantic_msgspec_attrs_typeddict_contract() -> None:
-    """Verify ModelFactory, MsgspecFactory, AttrsFactory, and TypedDictFactory."""
+def test_pydantic_msgspec_attrs_and_typeddict() -> None:
+    """Verify ModelFactory __by_name__ (alias and validation_alias), MsgspecFactory, AttrsFactory, and TypedDict."""
 
     class PayloadModel(pydantic.BaseModel):
         item_name: str = pydantic.Field(validation_alias="itemName", examples=["widget"])
+        item_code: str = pydantic.Field(alias="itemCode")
         count: int
 
     class PayloadFactory(ModelFactory[PayloadModel]):
         __by_name__ = True
         __use_examples__ = True
 
-    model_instance = PayloadFactory.build()
+    model_instance = PayloadFactory.build(item_code="ABC")
     assert model_instance.item_name == "widget"
+    assert model_instance.item_code == "ABC"
     constructed = PayloadFactory.build(factory_use_construct=True, count="not-an-int")
     assert cast("object", constructed.count) == "not-an-int"
 
@@ -251,7 +254,6 @@ def test_polyfactory_350_pydantic_msgspec_attrs_typeddict_contract() -> None:
         pass
 
     event_instance = EventFactory.build()
-    assert isinstance(event_instance, EventStruct)
     assert 4 <= len(event_instance.name) <= 8
     assert 10 <= event_instance.score <= 20
     assert isinstance(event_instance.ext, msgspec.msgpack.Ext)
@@ -275,28 +277,21 @@ def test_polyfactory_350_pydantic_msgspec_attrs_typeddict_contract() -> None:
     async def create_order_handler(data: JSONBody[CreateOrderPayload]) -> dict[str, str]:
         return {"variant": type(data.line).__name__}
 
-    app = Litestar([create_order_handler])
-    with TestClient(app) as client:
+    with TestClient(Litestar([create_order_handler])) as client:
         for payload in variants:
             response = client.post("/orders", json=msgspec.to_builtins(payload))
             assert response.status_code == 201
             assert response.json()["variant"] == type(payload.line).__name__
 
-    try:
-        import attrs
+    @attrs.define
+    class ItemAttrs:
+        sku: str
+        qty: int
 
-        @attrs.define
-        class ItemAttrs:
-            sku: str
-            qty: int
-
-        class ItemAttrsFactory(AttrsFactory[ItemAttrs]):
-            pass
-
-        attrs_instance = ItemAttrsFactory.build()
-        assert isinstance(attrs_instance, ItemAttrs)
-    except ImportError:
+    class ItemAttrsFactory(AttrsFactory[ItemAttrs]):
         pass
+
+    assert isinstance(ItemAttrsFactory.build(), ItemAttrs)
 
     class ConfigDict(TypedDict):
         host: Required[str]
@@ -307,15 +302,14 @@ def test_polyfactory_350_pydantic_msgspec_attrs_typeddict_contract() -> None:
         pass
 
     td_instance = ConfigDictFactory.build()
-    assert "host" in td_instance
-    assert "region" in td_instance
+    assert "host" in td_instance and "region" in td_instance
 
-    with pytest.raises(ConfigurationException):
+    with pytest.raises(ConfigurationException, match="MsgspecFactory"):
         ModelFactory.create_factory(cast("Any", EventStruct))
 
 
-def test_polyfactory_350_sqlalchemy_and_pytest_plugin_contract() -> None:
-    """Verify SQLAlchemyFactory 3.3 flags, persistence enum, MappedAsDataclass, and register_fixture."""
+def test_sqlalchemy_and_pytest_plugin() -> None:
+    """Verify SQLAlchemyFactory flags, persistence enum, MappedAsDataclass, and register_fixture."""
     assert hasattr(SQLAlchemyPersistenceMethod, "FLUSH")
     assert hasattr(SQLAlchemyPersistenceMethod, "COMMIT")
     assert SQLAlchemyFactory.__set_primary_key__ is True
@@ -332,18 +326,12 @@ def test_polyfactory_350_sqlalchemy_and_pytest_plugin_contract() -> None:
 
         id: Mapped[int] = mapped_column(Integer, primary_key=True, init=False)
         code: Mapped[str] = mapped_column(String(32))
-        computed_tag: Mapped[str] = mapped_column(
-            String(64),
-            Computed("code || '-tag'"),
-            init=False,
-        )
+        computed_tag: Mapped[str] = mapped_column(String(64), Computed("code || '-tag'"), init=False)
 
     class InvoiceModelFactory(SQLAlchemyFactory[InvoiceModel]):
         pass
 
-    invoice = InvoiceModelFactory.build()
-    assert isinstance(invoice, InvoiceModel)
-    assert isinstance(invoice.code, str)
+    assert isinstance(InvoiceModelFactory.build().code, str)
 
     class LedgerEntryModel(UUIDBase):
         __tablename__ = "ledger_entries_contract_test"
@@ -355,16 +343,10 @@ def test_polyfactory_350_sqlalchemy_and_pytest_plugin_contract() -> None:
         __set_relationships__ = False
         __set_association_proxy__ = False
 
-    ledger_entry = LedgerEntryModelFactory.build()
-    assert isinstance(ledger_entry, LedgerEntryModel)
-    assert len(ledger_entry.description) <= 48
-
-    reg_sig = inspect.signature(register_fixture)
-    assert list(reg_sig.parameters) == ["factory", "scope", "autouse", "name"]
-
-    decorated = register_fixture(InvoiceModelFactory, name="custom_invoice_factory")
-    assert decorated is InvoiceModelFactory
+    assert len(LedgerEntryModelFactory.build().description) <= 48
+    assert list(inspect.signature(register_fixture).parameters) == ["factory", "scope", "autouse", "name"]
+    assert register_fixture(InvoiceModelFactory, name="custom_invoice_factory") is InvoiceModelFactory
     assert "custom_invoice_factory" in globals()
 
-    with pytest.raises(ParameterException):
+    with pytest.raises(ParameterException, match="is not a BaseFactory subclass"):
         register_fixture(cast("Any", InvoiceModel))

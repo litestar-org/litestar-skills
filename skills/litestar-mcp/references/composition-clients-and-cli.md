@@ -1,50 +1,44 @@
-# Server Composition, Transforms, CodeMode, Proxy, OpenAPI Import, Clients, and CLI
+# Server Composition, Transforms, CodeMode, Proxy, Clients, and CLI
 
-## Providers and Transforms (`litestar_mcp.mcp.providers`, `litestar_mcp.mcp.transforms`)
+Contents:
 
-Compose multiple MCP servers, upstream proxies, and OpenAPI catalogs onto a single `LitestarMCP` or standalone `MCP` server using `providers` and `transforms`:
+- [Providers and Transforms](#providers-and-transforms)
+- [CodeMode](#codemode)
+- [Upstream Proxy and OpenAPI Import](#upstream-proxy-and-openapi-import)
+- [Multi-Transport Clients and Client OAuth](#multi-transport-clients-and-client-oauth)
+- [Developer CLI](#developer-cli)
 
-- **Providers**: `LocalProvider` (in-memory tools/resources/prompts), `MountedServerProvider` (created by `plugin.mount(other, namespace="billing")` or `mcp.mount(...)`), `ProxyProvider` (remote MCP server via `create_proxy(...)`), `OpenAPIProvider` (REST API via `import_openapi(...)`), and `ScopedProvider` (wraps a provider with local transforms).
-- **Transforms**: `Namespace("prefix")` (prefixes names/URIs), `ToolTransform` (rename/reword/wrap a tool), `Visibility` (predicate-gated exposure), `VersionFilter` (filters primitives by `version=` metadata), and `CodeMode` (replaces large catalogs with search/schema/sandboxed execution tools).
+## Providers and Transforms
 
-Attach via `MCPConfig(providers=[...], transforms=[...])` or imperatively via `plugin.add_provider(...)`, `plugin.add_transform(...)`, and `plugin.mount(...)` (same methods exist on `MCP`).
+Compose multiple MCP servers, proxies, and OpenAPI catalogs onto one `LitestarMCP` or `MCP` instance via `MCPConfig(providers=[...], transforms=[...])` or `.mount(...)`, `.add_provider(...)`, and `.add_transform(...)`:
+
+- **Providers (`litestar_mcp.mcp.providers`):** `LocalProvider`, `MountedServerProvider` (created by `mount()`), `ProxyProvider` (`create_proxy()`), `OpenAPIProvider` (`import_openapi()`), and `ScopedProvider`.
+- **Transforms (`litestar_mcp.mcp.transforms`):** `Namespace("prefix")`, `ToolTransform`, `Visibility`, `VersionFilter`, and `CodeMode`.
+
+Tools from mounted servers execute inline on every protocol version instead of returning nested tasks.
 
 ```python
-from litestar_mcp import (
-    CodeMode,
-    CodeModeConfig,
-    LitestarMCP,
-    MCP,
-    MCPConfig,
-    Namespace,
-    VersionFilter,
-)
+from litestar_mcp import LitestarMCP, MCP, MCPConfig, Namespace, VersionFilter
 
 sub_mcp = MCP("billing")
 
 
 @sub_mcp.tool(name="get_invoice", version="2.0.0")
 def get_invoice(invoice_id: str) -> dict[str, str]:
-    """Fetch a billing invoice by ID."""
     return {"invoice_id": invoice_id, "status": "paid"}
 
 
-root_plugin = LitestarMCP(
-    MCPConfig(
-        name="Gateway MCP",
-        transforms=[VersionFilter(min_version="2.0.0")],
-    )
-)
+root_plugin = LitestarMCP(MCPConfig(name="Gateway MCP", transforms=[VersionFilter(min_version="2.0.0")]))
 root_plugin.mount(sub_mcp, namespace="billing", transforms=[Namespace("v2")])
 ```
 
-### CodeMode (`litestar_mcp.mcp.codemode`)
+## CodeMode
 
-`CodeMode(CodeModeConfig(...))` collapses large tool catalogs behind three meta-tools (`search_tools`, `get_tool_schema`, `execute_code`) with AST-bounded execution (`max_code_bytes=8192`, `max_ast_nodes=200`, `max_ast_depth=32`, `max_tool_calls=16`, `max_loop_iterations=1000`, `timeout_seconds=10.0`). Set `enable_execute=False` for discovery-only mode or `passthrough_tools=("health_check",)` to keep selected tools directly callable.
+`CodeMode(CodeModeConfig(...))` (`litestar_mcp.mcp.codemode`) collapses large tool catalogs behind `search_tools`, `get_tool_schema`, and `execute_code` with AST-bounded execution (`max_code_bytes=8192`, `max_ast_nodes=200`, `max_ast_depth=32`, `max_tool_calls=16`, `max_loop_iterations=1000`, `timeout_seconds=10.0`). `execute_code` runs target tools inline on every protocol version. Set `enable_execute=False` for discovery-only mode or `passthrough_tools=("health_check",)` to keep selected tools directly callable.
 
 ## Upstream Proxy and OpenAPI Import
 
-### Remote MCP Proxy (`create_proxy`)
+### Remote MCP Proxy
 
 ```python
 from litestar_mcp import HeaderForwardingPolicy, OutboundURLPolicy, create_proxy
@@ -58,9 +52,9 @@ upstream_provider = create_proxy(
 )
 ```
 
-`OutboundURLPolicy` blocks insecure HTTP and private/link-local/loopback networks by default (`allow_insecure_http=False`, `allow_private_networks=False`). `HeaderForwardingPolicy` restricts forwarded inbound headers so credentials and cookies are never leaked upstream accidentally.
+`OutboundURLPolicy` blocks insecure HTTP and private/loopback networks by default (`allow_insecure_http=False`, `allow_private_networks=False`). `HeaderForwardingPolicy` prevents leaking inbound cookies and credentials upstream.
 
-### OpenAPI-to-MCP Import (`import_openapi`, `MCP.from_openapi`)
+### OpenAPI-to-MCP Import
 
 ```python
 from litestar_mcp import MCP, OpenAPIImportConfig
@@ -82,9 +76,9 @@ standalone_server = MCP.from_openapi(
 )
 ```
 
-## Multi-Transport Clients and Client OAuth (`litestar_mcp.mcp.transports`)
+## Multi-Transport Clients and Client OAuth
 
-Connect to Streamable HTTP, stdio subprocess, and legacy SSE MCP servers through a unified `MCPClientTransport` interface or aggregate multiple servers in a `ClientGroup`:
+Connect to Streamable HTTP, stdio subprocess, and legacy SSE remotes through `MCPClientTransport` or aggregate them in a `ClientGroup`:
 
 ```python
 from litestar_mcp import (
@@ -93,7 +87,6 @@ from litestar_mcp import (
     OAuthClientProvider,
     StdioClientTransport,
     StreamableHTTPTransport,
-    load_client_group,
 )
 from litestar_mcp.mcp.transports import MemoryOAuthTokenStorage, StdioServerCommandPolicy
 
@@ -114,24 +107,24 @@ group = ClientGroup(
 )
 ```
 
-- Use `LitestarStoreOAuthTokenStorage` in multi-worker apps; use `MemoryOAuthTokenStorage` for tests or single-process CLI scripts.
-- Use `load_mcp_servers_config(path, policy=MCPClientConfigPolicy(...))` and `load_client_group(...)` to load standard `mcpServers` JSON configurations with command and URL policy checks.
-- `LegacySSEClientTransport` supports legacy `2024-11-05` SSE servers when interoperating with older remotes.
+- Use `LitestarStoreOAuthTokenStorage` in multi-worker apps and `MemoryOAuthTokenStorage` in tests or single-process scripts.
+- Use `load_mcp_servers_config(path, policy=MCPClientConfigPolicy(...))` and `load_client_group(...)` to load `mcpServers` JSON files with command and URL checks.
+- `LegacySSEClientTransport` covers `2024-11-05` SSE servers.
 
-## Developer CLI (`litestar mcp` & `litestar acp`)
+## Developer CLI
 
-`litestar mcp` provides 12 subcommands and `litestar acp` provides 2 subcommands:
+`litestar mcp` provides 12 subcommands and `litestar acp` provides 2:
 
 | Command | Purpose |
 | --- | --- |
 | `litestar mcp list-tools` / `list-resources` / `list-skills` | Inspect registered tools, resources, and `SKILL.md` bundles |
-| `litestar mcp run <tool>` | Invoke a registered tool locally from the terminal |
-| `litestar mcp inspect` | Inspect live server capabilities, schemas, and metadata |
-| `litestar mcp validate` | Run `validate_mcp_readiness` checks (schemas, bounds, annotations, OAuth) |
-| `litestar mcp dev` | Start a local development server for rapid iteration |
-| `litestar mcp install <target>` | Write host MCP config (`claude-code`, `claude-desktop`, `cursor`, `gemini-cli`, `antigravity`; supports `--dry-run`, `--mode`, `--scope`) |
-| `litestar mcp export-tool-spec` | Export tool schemas (`--strict-bounds` enforces description length limits) |
-| `litestar mcp export-aistudio` | Generate an AI Studio starter project for the app's MCP/A2UI surfaces |
-| `litestar mcp stdio` | Serve the Litestar app directly over line-delimited stdio |
-| `litestar mcp bridge` | Bridge local stdio clients to a remote Streamable HTTP `/mcp` endpoint |
+| `litestar mcp run <tool>` | Invoke a registered tool locally |
+| `litestar mcp inspect` | Inspect live capabilities, schemas, and metadata |
+| `litestar mcp validate` | Run `validate_mcp_readiness` checks |
+| `litestar mcp dev` | Start a local development server |
+| `litestar mcp install <target>` | Write host config (`claude-code`, `claude-desktop`, `cursor`, `gemini-cli`, `antigravity`; `--dry-run`, `--mode`, `--scope`) |
+| `litestar mcp export-tool-spec` | Export tool schemas (`--strict-bounds` checks description limits; omits unused DI params) |
+| `litestar mcp export-aistudio` | Generate an AI Studio starter project |
+| `litestar mcp stdio` | Serve the app over line-delimited stdio |
+| `litestar mcp bridge` | Bridge stdio clients to a Streamable HTTP `/mcp` endpoint |
 | `litestar acp stdio` / `litestar acp bridge` | Serve or bridge an ACP agent over stdio or WebSocket |

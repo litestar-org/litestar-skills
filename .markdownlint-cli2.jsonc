@@ -12,6 +12,7 @@
     ".agents/**",
     ".beads/**",
     "**/node_modules/**",
+    "docs/_build/**",
     "dist/**",
     "build/**",
     ".venv/**",

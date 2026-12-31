@@ -1,132 +1,133 @@
-# litestar-skills
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/_static/banner-inline-dark.svg">
+    <img src="docs/_static/banner-inline-light.svg" alt="Litestar Skills" width="640">
+  </picture>
+</h1>
 
-> Opinionated, first-party agent skills, plugins, subagents, hooks, and rules for the **Litestar** framework and its ecosystem — published from a single-root repository across Google Antigravity, Claude Code, Codex CLI, Cursor, OpenCode, and VS Code / Copilot.
-
-`litestar-skills` teaches AI coding agents how the Litestar team builds software. Dedicated package skills cover Litestar, SQLSpec, Advanced Alchemy, msgspec, Polyfactory, pytest-databases, Litestar Security, Litestar Autowire, Litestar Granian, Litestar SAQ, Litestar Queues, Litestar Vite, Litestar MCP, Litestar Email, Litestar HTMX, Litestar Docs (Sphinx & Zensical), Litestar Build, Litestar Deployment, Litestar Testing, and the Litestar Styleguide.
-
-## Status
-
-**v0.18.0** — Single-root multi-harness packaging, 20 skills, and 16 declarative code-health rule packs. The plugin and namespace identifier is `litestar`. The Python package and repository remain `litestar-skills`.
-
-## Host Artifacts
-
-| Host | Entry Point |
-| --- | --- |
-| **Google Antigravity** | `plugin.json` + `hooks.json` + `rules/litestar-antigravity.md` + `agents/*.md` + `skills/` |
-| **Claude Code** | `.claude-plugin/plugin.json` + `.claude-plugin/marketplace.json` + `hooks/hooks-claude.json` + `agents/*.md` + `skills/` |
-| **Codex CLI** | `.codex-plugin/plugin.json` + `.agents/plugins/marketplace.json` + `hooks/hooks-codex.json` + `.codex/agents/*.toml` + `skills/` |
-| **Cursor (Grok Build)** | `.cursor-plugin/plugin.json` + `hooks/hooks-cursor.json` + `agents/*.md` + `skills/` |
-| **OpenCode V2** | `.opencode/plugins/litestar.js` (`exports` + `ctx.skill.transform` + `ctx.command.transform` + `AgentEditor`) + `skills/` |
-| **VS Code / Copilot** | `skills/` + `hooks/hooks-claude.json` (`powershell` key) |
-
-## Harness Names
-
-| Concept | Canonical Value |
-| --- | --- |
-| Plugin / marketplace identity | `litestar` |
-| Skill directory names | `skills/<skill-name>/SKILL.md`, e.g. `skills/sqlspec/SKILL.md` |
-| Hook and policy namespace | `litestar:<skill-name>`, e.g. `litestar:sqlspec` |
-| Reviewer subagent | `agents/litestar-reviewer.md` and `.codex/agents/litestar-reviewer.toml` |
-
-| Harness | Skill Trigger | Reviewer Agent Trigger |
-| --- | --- | --- |
-| **Google Antigravity** | Bare skill names loaded from the `litestar` plugin or `.agents/skills/`. `SessionStart` in `hooks.json` and `rules/litestar-antigravity.md` inject detected skill names when project signals match. | `litestar-reviewer` from `agents/`. |
-| **Claude Code** | `/litestar:litestar` for the hub skill; `/litestar:sqlspec` for focused skills. Plugin policy uses `Skill(litestar:<skill-name>)`. | `litestar-reviewer` from `agents/`. |
-| **Codex CLI** | Force the hub with `$litestar:litestar` and focused skills with `$litestar:<skill-name>`, or use natural language. | `$agent litestar-reviewer` from `.codex/agents/`. |
-| **Cursor (Grok Build)** | Bare skill names loaded from the `litestar` plugin with `SessionStart` context in `hooks/hooks-cursor.json` (editor-window chats; local symlinks outside `~/.cursor/plugins/local` are skipped). | `litestar-reviewer` from `agents/`. |
-| **OpenCode V2** | `.opencode/plugins/litestar.js` registers all 20 bundled skills via `ctx.skill.transform` and `/<skill>` slash commands via `ctx.command.transform`, injects detected skill context, and registers `litestar-reviewer` via `AgentEditor`. | `litestar-reviewer` registered via `ctx.agent.transform`. |
+Give your coding agent examples and guidance for building, testing, and reviewing Litestar apps.
 
 ## Install
 
-### Google Antigravity
+Run this in your project, then choose your agent and the skills you want.
 
 ```bash
-agy plugin install https://github.com/litestar-org/litestar-skills
+npx skills add litestar-org/litestar-skills#release
+```
+
+Start with `litestar` for routes and tests. Add skills for the packages you use.
+
+This works with Codex, Claude Code, Antigravity, OpenCode, Cursor, and VS Code through Agent Skills.
+
+Update installed skills:
+
+```bash
+npx skills update
+```
+
+Remove a skill with `npx skills remove <name>`.
+
+<details>
+<summary>Use a native plugin instead</summary>
+
+### Codex
+
+Install:
+
+```bash
+codex plugin marketplace add litestar-org/litestar-skills --ref release
+codex plugin add litestar@litestar
+```
+
+Codex Desktop syncs on startup. To update from the CLI, run:
+
+```bash
+codex plugin marketplace upgrade litestar
+```
+
+Uninstall:
+
+```bash
+codex plugin remove litestar@litestar && codex plugin marketplace remove litestar
 ```
 
 ### Claude Code
 
+Install:
+
 ```bash
-claude plugin marketplace add litestar-org/litestar-skills
+claude plugin marketplace add litestar-org/litestar-skills#release
 claude plugin install litestar@litestar
 ```
 
-### Codex CLI
+Turn on auto-update in `/plugin` under **Marketplaces**, or run:
 
 ```bash
-codex plugin marketplace add litestar-org/litestar-skills
-codex plugin add litestar@litestar
+claude plugin marketplace update litestar && claude plugin update litestar@litestar
 ```
 
-To install the optional reviewer subagent in Codex from the installed plugin cache:
+Uninstall:
 
 ```bash
-mkdir -p ~/.codex/agents && cp ~/.codex/plugins/cache/litestar/litestar/*/.codex/agents/litestar-reviewer.toml ~/.codex/agents/
+claude plugin uninstall litestar
 ```
 
-### OpenCode V2
+### Antigravity
+
+Run this to install or update:
 
 ```bash
-opencode plugin add litestar-org/litestar-skills
+agy plugin install https://github.com/litestar-org/litestar-skills/tree/release
 ```
 
-### Windows & Read-Only Reviewer Notes
-
-- **Claude Code & VS Code on Windows**: Claude Code requires Git for Windows (`sh` on `PATH`) for `hooks/hooks-claude.json`. VS Code uses the sibling `powershell` key in `hooks/hooks-claude.json` to run `hooks/session-start.ps1`.
-- **Codex CLI on Windows**: Uses `commandWindows` with `${PLUGIN_ROOT}` in `hooks/hooks-codex.json` to run `hooks/session-start.ps1`.
-- **Cursor (Grok Build, `docs.grok.com`)**: Skips local plugin symlinks outside `~/.cursor/plugins/local`, runs Windows hooks via PowerShell, and does not yet fire plugin `sessionStart` hooks in the Agents Window.
-- **Read-only `litestar-reviewer` enforcement**: Runtime-enforced via Antigravity `commandExecutionPolicy: sandbox`, Claude Code `disallowedTools`, and OpenCode V2 `AgentEditor` permission rules (`LITESTAR_REVIEWER_DENY_SHELL=1` disables shell completely). Codex CLI inherits the parent session sandbox, Cursor ignores `readonly: true` on plugin subagents, and VS Code reads explicit `tools` allowlists — see [`docs/policy.md`](docs/policy.md) for the full matrix.
-
-## Optional: Declarative Code-Health Rule Packs (`packs/*.toml`)
-
-`litestar-skills` ships 16 pure-TOML rule and official test-double manifests under `packs/` (`litestar`, `msgspec`, `sqlspec`, `advanced-alchemy`, `litestar-queues`, `litestar-saq`, `litestar-security`, `litestar-mcp`, `litestar-vite`, `litestar-email`, `litestar-granian`, `litestar-htmx`, `litestar-autowire`, `pytest-databases`, `polyfactory`, `skills-docs`) with zero runtime dependencies. Code-health scanners discover them via depth-1 plugin `packs/` directories or the `flow.health_packs` Python entry point, activating each pack only when its matching `detect_dependencies` appear in the target workspace.
-
-## Optional: Google Developer Knowledge MCP
-
-Google publishes an MCP server returning Firebase, Google Cloud, Android, and Maps documentation at `developerknowledge.googleapis.com`.
+Uninstall:
 
 ```bash
-claude mcp add google-dev-knowledge --transport http \
-  https://developerknowledge.googleapis.com/mcp \
-  --header "X-Goog-Api-Key: YOUR_API_KEY"
+agy plugin uninstall litestar
 ```
 
-Full reference: [`skills/litestar-styleguide/references/google-developer-knowledge-mcp.md`](skills/litestar-styleguide/references/google-developer-knowledge-mcp.md).
+### OpenCode
 
-## Uninstall
+Install:
 
-- **Google Antigravity**: `agy plugin uninstall litestar` (or `rm -rf ~/.gemini/config/plugins/litestar`)
-- **Claude Code**: `claude plugin uninstall litestar`
-- **Codex CLI**: `codex plugin remove litestar@litestar && codex plugin marketplace remove litestar`
-- **OpenCode V2**: `opencode plugin remove litestar-org/litestar-skills`
+```bash
+opencode plugin add github:litestar-org/litestar-skills#release
+```
 
-## Skill Catalog
+OpenCode checks for updates daily. To update now, run:
 
-20 skills with focused reference guides:
+```bash
+opencode plugin update
+```
 
-| Category | Skills |
+Uninstall:
+
+```bash
+opencode plugin remove github:litestar-org/litestar-skills#release
+```
+
+</details>
+
+## Try it
+
+Ask your agent in plain language:
+
+> Add `GET /books/{book_id:int}` to my Litestar app. Look up the book by ID and return only its title and author. Test both a match and a missing book.
+
+## Skills
+
+| Task | Skills |
 | --- | --- |
-| **Core** | `litestar` (routing, DTOs, OpenAPI, DI/Dishka, guards, middleware, exceptions, plugins, Channels/SSE/WebSockets, settings, data services, filters & pagination) |
-| **Foundation** | `litestar-styleguide` |
-| **Data & Serialization** | `sqlspec`, `advanced-alchemy`, `msgspec` |
-| **Security & Auth** | `litestar-security` |
-| **Tasks & Queues** | `litestar-queues`, `litestar-saq` |
-| **Frontend** | `litestar-vite` (Vite + Inertia), `litestar-htmx` |
-| **Server** | `litestar-granian` |
-| **Integrations & Protocols** | `litestar-mcp`, `litestar-email`, `litestar-autowire` |
-| **Documentation** | `litestar-docs` (Sphinx & Zensical) |
-| **Packaging & Deployment** | `litestar-build`, `litestar-deployment` |
-| **Testing** | `litestar-testing`, `pytest-databases`, `polyfactory` |
+| Routes, dependencies, tests, and code review | `litestar` |
+| SQL queries and SQLAlchemy repositories | `sqlspec`, `advanced-alchemy` |
+| Validation and serialization | `msgspec` |
+| Authentication and permissions | `litestar-security` |
+| Background jobs | `litestar-queues`, `litestar-saq` |
+| Frontend assets and HTML fragments | `litestar-vite`, `litestar-htmx` |
+| Running the app with Granian | `litestar-granian` |
+| MCP servers, email, and route discovery | `litestar-mcp`, `litestar-email`, `litestar-autowire` |
+| Documentation | `litestar-docs` |
+| Builds and deployment | `litestar-deployment` |
+| Test databases and fixtures | `pytest-databases`, `polyfactory` |
 
-## Project Documents
-
-- [Roadmap](docs/roadmap.md) — deferred items with explicit graduation triggers.
-- [Policy & permissions](docs/policy.md) — per-host allow/ask/deny grammar and managed-settings paths. Drop-in template at [templates/managed-settings/claude-code.json](templates/managed-settings/claude-code.json).
-
-## Contributing
-
-See [`CONTRIBUTING.md`](CONTRIBUTING.md) for skill authoring conventions, manifest sync rules, and validation gates.
-
-## License
-
-MIT — see [`LICENSE`](LICENSE).
+[Documentation](https://litestar-org.github.io/litestar-skills/) · [MIT license](LICENSE)

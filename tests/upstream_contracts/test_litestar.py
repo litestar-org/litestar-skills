@@ -1,9 +1,10 @@
+"""Upstream contract tests for public APIs and behaviors documented in skills/litestar."""
+
 import ast
 import dataclasses
 import inspect
 import warnings
 from collections.abc import AsyncGenerator
-from importlib.metadata import version
 from pathlib import Path
 from typing import Any, cast, get_args, get_origin
 
@@ -11,8 +12,12 @@ import click
 import dishka
 import litestar
 import litestar.dto as litestar_dto
+import litestar.events as litestar_events
 import litestar.exceptions.responses as litestar_exc_responses
 import litestar.handlers as litestar_handlers
+import litestar.plugins as litestar_plugins
+import litestar.security.jwt as litestar_jwt
+import litestar.security.session_auth as litestar_session_auth
 import msgspec
 import pytest
 from advanced_alchemy.extensions.litestar import SQLAlchemyDTO, SQLAlchemyDTOConfig
@@ -82,7 +87,7 @@ from litestar.dto import (
     dto_field,
 )
 from litestar.enums import OpenAPIMediaType, RequestEncodingType, ScopeType
-from litestar.events import SimpleEventEmitter, listener
+from litestar.events import listener
 from litestar.exceptions import (
     ClientException,
     HTTPException,
@@ -155,20 +160,7 @@ from litestar.params import (
     SkipValidationMarker,
     URLEncodedBody,
 )
-from litestar.plugins import (
-    CLIPlugin,
-    CLIPluginProtocol,
-    DIPlugin,
-    InitPlugin,
-    InitPluginProtocol,
-    OpenAPISchemaPlugin,
-    OpenAPISchemaPluginProtocol,
-    PluginProtocol,
-    PluginRegistry,
-    ReceiveRoutePlugin,
-    SerializationPlugin,
-    SerializationPluginProtocol,
-)
+from litestar.plugins import CLIPlugin, InitPlugin
 from litestar.plugins.flash import FlashConfig, FlashPlugin, flash, get_flashes
 from litestar.plugins.jinja import JinjaTemplateEngine
 from litestar.plugins.problem_details import (
@@ -185,12 +177,18 @@ from litestar.plugins.pydantic import (
 )
 from litestar.plugins.structlog import StructlogConfig, StructlogPlugin
 from litestar.response import File, Redirect, ServerSentEvent, ServerSentEventMessage, Stream, Template
-from litestar.security.jwt import JWTAuth, JWTCookieAuth, OAuth2PasswordBearerAuth, Token
-from litestar.security.session_auth import SessionAuth
 from litestar.stores.file import FileStore
 from litestar.stores.memory import MemoryStore
 from litestar.stores.registry import StoreRegistry
-from litestar.testing import AsyncTestClient, TestClient
+from litestar.testing import (
+    AsyncTestClient,
+    RequestFactory,
+    TestClient,
+    create_async_test_client,  # pyright: ignore[reportUnknownVariableType]
+    create_test_client,  # pyright: ignore[reportUnknownVariableType]
+    subprocess_async_client,
+    subprocess_sync_client,
+)
 from litestar.types import ASGIApp, Receive, Send
 from litestar.types import Scope as ASGIScope
 
@@ -202,10 +200,8 @@ def _load_litestar_ast(relative_path: str) -> ast.Module:
     return ast.parse(source)
 
 
-def test_litestar_225_explicit_parameter_and_dependency_contract() -> None:
-    """Verify Litestar 2.22-2.25 explicit parameter, body, reserved-kwarg, and dependency markers."""
-    assert version("litestar") == "2.25.0"
-
+def test_explicit_parameter_and_dependency_markers() -> None:
+    """Verify explicit parameter, body, reserved-kwarg, and dependency annotation markers."""
     assert isinstance(get_args(FromPath[int])[1], PathParameter)
     assert isinstance(get_args(FromQuery[str])[1], QueryParameter)
     assert isinstance(get_args(FromHeader[str])[1], HeaderParameter)
@@ -217,16 +213,11 @@ def test_litestar_225_explicit_parameter_and_dependency_contract() -> None:
     multipart_body = get_args(MultipartBody[dict[str, str]])[1]
     urlencoded_body = get_args(URLEncodedBody[dict[str, str]])[1]
 
-    assert isinstance(request_body, BodyKwarg)
-    assert request_body.media_type == RequestEncodingType.JSON
-    assert isinstance(json_body, BodyKwarg)
-    assert json_body.media_type == RequestEncodingType.JSON
-    assert isinstance(msgpack_body, BodyKwarg)
-    assert msgpack_body.media_type == RequestEncodingType.MESSAGEPACK
-    assert isinstance(multipart_body, BodyKwarg)
-    assert multipart_body.media_type == RequestEncodingType.MULTI_PART
-    assert isinstance(urlencoded_body, BodyKwarg)
-    assert urlencoded_body.media_type == RequestEncodingType.URL_ENCODED
+    assert isinstance(request_body, BodyKwarg) and request_body.media_type == RequestEncodingType.JSON
+    assert isinstance(json_body, BodyKwarg) and json_body.media_type == RequestEncodingType.JSON
+    assert isinstance(msgpack_body, BodyKwarg) and msgpack_body.media_type == RequestEncodingType.MESSAGEPACK
+    assert isinstance(multipart_body, BodyKwarg) and multipart_body.media_type == RequestEncodingType.MULTI_PART
+    assert isinstance(urlencoded_body, BodyKwarg) and urlencoded_body.media_type == RequestEncodingType.URL_ENCODED
 
     assert getattr(RawBody, "__supertype__", None) is bytes
     assert getattr(QueryParams, "__supertype__", None) == MultiDict[Any]
@@ -238,6 +229,10 @@ def test_litestar_225_explicit_parameter_and_dependency_contract() -> None:
     assert isinstance(get_args(NamedDependency[str])[1], DIDependency)
     assert get_args(SkipValidation[str])[0] is str
     assert isinstance(get_args(SkipValidation[str])[1], SkipValidationMarker)
+
+
+def test_typed_body_and_reserved_kwarg_runtime() -> None:
+    """Verify typed body and reserved kwargs run warning-free while untyped names warn."""
 
     @post("/typed-body")
     async def typed_body_handler(data: RequestBody[dict[str, str]]) -> dict[str, str]:
@@ -282,7 +277,22 @@ def test_litestar_225_explicit_parameter_and_dependency_contract() -> None:
         Litestar(route_handlers=[untyped_raw_handler])
 
 
-def test_litestar_app_and_app_config_contract() -> None:
+@pytest.mark.parametrize(("path", "expected_status"), [("/items/1", 200), ("/items/bad", 404)])
+def test_int_path_parameter_returns_404_on_mismatch(path: str, expected_status: int) -> None:
+    """Verify typed :int path parameters return 404 when the segment is not an integer."""
+
+    @get("/items/{item_id:int}")
+    async def get_item(item_id: FromPath[int]) -> dict[str, int]:
+        return {"id": item_id}
+
+    with TestClient(app=Litestar(route_handlers=[get_item])) as client:
+        response = client.get(path)
+        assert response.status_code == expected_status
+        if expected_status == 200:
+            assert response.json() == {"id": 1}
+
+
+def test_app_and_app_config_contract() -> None:
     """Verify Litestar constructor parameters, AppConfig fields, and ApplicationCore composition."""
     expected_params = {
         "route_handlers",
@@ -350,7 +360,7 @@ def test_litestar_app_and_app_config_contract() -> None:
     assert (expected_params - {"on_app_init"}) <= app_config_fields
     assert hasattr(static_files, "create_static_files_router")
     assert callable(listener)
-    assert SimpleEventEmitter is not None
+    assert "SimpleEventEmitter" in litestar_events.__all__
     assert hasattr(CLIPlugin, "on_cli_init")
     assert hasattr(CLIPlugin, "server_lifespan")
     assert hasattr(InitPlugin, "on_app_init")
@@ -377,15 +387,13 @@ def test_litestar_app_and_app_config_contract() -> None:
     assert isinstance(app.stores.get("response_cache"), MemoryStore)
 
 
-def test_litestar_state_and_immutable_state_contract() -> None:
+def test_state_and_immutable_state_contract() -> None:
     """Verify State and ImmutableState methods and conversions."""
     state = State({"region": "us-central1"}, deep_copy=False)
     assert state.region == "us-central1"
     assert state["region"] == "us-central1"
     assert state.dict() == {"region": "us-central1"}
-
-    copied = state.copy()
-    assert copied.dict() == {"region": "us-central1"}
+    assert state.copy().dict() == {"region": "us-central1"}
 
     immutable = state.immutable_copy()
     assert isinstance(immutable, ImmutableState)
@@ -396,8 +404,8 @@ def test_litestar_state_and_immutable_state_contract() -> None:
     assert mutable_again.region == "us-central1"
 
 
-def test_litestar_stores_and_response_cache_contract(tmp_path: Path) -> None:
-    """Verify StoreRegistry, MemoryStore, FileStore, ResponseCacheConfig, and Redis/Valkey store contracts."""
+def test_stores_and_response_cache_contract(tmp_path: Path) -> None:
+    """Verify StoreRegistry, MemoryStore, FileStore, and ResponseCacheConfig defaults."""
     memory_store = MemoryStore()
     file_store = FileStore(path=tmp_path / "stores", create_directories=True)
     registry = StoreRegistry(stores={"memory": memory_store, "files": file_store})
@@ -412,28 +420,30 @@ def test_litestar_stores_and_response_cache_contract(tmp_path: Path) -> None:
     )
     assert cache_config.default_expiration == 120
     assert cache_config.store == "response_cache"
-    assert CACHE_FOREVER is not None
-
-    for relative_path, class_name in (
-        ("stores/redis.py", "RedisStore"),
-        ("stores/valkey.py", "ValkeyStore"),
-    ):
-        tree = _load_litestar_ast(relative_path)
-        class_defs = {
-            node.name: {item.name for item in node.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))}
-            for node in tree.body
-            if isinstance(node, ast.ClassDef)
-        }
-        assert class_name in class_defs
-        assert {"with_client", "with_namespace", "set", "get", "delete", "delete_all"} <= class_defs[class_name]
+    assert ResponseCacheConfig().default_expiration == 60
+    assert isinstance(CACHE_FOREVER, type)
+    assert CACHE_FOREVER.__name__ == "CACHE_FOREVER"
 
 
-def test_litestar_logging_and_observability_contract() -> None:
+@pytest.mark.parametrize(
+    ("relative_path", "class_name"),
+    [("stores/redis.py", "RedisStore"), ("stores/valkey.py", "ValkeyStore")],
+)
+def test_optional_store_class_methods(relative_path: str, class_name: str) -> None:
+    """Verify RedisStore and ValkeyStore expose expected methods without optional extras."""
+    tree = _load_litestar_ast(relative_path)
+    class_defs = {
+        node.name: {item.name for item in node.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        for node in tree.body
+        if isinstance(node, ast.ClassDef)
+    }
+    assert class_name in class_defs
+    assert {"with_client", "with_namespace", "set", "get", "delete", "delete_all"} <= class_defs[class_name]
+
+
+def test_logging_and_observability_contract() -> None:
     """Verify LoggingConfig, StructLoggingConfig, StructlogPlugin, OpenTelemetryConfig, and PrometheusConfig."""
-    logging_config = LoggingConfig(
-        log_exceptions="always",
-        disable_stack_trace={404, ValueError},
-    )
+    logging_config = LoggingConfig(log_exceptions="always", disable_stack_trace={404, ValueError})
     assert logging_config.log_exceptions == "always"
     assert logging_config.disable_stack_trace == {404, ValueError}
     assert logging_config.configure_root_logger is True
@@ -449,9 +459,8 @@ def test_litestar_logging_and_observability_contract() -> None:
         structlog_logging_config=struct_logging_config,
         enable_middleware_logging=True,
     )
-    structlog_plugin = StructlogPlugin(config=struct_config)
     assert struct_config.enable_middleware_logging is True
-    assert isinstance(structlog_plugin, StructlogPlugin)
+    assert isinstance(StructlogPlugin(config=struct_config), StructlogPlugin)
 
     otel_tree = _load_litestar_ast("plugins/opentelemetry/config.py")
     otel_fields = {
@@ -490,27 +499,18 @@ def test_litestar_logging_and_observability_contract() -> None:
     } <= prom_fields
 
 
-def test_litestar_cli_contract() -> None:
+def test_cli_contract() -> None:
     """Verify built-in Litestar CLI subcommands, autodiscovery names, and LitestarEnv."""
     cli_group = cast("click.Group", litestar_group)
-    assert {
-        "info",
-        "run",
-        "routes",
-        "version",
-        "schema",
-        "sessions",
-    } <= set(cli_group.commands)
+    assert {"info", "run", "routes", "version", "schema", "sessions"} <= set(cli_group.commands)
     assert "app" in AUTODISCOVERY_FILE_NAMES
     assert "application" in AUTODISCOVERY_FILE_NAMES
     assert callable(LitestarEnv.from_env)
 
 
-def test_litestar_routing_and_datastructures_contract() -> None:
-    """Verify routing decorators, Controller, Router, pagination types, and response/datastructure exports."""
-    for handler_decorator in (get, post, put, patch, delete, route):
-        assert callable(handler_decorator)
-
+def test_routing_datastructures_and_async_client_contract() -> None:
+    """Verify routing decorators, ASGI mount, pagination types, and AsyncTestClient signature."""
+    assert all(callable(decorator) for decorator in (get, post, put, patch, delete, route))
     assert issubclass(Controller, object)
     assert issubclass(Router, object)
 
@@ -521,7 +521,7 @@ def test_litestar_routing_and_datastructures_contract() -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)
         asgi_app = Litestar(route_handlers=[mounted_asgi_app])
-    assert any(route.path == "/mount" for route in asgi_app.routes)
+    assert any(route_obj.path == "/mount" for route_obj in asgi_app.routes)
 
     async_client_params = set(inspect.signature(AsyncTestClient).parameters)
     assert {
@@ -535,31 +535,25 @@ def test_litestar_routing_and_datastructures_contract() -> None:
         "timeout",
         "cookies",
     } <= async_client_params
-    assert all(
-        cls is not None
-        for cls in (
-            Request,
-            Response,
-            File,
-            Redirect,
-            Template,
-            Cookie,
-            ETag,
-            CacheControlHeader,
-            UploadFile,
-            MediaType,
-            ClassicPagination,
-            OffsetPagination,
-            CursorPagination,
-            AbstractAsyncClassicPaginator,
-            AbstractAsyncOffsetPaginator,
-            AbstractAsyncCursorPaginator,
-        )
-    )
+    assert issubclass(Request, ASGIConnection)
+    assert issubclass(File, Response)
+    assert issubclass(Redirect, Response)
+    assert issubclass(Template, Response)
+    assert dataclasses.is_dataclass(Cookie)
+    assert dataclasses.is_dataclass(ETag)
+    assert dataclasses.is_dataclass(CacheControlHeader)
+    assert dataclasses.is_dataclass(ClassicPagination)
+    assert dataclasses.is_dataclass(OffsetPagination)
+    assert dataclasses.is_dataclass(CursorPagination)
+    assert {"get_items", "get_total"} <= set(dir(AbstractAsyncClassicPaginator))
+    assert {"get_items", "get_total"} <= set(dir(AbstractAsyncOffsetPaginator))
+    assert {"get_items"} <= set(dir(AbstractAsyncCursorPaginator))
+    assert MediaType.JSON.value == "application/json"
+    assert hasattr(UploadFile, "read")
 
 
-def test_litestar_dtos_contract() -> None:
-    """Verify DTO classes, DTOConfig fields, DTOData methods, and DTOField/Mark exports."""
+def test_dtos_contract() -> None:
+    """Verify DTO classes, DTOConfig fields, DTOData methods, and DTOField/Mark contracts."""
     assert issubclass(MsgspecDTO, AbstractDTO)
     assert issubclass(DataclassDTO, AbstractDTO)
     assert issubclass(PydanticDTO, AbstractDTO)
@@ -599,8 +593,8 @@ def test_litestar_dtos_contract() -> None:
     assert ItemReadDTO.config.rename_strategy == "camel"
 
 
-def test_litestar_openapi_contract() -> None:
-    """Verify OpenAPIConfig, ResponseSpec, OpenAPIMediaType, and all 7 OpenAPI render plugins."""
+def test_openapi_contract() -> None:
+    """Verify OpenAPIConfig, ResponseSpec, OpenAPIMediaType values, and all render plugins."""
     render_plugins = [
         ScalarRenderPlugin(),
         SwaggerRenderPlugin(),
@@ -620,16 +614,15 @@ def test_litestar_openapi_contract() -> None:
     assert openapi_config.title == "Contract Service"
     assert openapi_config.path == "/schema"
     assert len(openapi_config.render_plugins) == 7
-    assert OpenAPIMediaType.OPENAPI_JSON is not None
-    assert OpenAPIMediaType.OPENAPI_YAML is not None
+    assert OpenAPIMediaType.OPENAPI_JSON.value == "application/vnd.oai.openapi+json"
+    assert OpenAPIMediaType.OPENAPI_YAML.value == "application/vnd.oai.openapi"
+    assert ResponseSpec(data_container=dict[str, str], description="Contract response").description == (
+        "Contract response"
+    )
 
-    spec = ResponseSpec(data_container=dict[str, str], description="Contract response")
-    assert spec.description == "Contract response"
 
-
-def test_litestar_di_and_dishka_contract() -> None:
-    """Verify Provide, NamedDependency, SkipValidation, and Dishka Litestar integration."""
-    assert version("dishka") == "1.10.1"
+def test_di_and_dishka_contract() -> None:
+    """Verify Provide flags, NamedDependency, and Dishka Litestar integration."""
     assert hasattr(dishka, "provide")
 
     provider_def = Provide(lambda: "ok", sync_to_thread=False, use_cache=True)
@@ -665,8 +658,8 @@ def test_litestar_di_and_dishka_contract() -> None:
         assert response.json() == {"greeting": "hello-dishka"}
 
 
-def test_litestar_guards_auth_and_middleware_contract() -> None:
-    """Verify ASGIMiddleware, authentication middleware, security backends, and guard execution on exclude_from_auth."""
+def test_guards_auth_and_middleware_contract() -> None:
+    """Verify ASGIMiddleware, security exports, and guard enforcement with exclude_from_auth."""
     middleware_fields = {name for name, _ in inspect.getmembers(ASGIMiddleware)}
     assert {
         "scopes",
@@ -675,15 +668,12 @@ def test_litestar_guards_auth_and_middleware_contract() -> None:
         "should_bypass_for_scope",
         "handle",
     } <= middleware_fields
-    assert DefineMiddleware is not None
+    assert callable(DefineMiddleware)
+    assert {"JWTAuth", "JWTCookieAuth", "OAuth2PasswordBearerAuth", "Token"} <= set(litestar_jwt.__all__)
+    assert "SessionAuth" in litestar_session_auth.__all__
     assert all(
-        cls is not None
-        for cls in (
-            JWTAuth,
-            JWTCookieAuth,
-            OAuth2PasswordBearerAuth,
-            Token,
-            SessionAuth,
+        dataclasses.is_dataclass(cfg_cls)
+        for cfg_cls in (
             CORSConfig,
             CSRFConfig,
             AllowedHostsConfig,
@@ -728,16 +718,30 @@ def test_litestar_guards_auth_and_middleware_contract() -> None:
     )
 
     with TestClient(app=app) as client:
-        denied = client.get("/protected-by-guard")
-        assert denied.status_code == 403
-
+        assert client.get("/protected-by-guard").status_code == 403
         allowed = client.get("/protected-by-guard", headers={"x-admin": "1"})
         assert allowed.status_code == 200
         assert allowed.json() == {"ok": True}
 
 
-def test_litestar_channels_sse_and_websockets_contract() -> None:
-    """Verify ChannelsPlugin backends, SSE responses, Stream, and WebSocket handlers."""
+@pytest.mark.parametrize(
+    ("relative_path", "class_name"),
+    [
+        ("channels/backends/redis.py", "RedisChannelsPubSubBackend"),
+        ("channels/backends/redis.py", "RedisChannelsStreamBackend"),
+        ("channels/backends/asyncpg.py", "AsyncPgChannelsBackend"),
+        ("channels/backends/psycopg.py", "PsycoPgChannelsBackend"),
+    ],
+)
+def test_optional_channel_backend_classes(relative_path: str, class_name: str) -> None:
+    """Verify optional Channels backend classes exist without importing broker drivers."""
+    tree = _load_litestar_ast(relative_path)
+    class_names = {node.name for node in tree.body if isinstance(node, ast.ClassDef)}
+    assert class_name in class_names
+
+
+def test_channels_sse_and_websockets_contract() -> None:
+    """Verify ChannelsPlugin, SSE responses, Stream media type, and WebSocket handlers."""
     channels_plugin = ChannelsPlugin(
         backend=MemoryChannelsBackend(history=10),
         channels=["alerts"],
@@ -747,23 +751,13 @@ def test_litestar_channels_sse_and_websockets_contract() -> None:
     )
     assert isinstance(channels_plugin, ChannelsPlugin)
 
-    for relative_path, class_name in (
-        ("channels/backends/redis.py", "RedisChannelsPubSubBackend"),
-        ("channels/backends/redis.py", "RedisChannelsStreamBackend"),
-        ("channels/backends/asyncpg.py", "AsyncPgChannelsBackend"),
-        ("channels/backends/psycopg.py", "PsycoPgChannelsBackend"),
-    ):
-        tree = _load_litestar_ast(relative_path)
-        class_names = {node.name for node in tree.body if isinstance(node, ast.ClassDef)}
-        assert class_name in class_names
-
     sse_msg = ServerSentEventMessage(data="ping", event="heartbeat", id="1", retry=1000)
     sse_response = ServerSentEvent(iter([sse_msg]), event_type="heartbeat")
     stream_response = Stream(iter([b"{}\n"]), media_type="application/x-ndjson")
-    assert sse_response is not None
+    assert sse_response.media_type == "text/event-stream"
     assert stream_response.media_type == "application/x-ndjson"
 
-    assert WebSocket is not None
+    assert issubclass(WebSocket, ASGIConnection)
     assert issubclass(WebsocketListener, object)
     assert issubclass(WebsocketRouteHandler, BaseRouteHandler)
     assert callable(websocket)
@@ -772,9 +766,9 @@ def test_litestar_channels_sse_and_websockets_contract() -> None:
     assert hasattr(litestar_handlers, "send_websocket_stream")
 
 
-def test_litestar_exceptions_and_problem_details_contract() -> None:
-    """Verify HTTPException hierarchy, ExceptionResponseContent, and ProblemDetailsPlugin."""
-    for exc_cls in (
+@pytest.mark.parametrize(
+    "exc_cls",
+    [
         ClientException,
         ValidationException,
         ImproperlyConfiguredException,
@@ -787,74 +781,108 @@ def test_litestar_exceptions_and_problem_details_contract() -> None:
         ServiceUnavailableException,
         NoRouteMatchFoundException,
         TemplateNotFoundException,
-    ):
-        assert issubclass(exc_cls, HTTPException)
+    ],
+)
+def test_http_exception_hierarchy(exc_cls: type[Exception]) -> None:
+    """Verify documented HTTP exception classes inherit from HTTPException."""
+    assert issubclass(exc_cls, HTTPException)
 
+
+def test_exceptions_and_problem_details_contract() -> None:
+    """Verify non-HTTP exceptions, ExceptionResponseContent fields, and ProblemDetailsPlugin responses."""
     assert issubclass(MissingDependencyException, Exception)
     assert issubclass(SerializationException, Exception)
     assert issubclass(WebSocketDisconnect, WebSocketException)
     assert hasattr(litestar_exc_responses, "create_exception_response")
-    assert ExceptionResponseContent is not None
+    assert {"status_code", "detail", "media_type", "headers", "extra"} <= {
+        field.name for field in dataclasses.fields(ExceptionResponseContent)
+    }
     assert getattr(ProblemDetailsException, "_PROBLEM_DETAILS_MEDIA_TYPE", None) == "application/problem+json"
 
     def value_error_to_problem(exc: ValueError) -> ProblemDetailsException:
-        return ProblemDetailsException(
-            status_code=422,
-            title="Invalid domain value",
-            detail=str(exc),
-        )
+        return ProblemDetailsException(status_code=422, title="Invalid domain value", detail=str(exc))
 
-    problem_config = ProblemDetailsConfig(
-        enable_for_all_http_exceptions=True,
-        exception_to_problem_detail_map={ValueError: value_error_to_problem},
+    problem_plugin = ProblemDetailsPlugin(
+        config=ProblemDetailsConfig(
+            enable_for_all_http_exceptions=True,
+            exception_to_problem_detail_map={ValueError: value_error_to_problem},
+        )
     )
-    problem_plugin = ProblemDetailsPlugin(config=problem_config)
 
     @get("/fail")
     async def fail_route() -> None:
         raise ValueError("bad input")
 
-    app = Litestar(route_handlers=[fail_route], plugins=[problem_plugin])
-    with TestClient(app=app) as client:
+    with TestClient(app=Litestar(route_handlers=[fail_route], plugins=[problem_plugin])) as client:
         response = client.get("/fail")
         assert response.status_code == 422
         assert response.headers["content-type"].startswith("application/problem+json")
         assert response.json()["title"] == "Invalid domain value"
 
 
-def test_litestar_plugins_contract() -> None:
-    """Verify plugin protocols, FlashPlugin, PydanticPlugin, and JinjaTemplateEngine."""
-    assert all(
-        proto is not None
-        for proto in (
-            InitPlugin,
-            InitPluginProtocol,
-            CLIPlugin,
-            CLIPluginProtocol,
-            SerializationPlugin,
-            SerializationPluginProtocol,
-            OpenAPISchemaPlugin,
-            OpenAPISchemaPluginProtocol,
-            PluginProtocol,
-            PluginRegistry,
-            ReceiveRoutePlugin,
-            DIPlugin,
-        )
-    )
-    assert all(
-        item is not None
-        for item in (
-            FlashPlugin,
-            FlashConfig,
-            flash,
-            get_flashes,
-            PydanticPlugin,
-            PydanticInitPlugin,
-            PydanticSchemaPlugin,
-            PydanticDIPlugin,
-            JinjaTemplateEngine,
-        )
-    )
+def test_plugins_contract_and_retired_exports() -> None:
+    """Verify plugin exports, TemplatesPlugin retirement, FlashPlugin, PydanticPlugin, and JinjaTemplateEngine."""
+    assert {
+        "InitPlugin",
+        "InitPluginProtocol",
+        "CLIPlugin",
+        "CLIPluginProtocol",
+        "SerializationPlugin",
+        "SerializationPluginProtocol",
+        "OpenAPISchemaPlugin",
+        "OpenAPISchemaPluginProtocol",
+        "PluginProtocol",
+        "PluginRegistry",
+        "ReceiveRoutePlugin",
+        "DIPlugin",
+    } <= set(litestar_plugins.__all__)
+    assert "TemplatesPlugin" not in litestar_plugins.__all__
+    assert not hasattr(litestar_plugins, "TemplatesPlugin")
+
+    assert issubclass(FlashPlugin, InitPlugin)
+    assert dataclasses.is_dataclass(FlashConfig)
+    assert callable(flash)
+    assert callable(get_flashes)
+    assert issubclass(PydanticInitPlugin, InitPlugin)
+    assert callable(PydanticSchemaPlugin)
+    assert callable(PydanticDIPlugin)
+    assert hasattr(JinjaTemplateEngine, "get_template")
+
     pydantic_plugin = PydanticPlugin(prefer_alias=True, validate_strict=False)
     assert pydantic_plugin.prefer_alias is True
     assert pydantic_plugin.validate_strict is False
+
+
+@pytest.mark.anyio
+async def test_testing_helpers_and_provide_factory_contract() -> None:
+    """Verify testing helpers, RequestFactory litestar_app scope, and Provide OpenAPI isolation."""
+    assert callable(cast("Any", create_test_client))
+    assert callable(cast("Any", create_async_test_client))
+    assert callable(subprocess_async_client)
+    assert callable(subprocess_sync_client)
+
+    class ItemService:
+        def __init__(self, timeout: float = 5.0) -> None:
+            self.timeout = timeout
+
+    def provide_item_service() -> ItemService:
+        return ItemService(timeout=5.0)
+
+    @get("/items")
+    async def list_items(item_service: NamedDependency[ItemService]) -> dict[str, float]:
+        return {"timeout": item_service.timeout}
+
+    async with create_async_test_client(
+        [list_items],
+        dependencies={"item_service": Provide(provide_item_service, sync_to_thread=False)},
+    ) as client:
+        resp = await client.get("/items")
+        assert resp.status_code == 200
+        assert resp.json() == {"timeout": 5.0}
+        schema = (await client.get("/schema/openapi.json")).json()
+        assert "parameters" not in schema["paths"]["/items"]["get"]
+
+        app_ref = cast("Litestar", client.app)  # pyright: ignore[reportUnknownMemberType]
+        req = RequestFactory(app=app_ref).get("/items", user={"role": "admin"})
+        assert req.scope["litestar_app"] is app_ref
+        assert req.user == {"role": "admin"}

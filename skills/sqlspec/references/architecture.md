@@ -1,102 +1,59 @@
-# SQLSpec Architecture & Caching
+# Architecture & Caching
 
-## Core Data Flow
+- [Execution Pipeline](#execution-pipeline)
+- [CacheConfig & Namespaces](#cacheconfig--namespaces)
+- [Shared StatementCacheHolder & AST Sharing](#shared-statementcacheholder--ast-sharing)
+- [Concurrency Runtime](#concurrency-runtime)
+- [Monitoring & Mypyc Builds](#monitoring--mypyc-builds)
 
-```text
-Raw SQL / Builder API / SQL File
-        |
-        v
-    SQL Object (immutable statement + params)
-        |
-        v
-    sqlglot AST (parse, validate, transpile)
-        |
-        v
-    Parameter Binding (style conversion)
-        |
-        v
-    Driver Adapter (execute against database)
-        |
-        v
-    Result (rows, Arrow, scalar, rows_affected)
-```
+## Execution Pipeline
 
-The `SQL` object is the single source of truth. All operations produce new `SQL` instances (immutability). The pipeline is single-pass: parse once, transform once, validate once.
+`Raw SQL / Builder / SQL File` -> immutable `SQL` -> sqlglot AST (parse, validate, transpile) -> parameter style binding -> driver execution -> `SQLResult` / `ArrowResult` / scalar.
 
----
+All statement operations return new `SQL` objects; parsing, transformation, and validation run in a single pass.
 
-## NamespacedCache System
+## CacheConfig & Namespaces
 
-SQLSpec uses a structured caching system to eliminate redundant parsing, transpilation, and file I/O. All caches are keyed by namespace and managed through the `NamespacedCache` coordinator.
-
-### Cache Namespaces
-
-Names used by `NamespacedCache`:
-
-- `statement`: compiled SQL and safe rebinding state
-- `builder`: value-independent builder templates
-- `expression`: parsed sqlglot expressions and fragments
-- `file`: loaded SQL files
-- `optimized`: optimizer-processed expressions
-
-### Cache Configuration
-
-`CacheConfig` groups namespaces by workload. It does not accept per-namespace objects or TTL values:
+`NamespacedCache` manages five LRU+TTL namespaces (`statement`, `builder`, `expression`, `file`, `optimized`) with a one-hour default TTL. `CacheConfig` groups them globally (no per-namespace TTL objects):
 
 ```python
 from sqlspec import CacheConfig, SQLSpec
 
-cache_config = CacheConfig(
-    compiled_cache_enabled=True,
-    sql_cache_enabled=True,
-    fragment_cache_enabled=True,
-    optimized_cache_enabled=True,
-    sql_cache_size=2_000,
-    fragment_cache_size=5_000,
-    optimized_cache_size=2_000,
-)
-
 db_manager = SQLSpec()
-db_manager.update_cache_config(cache_config)
+db_manager.update_cache_config(
+    CacheConfig(
+        compiled_cache_enabled=True,
+        sql_cache_enabled=True,
+        fragment_cache_enabled=True,
+        optimized_cache_enabled=True,
+        sql_cache_size=2_000,
+        fragment_cache_size=5_000,
+        optimized_cache_size=2_000,
+    )
+)
 ```
 
-### Cache Behavior
+`update_cache_config()` replaces the process-global configuration and clears existing caches. `SQLFileLoader` compares an MD5 content checksum before reusing entries in the `file` namespace.
 
-- **Global configuration**: `update_cache_config()` replaces the process-global configuration and clears existing caches.
-- **LRU + TTL**: the built-in namespaces use bounded, locked LRU caches with a one-hour default TTL.
-- **Template isolation & zero-copy AST sharing**: builder and optimized-expression cache hits return isolated expressions; current values and statement configuration are rebound on each call. Compiled `ProcessedState` instances share cached SQLGlot ASTs (`expression_is_shared=True`) across executions without eager deep copies; public `SQL.expression` and `SQL.statement_expression` properties copy lazily on first access via `ProcessedState.ensure_owned_expression()`, while internal read-only paths inspect `SQL._peek_expression()`.
-- **File validation**: `SQLFileLoader` compares an MD5 content checksum before reusing a tracked file.
-- **Shared per-config `StatementCacheHolder` & fast path**: every database config creates a single `StatementCacheHolder` (`sqlspec.driver._query_cache.StatementCacheHolder`) shared across all sessions spawned from that config and tracked via a `WeakKeyDictionary` (`sqlspec.core.cache._statement_cache_holders`) so disposed configs release memory automatically. It holds the raw-statement `QueryCache` (controlled by `driver_features={"sqlspec_statement_cache_size": N}`; set `N=0` to disable), the compiled `_statement_cache`, a shared `rebind_processor` (`ParameterProcessor`), `_row_count_hints`, and `_bulk_insert_sql`. Dialect variant caching on `StatementConfig` caps at 32 variants, and `clear_all_caches()` clears statement, rebind, type-coercion, and NULL-pruning caches together. The driver fast path (`_cached_execution` -> `_execute_cache_hit`) executes parameterless (`()`) and scalar-positional (`(v1, v2, ...)`) cache hits directly and remains active when observability spans, observers, or lifecycle hooks are enabled.
-- **Tuple-row hydration**: `sqlspec.utils.schema` is a compiled subpackage that exposes `try_hydrate_tuple_rows`, `try_hydrate_tuple_row`, `try_hydrate_tuple_rows_to_msgspec`, and `try_hydrate_tuple_row_to_msgspec` to hydrate DB-API tuple rows directly into target schemas without allocating intermediate dicts.
+## Shared StatementCacheHolder & AST Sharing
 
-### Cache Hit/Miss Monitoring
+- Each database config creates one `StatementCacheHolder` shared across all its sessions and tracked via a `WeakSet` (`sqlspec.core.cache._statement_cache_holders`, changed from `WeakKeyDictionary` in `0.77.0`) so disposed configs reclaim memory automatically.
+- It owns the raw-statement `QueryCache` (sized by `driver_features={"sqlspec_statement_cache_size": N}`; `0` disables), compiled `_statement_cache`, shared `rebind_processor`, `_execute_many_cache`, `_row_count_hints`, and `_bulk_insert_sql`.
+- `QueryCache.get` promotes non-last keys after two consecutive below-capacity hits under lock, avoiding alternating-query eviction stalls.
+- `StatementConfig` caps dialect variant caching at 32 entries. `clear_all_caches()` clears statement, rebind, type-coercion, and NULL-pruning caches together.
+- Compiled `ProcessedState` shares cached SQLGlot ASTs (`expression_is_shared=True`); `SQL.expression` and `SQL.statement_expression` copy lazily via `ProcessedState.ensure_owned_expression()`.
+- Parameterless `()` and scalar-positional cache hits execute on the fast path even when spans, observers, or lifecycle hooks are enabled.
+
+## Concurrency Runtime
+
+As of `0.77.0`, SQLSpec has zero runtime `anyio` dependency. Event-loop discovery, thread bridging, portals, and cancellation-safe cleanup live in `sqlspec.utils.concurrency` (`create_event_loop`, `create_runner`, `run_async`, `shield_cleanup`, `checkpoint`, `current_task_id`, `PortalProvider`, `PortalManager`, `CapacityLimiter`, `SyncLoopShardedResource`, `AsyncLoopShardedResource`). Select loop backends via `SQLSPEC_LOOP` (`auto`, `asyncio`, `uvloop`, `winloop`, `rloop`, `zuvloop`, or `module:factory`).
+
+## Monitoring & Mypyc Builds
 
 ```python
-from sqlspec import SQLSpec
-
-db_manager = SQLSpec()
-metrics = db_manager.get_cache_stats()
+stats = db_manager.get_cache_stats()
+db_manager.log_cache_stats()
+db_manager.reset_stats_only()
 ```
 
-The result maps cache namespace names to `CacheStats` objects with `hits`, `misses`, `evictions`, `total_operations`, `memory_usage`, and `hit_rate`. Use `db_manager.log_cache_stats()` for structured debug logging and `db_manager.reset_stats_only()` to reset counters without clearing entries.
-
----
-
-## Performance Guidelines
-
-### Mypyc Compilation
-
-Gate compilation via `HATCH_BUILD_HOOKS_ENABLE=1` and verify with `.so` imports:
-
-```bash
-HATCH_BUILD_HOOKS_ENABLE=1 uv build --wheel
-```
-
-### Optimization Rules
-
-- Favor primitive types to minimize boxed operations under mypyc.
-- Cache constant SQL fragments at module scope.
-- Use `copy=False` on all sqlglot builder mutations (mandatory project default).
-- Prefer `select_to_arrow()` over row-based methods for large result sets.
-- Use `execute_many()` with tuple parameters for batch DML operations.
-- Gate CPU-bound crawlers under `@profile` for debugging logic gaps.
+Each entry reports `hits`, `misses`, `evictions`, `total_operations`, `memory_usage`, and `hit_rate`. For compiled wheel builds, set `HATCH_BUILD_HOOKS_ENABLE=1 uv build --wheel`. Prefer primitive types, module-scope SQL constants, `copy=False` sqlglot mutations, `execute_many()` with tuples, and `select_to_arrow()` for large reads.

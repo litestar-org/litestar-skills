@@ -1,36 +1,26 @@
 # Database Adapter Documentation
 
-Standard pattern for documenting multi-driver database libraries (`sqlspec`, `advanced-alchemy`, `pytest-databases`) across both **Zensical** and **Sphinx** without duplicating core concepts across driver pages.
+- [Adapter Documentation Structure](#adapter-documentation-structure)
+- [Per-Driver Guide Sections](#per-driver-guide-sections)
+- [Curated Reference Templates](#curated-reference-templates)
+
+Standard structure for multi-driver database libraries (`sqlspec`, `advanced-alchemy`, `pytest-databases`) across **Zensical** and **Sphinx**.
 
 ## Adapter Documentation Structure
 
-1. **Central Capability Matrix (`docs/databases/index.{md,rst}`)**:
-   - Opens the `Databases` section with a comparison table across all supported adapters (`Adapter`, `Driver Package`, `Sync / Async`, `Parameter Style`, `Native Pool`, `Arrow / Bulk Ingest`, `Extension Stores`).
-   - Lists peer engine sections flat in the left sidebar (`PostgreSQL`, `CockroachDB`, `SQLite`, `DuckDB`, `MySQL & MariaDB`, `Oracle Database`, `SQL Server`, `IBM Db2`, `BigQuery`, `Cloud Spanner`, `ADBC`, `Arrow ODBC`).
-2. **Concise Per-Driver Setup Guide (`docs/databases/<engine>/<adapter>.{md,rst}`)**:
-   - Strictly `<= 10` viewports (`~80–140` lines).
-   - Covers **only** driver-specific concerns; do not re-teach core query builders or general middleware on adapter pages.
-3. **Own-Symbols-Only Adapter API Reference (`docs/reference/adapters/<adapter>.{md,rst}`)**:
-   - Documents only the adapter's own `*Config`, `*ConnectionParams`, `*PoolParams`, `*DriverFeatures`, `*Driver`, and `*ExceptionHandler`.
-   - Links to `SyncDriverAdapterBase` or `AsyncDriverAdapterBase` for inherited execution methods (`select`, `select_one`, `execute`, `execute_many`).
+1. **Central Capability Matrix (`docs/databases/index.{md,rst}`)**: compares every adapter (`Adapter`, `Driver Package`, `Sync / Async`, `Parameter Style`, `Native Pool`, `Arrow / Bulk Ingest`, `Extension Stores`), with peer engines flat in the left sidebar.
+2. **Per-Driver Guide (`docs/databases/<engine>/<adapter>.{md,rst}`)**: `<= 10` viewports (`~80-140` lines), driver-specific concerns only.
+3. **Own-Symbols-Only API Reference (`docs/reference/adapters/<adapter>.{md,rst}`)**: documents only `*Config`, `*ConnectionParams`, `*PoolParams`, `*DriverFeatures`, `*Driver`, and `*ExceptionHandler`; links to `SyncDriverAdapterBase` / `AsyncDriverAdapterBase` for inherited methods.
 
 ## Per-Driver Guide Sections
 
-Every `docs/databases/<engine>/<adapter>` page follows five sections:
+1. Installation tabs (`uv`, `pip`, `pdm`, `poetry`) and compact metadata table.
+2. Quickstart snippet included from `docs/examples/databases/<adapter>/connect.py`.
+3. Primary `connection_config` / `pool_config` keys linking to the API Reference.
+4. Type mapping and dialect notes (`JSONB`, `VECTOR`, pooling, `MERGE`/`RETURNING`, TLS/wallet).
+5. See Also links to the Capability Matrix, Core Configuration, and API Reference.
 
-1. **Installation & Summary Table**:
-   - Synchronized package manager tabs (`uv`, `pip`, `pdm`, `poetry`).
-   - Compact metadata table (`Driver`, `Config Class`, `Driver Class`, `Execution Mode`, `Param Style`, `API Reference` link).
-2. **Quickstart Snippet**:
-   - Standalone runnable example from `docs/examples/databases/<adapter>/connect.py`.
-3. **Connection & Pool Configuration**:
-   - Concise table or example of primary `connection_config` / `pool_config` keys linking to the full `TypedDict` table in the API Reference.
-4. **Type Mapping & Dialect Notes**:
-   - Engine-specific behaviors (`JSONB` codecs, `VECTOR` embeddings, prepared-statement pooling, `MERGE` / `RETURNING` support, TLS/wallet setup).
-5. **See Also**:
-   - Links to the Central Capability Matrix, Core Configuration guide, and the adapter's API Reference page.
-
-## Curated Adapter API Reference Templates
+## Curated Reference Templates
 
 ### Zensical (`docs/reference/adapters/asyncpg.md`)
 
@@ -41,32 +31,25 @@ Every `docs/databases/<engine>/<adapter>` page follows five sections:
 from sqlspec.adapters.asyncpg import AsyncpgConfig, AsyncpgDriver
 ```
 
-API reference for `sqlspec.adapters.asyncpg`. Inherited execution methods are documented on [`AsyncDriverAdapterBase`](../driver/async.md).
+Inherited execution methods live on [`AsyncDriverAdapterBase`](../driver/async.md).
 
-## Configuration & Parameter Types
+## Configuration and Parameter Types
 
 ::: sqlspec.adapters.asyncpg.AsyncpgConfig
     options:
-      members:
-        - provide_connection
-        - provide_session
-        - provide_pool
-        - create_pool
-        - close_pool
+      members: [provide_connection, provide_session, provide_pool, create_pool, close_pool]
 
 ::: sqlspec.adapters.asyncpg.config.AsyncpgPoolConfig
 
 ::: sqlspec.adapters.asyncpg.config.AsyncpgConnectionConfig
 
-## Driver & Exception Handling
+## Driver and Exception Handling
 
 ::: sqlspec.adapters.asyncpg.AsyncpgDriver
     options:
       inherited_members: false
       show_bases: true
-      members:
-        - dialect
-        - data_dictionary
+      members: [dialect, data_dictionary]
 
 ::: sqlspec.adapters.asyncpg.driver.AsyncpgExceptionHandler
 ````
@@ -81,7 +64,7 @@ AsyncPG API Reference
 
     from sqlspec.adapters.asyncpg import AsyncpgConfig, AsyncpgDriver
 
-API reference for ``sqlspec.adapters.asyncpg``. Inherited execution methods are documented on :class:`~sqlspec.driver.AsyncDriverAdapterBase`.
+Inherited execution methods live on :class:`~sqlspec.driver.AsyncDriverAdapterBase`.
 
 Configuration & Parameter Types
 -------------------------------

@@ -1,26 +1,23 @@
-# litestar-security — Hardening Reference
+# Hardening Reference
 
-Operational rules for production deployments.
+Contents:
 
-## Security Headers
+- [Security Headers and CSP](#security-headers-and-csp)
+- [Rate Limiting and Pinning](#rate-limiting-and-pinning)
+- [Secrets and HKDF Subkeys](#secrets-and-hkdf-subkeys)
+- [Protector Key Rotation](#protector-key-rotation)
+- [MFA Rollout and Step-Up Binding](#mfa-rollout-and-step-up-binding)
+- [Audit Events and Conformance Helpers](#audit-events-and-conformance-helpers)
 
-Static security headers use Litestar's native response-header configuration and
-are backfilled onto **every** response, including framework error responses.
+## Security Headers and CSP
 
-`SecurityHeadersConfig.hardened()` is the recommended opt-in baseline: HSTS,
-frame, content-type, and referrer protection. A handler that explicitly sets a
-configured header keeps its own value.
-
-## Content Security Policy
-
-CSP is optional and has **no guessed allowlist** — the application supplies
-every directive.
+`SecurityHeadersConfig.hardened()` backfills HSTS, frame, content-type, and referrer headers onto every response including error responses; explicit handler headers keep precedence. CSP has no guessed allowlist:
 
 | Mode | Behavior |
 | --- | --- |
-| Static CSP (`CSPMode.ENFORCE`) | Adds no send hook; enforces declared policy |
-| Nonce CSP | Generates at least 128 random bits per response; uses one native `before_send` hook |
-| Report-only (`CSPMode.REPORT_ONLY`) | Emits the standard `Content-Security-Policy-Report-Only` header |
+| Static `CSPMode.ENFORCE` | No send hook; enforces declared policy |
+| Nonce CSP | At least 128 random bits per response via one native `before_send` hook |
+| `CSPMode.REPORT_ONLY` | Emits `Content-Security-Policy-Report-Only` |
 
 ```python
 from litestar import get
@@ -29,10 +26,7 @@ from litestar_security.headers import CSPMode, ContentSecurityPolicy, SecurityHe
 
 headers_config = SecurityHeadersConfig(
     csp=ContentSecurityPolicy(
-        directives={
-            "default-src": ["'self'"],
-            "script-src": ["'self'"],
-        },
+        directives={"default-src": ["'self'"], "script-src": ["'self'"]},
         mode=CSPMode.ENFORCE,
         nonce_directives=("script-src",),
     ),
@@ -44,53 +38,17 @@ def render_page(csp_nonce: csp_nonce) -> dict[str, str]:
     return {"nonce": csp_nonce}
 ```
 
-No CSP report collector is included. Retrieve per-request nonces for script or
-style tags with `csp_nonce` (a `NamedDependency[str]` alias registered when
-`ContentSecurityPolicy.nonce_directives` is non-empty).
+CSRF rules live in [authentication.md#csrf-interaction](authentication.md#csrf-interaction).
 
-CSP `connect-src` is complementary browser hardening — it is not server-side
-authentication or Origin validation.
+## Rate Limiting and Pinning
 
-## CSRF
+Local auth protects sensitive routes via `StoreRateLimiter` and `RateLimitPolicy`. Reuse canonical keys from `litestar_security.accounts.operations` (`LOGIN`, `LOGIN_MFA`, `REGISTRATION`, `RECOVERY`, `PASSWORD_RESET`, `PASSWORD_VERIFY`, `VERIFICATION_RESEND`, `VERIFICATION_CONSUME`, `REFRESH_ROTATE`, `MFA_*`, `PASSKEY_*`, `RATE_LIMITED_OPERATIONS`). Use `UnlimitedRateLimiter` only behind edge limiting. Bucket IPs with `trusted_client_key` (direct peer) or `forwarded_client_key(trusted_proxies=...)` (`X-Forwarded-For` from trusted CIDRs only).
 
-Browser sessions require native CSRF coverage, derived automatically for session-capable policies. See [Authentication — CSRF Interaction](authentication.md#csrf-interaction) for the full rule set (`public(issue_csrf_cookie=True)`, `exclude()` vs `public()` on cookie-session `POST` routes, `csrf_exempt_header_credentials=True` with `__Host-litestar-security-oauth` preservation, `"QUERY"` in `SAFE_HTTP_METHODS`, and `form_post` OAuth callback coexistence).
+Pin issuer, audience, algorithms, redirect URIs, discovery origins, JWKS URLs, network egress, and IAP ingress. Keep `allow_loopback_http=False` outside local emulator tests, and keep retired verification keys through the maximum issued-token lifetime.
 
-## Rate Limiting
+## Secrets and HKDF Subkeys
 
-Local authentication protects sensitive routes with `StoreRateLimiter` and
-`RateLimitPolicy`. Default policies cover login, registration, recovery,
-verification, refresh rotation, MFA, and passkey flows. Reuse the canonical
-rate-limit operation keys from `litestar_security.accounts.operations` (`LOGIN`,
-`LOGIN_MFA`, `REGISTRATION`, `RECOVERY`, `PASSWORD_RESET`, `PASSWORD_VERIFY`,
-`VERIFICATION_RESEND`, `VERIFICATION_CONSUME`, `REFRESH_ROTATE`,
-`MFA_TOTP_ENROLL`, `MFA_TOTP_VERIFY`, `MFA_TOTP_REMOVE`,
-`MFA_RECOVERY_CONSUME`, `MFA_RECOVERY_REPLACE`, `PASSKEY_REGISTER_OPTIONS`,
-`PASSKEY_REGISTER_VERIFY`, `PASSKEY_AUTH_OPTIONS`, `PASSKEY_ASSERT`,
-`PASSKEY_REMOVE`, and `RATE_LIMITED_OPERATIONS`) in custom controllers.
-
-Custom rate limiters implement `RateLimiter` or wrap a distributed `Store`. Use `UnlimitedRateLimiter` when limiting is handled entirely by edge proxies. For client IP bucketing, `trusted_client_key` reads the direct peer host (never trusting forwarding headers), whereas `forwarded_client_key(trusted_proxies=...)` reads `X-Forwarded-For` only from configured proxy CIDRs.
-
-## Pinning
-
-Pin issuer, audience, algorithms, redirect URIs, discovery origins, JWKS URLs,
-network egress, and IAP ingress.
-
-JWKS fresh hits are lock-free; misses use single-flight refresh, bounded
-documents, negative caching, stale policy, and explicit sync-worker
-normalization. Keep `allow_loopback_http=False` (default) on `HttpxJWKSFetcher`
-outside local emulator testing (`127.0.0.1` / `::1` / `localhost` only). **Keep
-retired verification keys through the maximum issued-token lifetime.**
-
-## Secrets and HKDF Subkey Derivation
-
-Store private keys, peppers, OAuth client secrets, session secrets, and
-attestation roots in application secret management.
-
-When deriving multiple purpose-specific 32-byte keys (`purpose-token-pepper`,
-`recovery-code-pepper`, `totp-protector`, `session-binding-pepper`,
-`api-key-pepper`, `session-cookie-secret`, `capability-signing`) from a single
-high-entropy application `SECRET_KEY`, use `HKDF` with `SHA256` and a distinct
-`info` label per purpose so no two subsystems share raw key material:
+Store keys, peppers, client secrets, and session secrets in secret management. Derive distinct 32-byte subkeys with HKDF-SHA256 and a unique `info` label per purpose so no two subsystems share key material:
 
 ```python
 from cryptography.hazmat.primitives import hashes
@@ -98,12 +56,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 
 def derive_subkey(master_secret: str, info: bytes, *, length: int = 32) -> bytes:
-    return HKDF(
-        algorithm=hashes.SHA256(),
-        length=length,
-        salt=None,
-        info=info,
-    ).derive(master_secret.encode("utf-8"))
+    return HKDF(algorithm=hashes.SHA256(), length=length, salt=None, info=info).derive(master_secret.encode("utf-8"))
 
 
 purpose_token_pepper = derive_subkey(secret_key, b"app.auth.purpose-token-pepper.v1")
@@ -115,70 +68,26 @@ session_cookie_secret = derive_subkey(secret_key, b"app.auth.session-cookie-secr
 capability_signing_key = derive_subkey(secret_key, b"app.auth.capability-signing.v1")
 ```
 
-Never log raw credentials, nonces, refresh tokens, API keys, recovery codes,
-passkey challenges, or MFA login challenges.
-
-Use shared atomic rate-limit, revocation, and MFA-login challenge stores across
-workers, and monitor verification-unavailable outcomes.
+Never log raw credentials, nonces, refresh tokens, API keys, recovery codes, passkey challenges, or MFA login challenges. Use shared atomic stores across workers and monitor `503` verification-unavailable outcomes.
 
 ## Protector Key Rotation
-
-MFA and OAuth transaction protectors use application-owned AES-256-GCM key
-material — each an exact 32-byte key from a KMS or secret store.
 
 | Purpose | Construct |
 | --- | --- |
 | `MFAConfig.secret_protector` | `AESGCMSecretProtector` |
-| OAuth transaction store and account store | `AESGCMOAuthTransactionProtector` |
+| OAuth transaction & account stores | `AESGCMOAuthTransactionProtector` |
 
-Rotate without invalidating still-live envelopes: add the former active
-`SecretProtectorKey` or `OAuthTransactionProtectorKey` to `retained_keys`
-**before** promoting a new `active_key`. Custom OAuth stores should build AEAD
-associated data with `oauth_transaction_associated_data(...)` and normalize
-timestamps with `aware_utc(...)`.
+Each key must be exactly 32 bytes from KMS or secret management. Add the previous key to `retained_keys` **before** promoting a new `active_key`. Build custom OAuth AEAD associated data with `oauth_transaction_associated_data(...)` and normalize timestamps with `aware_utc(...)`.
 
-Check an application-owned replacement with
-`litestar_security.testing.assert_secret_protector_conformance` or
-`assert_oauth_transaction_protector_conformance`.
+## MFA Rollout and Step-Up Binding
 
-## MFA Rollout & Step-Up Transport Binding
+MFA step-up routes and `StepUpOAuthAuthorizer.from_step_up_service` derive `transport_digest` in order: `Authorization` header -> native security session identity -> `connection.get_session_id()` -> canonical JSON of non-empty `scope["session"]` -> raw `Cookie` fallback. This prevents Litestar `CookieBackendConfig` AES-GCM nonce re-encryption from invalidating step-up grants.
 
-MFA step-up routes and `StepUpOAuthAuthorizer.from_step_up_service` bind
-`transport_digest` to stable session identity before falling back to the raw
-`Cookie` header (`Authorization` -> native security session identity ->
-`connection.get_session_id()` -> deterministic JSON of non-empty
-`scope["session"]` -> raw `Cookie`), so Litestar `CookieBackendConfig` AES-GCM
-nonce re-encryption does not invalidate step-up grants across responses.
+`MFAConfig.require_at_login` modes: `False` (step-up only), `"enrolled"` (phased rollout), `True` (every account). Always migrate with `"enrolled"` and enroll viable factors before switching to `True`. Ensure the MFA-login challenge store atomically burns revealed challenges.
 
-`MFAConfig.require_at_login` supports three modes:
+## Audit Events and Conformance Helpers
 
-- `False` (default) — MFA is used for step-up authentication; login succeeds on
-  primary factor alone.
-- `"enrolled"` — Login requires MFA completion only for accounts that have
-  already enrolled a viable factor, allowing phased rollout.
-- `True` — Login requires MFA completion for **every** account.
-
-Before enabling `MFAConfig(require_at_login=True)` in a deployment:
-
-- Use `require_at_login="enrolled"` during migration and enroll a viable factor
-  for **every** affected account first, or unenrolled accounts lock themselves
-  out.
-- Verify the completion routes with the same CSRF and session middleware used
-  in production.
-- Ensure the MFA-login challenge store **atomically burns** a revealed
-  challenge. A process-local implementation is suitable only for a single
-  worker.
-- Treat the reveal-once challenge and the completion proof like passwords —
-  keep both out of application, proxy, and audit logs.
-
-## Audit Events and Store Conformance Testing
-
-Implement `SecurityEventSink` (`async def emit(self, event: SecurityEvent) -> None`)
-and pass it to `LocalAuth`, `MFAConfig`, and custom audit hooks (such as MCP
-`after_tool_call` callbacks) to persist structured `SecurityEvent` records.
-
-Verify custom database-backed stores and rate limiters against the upstream
-contract using `litestar_security.testing`:
+Implement `SecurityEventSink` (`async def emit(self, event: SecurityEvent) -> None`) and pass it to `LocalAuth`, `MFAConfig`, and audit hooks. Verify custom stores and rate limiters with `litestar_security.testing`:
 
 - `assert_rate_limiter_conformance`
 - `assert_api_key_store_conformance`
@@ -186,15 +95,6 @@ contract using `litestar_security.testing`:
 - `assert_session_registry_conformance`
 - `assert_secret_protector_conformance`
 - `assert_oauth_transaction_protector_conformance`
-- `assert_websocket_connect_token_store_conformance` (verifies explicit `credential_expires_at=None` round-trips)
+- `assert_websocket_connect_token_store_conformance` (verifies `credential_expires_at=None` round-trips)
 
-## Cross-References
-
-- **[Providers](providers.md)** — protector construction and rotation order.
-- **[WebSockets](websockets.md)** — Origin validation and close-code discipline.
-- **[Litestar middleware](../../litestar/references/middleware.md)** — CORS, CSRF, and allowed-hosts configuration.
-
-## Official References
-
-- <https://github.com/cofin/litestar-security/blob/main/docs/hardening.rst>
-- <https://github.com/cofin/litestar-security/blob/main/docs/rate-limiting.rst>
+For CORS, CSRF, and allowed-hosts middleware setup, see the `litestar` skill.

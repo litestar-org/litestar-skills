@@ -2,7 +2,7 @@
 # Install:  uv tool install prek && prek install
 # Run all:  prek run --all-files
 #
-# Slower checks (mypy, pyright, oxlint) are intentionally NOT here — run via `make check`.
+# Slower checks (mypy, pyright) are intentionally NOT here; run via `make check`.
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks

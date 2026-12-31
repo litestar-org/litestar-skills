@@ -1,0 +1,348 @@
+:root,
+html.light {
+  --ls-canvas: #ffffff;
+  --ls-surface: #f5f6fa;
+  --ls-text: #202235;
+  --ls-muted: #525970;
+  --ls-stroke: #727b93;
+  --ls-link: #805500;
+  --ls-navy: #202235;
+  --ls-on-navy: #f7f8ff;
+  --ls-gold: #edb641;
+  --sy-c-background: #ffffff;
+  --sy-c-surface: #f5f6fa;
+  --sy-c-text: #202235;
+  --sy-c-heading: #202235;
+  --sy-c-link: #805500;
+  --yue-c-text: #202235;
+  --yue-c-heading: #202235;
+  --yue-c-link: #805500;
+}
+
+html.dark {
+  --ls-canvas: #202235;
+  --ls-surface: #2b2e45;
+  --ls-text: #f7f8ff;
+  --ls-muted: #bec4d9;
+  --ls-stroke: #939bb6;
+  --ls-link: #edb641;
+  --ls-navy: #202235;
+  --ls-on-navy: #f7f8ff;
+  --ls-gold: #edb641;
+  --sy-c-background: #202235;
+  --sy-c-surface: #2b2e45;
+  --sy-c-text: #f7f8ff;
+  --sy-c-heading: #f7f8ff;
+  --sy-c-link: #edb641;
+  --yue-c-text: #f7f8ff;
+  --yue-c-heading: #f7f8ff;
+  --yue-c-link: #edb641;
+}
+
+@media (prefers-color-scheme: dark) {
+  html:not(.light):not(.dark) {
+    --ls-canvas: #202235;
+    --ls-surface: #2b2e45;
+    --ls-text: #f7f8ff;
+    --ls-muted: #bec4d9;
+    --ls-stroke: #939bb6;
+    --ls-link: #edb641;
+    --sy-c-background: #202235;
+    --sy-c-surface: #2b2e45;
+    --sy-c-text: #f7f8ff;
+    --sy-c-heading: #f7f8ff;
+    --sy-c-link: #edb641;
+    --yue-c-text: #f7f8ff;
+    --yue-c-heading: #f7f8ff;
+    --yue-c-link: #edb641;
+  }
+
+  html:not(.light):not(.dark) .ls-banner-light {
+    display: none;
+  }
+
+  html:not(.light):not(.dark) .ls-banner-dark {
+    display: block;
+  }
+}
+
+.sy-page .sy-main .yue {
+  max-inline-size: 72ch;
+  margin-inline: auto;
+  font-size: 16px;
+  line-height: 26px;
+  color: var(--ls-text);
+}
+
+.sy-page .sy-main .yue h1 {
+  font-size: 36px;
+  line-height: 44px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  margin-top: 0;
+  margin-bottom: 12px;
+}
+
+.sy-page .sy-main .yue h2 {
+  font-size: 24px;
+  line-height: 32px;
+  font-weight: 650;
+  margin-top: 40px;
+  margin-bottom: 12px;
+}
+
+.sy-page .sy-main .yue h3 {
+  font-size: 18px;
+  line-height: 26px;
+  font-weight: 600;
+  margin-top: 24px;
+  margin-bottom: 8px;
+}
+
+.sy-page .sy-main .yue a {
+  color: var(--ls-link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.sy-page .sy-main .yue :is(a, button, summary, input):focus-visible {
+  outline: 3px solid var(--ls-link);
+  outline-offset: 3px;
+}
+
+.ls-banner {
+  display: block;
+  width: min(100%, 26rem);
+  height: auto;
+  margin: 0 auto 16px;
+}
+
+.ls-banner-dark {
+  display: none;
+}
+
+html.dark .ls-banner-light {
+  display: none;
+}
+
+html.dark .ls-banner-dark {
+  display: block;
+}
+
+.ls-picker {
+  background: var(--ls-surface);
+  border: 1px solid var(--ls-stroke);
+  border-radius: 12px;
+  padding: 20px;
+  margin: 24px 0 16px;
+}
+
+.ls-picker-hint {
+  margin: 0 0 12px;
+  color: var(--ls-muted);
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.ls-command-strip {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  background: var(--ls-navy);
+  color: var(--ls-on-navy);
+  border-radius: 8px;
+  padding: 12px 16px;
+}
+
+.ls-command-strip pre {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.ls-command-strip code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--ls-on-navy);
+  background: transparent;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 0;
+}
+
+.ls-copy-btn {
+  flex: 0 0 auto;
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--ls-gold);
+  color: var(--ls-navy);
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ls-command-strip :is(button, code):focus-visible {
+  outline: 3px solid var(--ls-gold);
+  outline-offset: 3px;
+}
+
+.ls-picker-status {
+  margin: 8px 0 0;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--ls-muted);
+  min-height: 20px;
+}
+
+.ls-picker-controls {
+  display: grid;
+  gap: 16px;
+  margin-top: 16px;
+}
+
+.ls-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.ls-fieldset legend {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  color: var(--ls-text);
+  margin-bottom: 8px;
+  padding: 0;
+}
+
+.ls-agent-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ls-agent-option,
+.ls-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--ls-stroke);
+  border-radius: 8px;
+  background: var(--ls-canvas);
+  color: var(--ls-text);
+  font-size: 14px;
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.ls-agent-option input,
+.ls-option input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--ls-navy);
+  flex: 0 0 auto;
+}
+
+html.dark .ls-agent-option input,
+html.dark .ls-option input {
+  accent-color: var(--ls-gold);
+}
+
+.ls-agent-option:has(input:checked),
+.ls-option:has(input:checked) {
+  border-color: var(--ls-text);
+  border-width: 2px;
+  font-weight: 600;
+}
+
+.ls-option-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ls-more-skills {
+  margin-top: 12px;
+}
+
+.ls-more-skills summary {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ls-link);
+  cursor: pointer;
+}
+
+.ls-more-skills[open] summary {
+  margin-bottom: 8px;
+}
+
+.ls-picker-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 12px;
+  font-size: 14px;
+}
+
+.ls-catalog dt {
+  margin-top: 16px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.ls-catalog dd {
+  margin: 4px 0 0 0;
+  color: var(--ls-muted);
+}
+
+@media (max-width: 600px) {
+  .sy-page .sy-main .yue {
+    padding-inline: 24px;
+  }
+
+  .sy-page .sy-main .yue h1 {
+    font-size: 30px;
+    line-height: 36px;
+  }
+
+  .ls-picker {
+    padding: 12px;
+  }
+
+  .ls-command-strip {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ls-copy-btn {
+    width: 100%;
+  }
+
+  .ls-agent-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ls-agent-grid .ls-agent-option:first-child {
+    grid-column: 1 / -1;
+  }
+
+  .ls-option-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

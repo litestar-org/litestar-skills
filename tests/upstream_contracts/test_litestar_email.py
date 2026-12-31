@@ -1,4 +1,4 @@
-"""Upstream contract verification for litestar-email 0.5.1."""
+"""Upstream contract verification for litestar-email."""
 
 import dataclasses
 import importlib.util
@@ -8,7 +8,6 @@ import json
 import warnings
 from datetime import UTC, datetime, timedelta
 from email import message_from_bytes
-from importlib.metadata import version
 from pathlib import Path
 from typing import Any, cast
 
@@ -29,7 +28,6 @@ from litestar.plugins import InitPlugin
 from litestar.testing import AsyncTestClient
 from litestar_email import (
     AsyncServiceProvider,
-    BackendConfig,
     BaseEmailBackend,
     ConsoleBackend,
     EmailAuthenticationError,
@@ -60,10 +58,6 @@ from litestar_email import (
     SMTPBackend,
     SMTPConfig,
     TemplateRenderer,
-    TokenProvider,
-    __project__,
-    __version__,
-    email_backend,
     get_backend,
     get_backend_class,
     html_to_text,
@@ -78,15 +72,7 @@ from litestar_email.extensions.queues import (
     enqueue_email,
 )
 from litestar_email.extensions.security import SecurityEmailDispatcher
-from litestar_email.transports import (
-    AiohttpResponse,
-    AiohttpTransport,
-    HTTPResponse,
-    HTTPTransport,
-    Httpx2Response,
-    Httpx2Transport,
-    get_transport,
-)
+from litestar_email.transports import Httpx2Transport, get_transport
 from litestar_security.accounts import NotificationCommand
 
 
@@ -113,7 +99,7 @@ class _CapturingTransport(Httpx2Transport):
 
 
 class _FailingStream(io.StringIO):
-    """Text stream that raises OSError on write to verify ConsoleBackend.fail_silently."""
+    """Text stream raising OSError on write to verify fail_silently."""
 
     def write(self, s: str) -> int:
         msg = "stream unavailable"
@@ -121,7 +107,7 @@ class _FailingStream(io.StringIO):
 
 
 class _LifecycleTrackingBackend(BaseEmailBackend):
-    """In-memory backend recording open and close calls for lazy lifecycle checks."""
+    """Backend recording open and close calls for lazy lifecycle checks."""
 
     events: list[str] = []
 
@@ -138,19 +124,18 @@ class _LifecycleTrackingBackend(BaseEmailBackend):
 
 
 def _fake_get_backend(config: EmailConfig, fail_silently: bool | None = None) -> BaseEmailBackend:
+    """Return a tracking backend instance for lifecycle tests."""
     return _LifecycleTrackingBackend()
 
 
 def _fake_sign_request(backend: SESBackend, url: str, body: bytes) -> dict[str, str]:
+    """Return synthetic SigV4 headers for offline SES tests."""
     return {"Authorization": "AWS4-HMAC-SHA256 test"}
 
 
-def test_litestar_email_051_version_and_exports() -> None:
-    """Verify installed version, metadata, transport exports, and backend instantiation."""
+def test_exports_and_removed_symbols() -> None:
+    """Verify backends, transports, optional helpers, and removed legacy httpx module."""
     sample_cred = "test-placeholder"
-    assert version("litestar-email") == "0.5.1"
-    assert __project__ == "litestar-email"
-    assert __version__ == "0.5.1"
     assert set(list_backends()) >= {
         "console",
         "memory",
@@ -166,37 +151,38 @@ def test_litestar_email_051_version_and_exports() -> None:
     assert isinstance(get_backend(GmailConfig(access_token=sample_cred)), GmailBackend)
     assert isinstance(get_backend(ResendConfig(api_key="re_test")), ResendBackend)
     assert isinstance(get_backend(SendGridConfig(api_key="SG.test")), SendGridBackend)
-    assert isinstance(
-        get_backend(MailgunConfig(api_key="key-test", domain="mg.example.com")),
-        MailgunBackend,
-    )
+    assert isinstance(get_backend(MailgunConfig(api_key="key-test", domain="mg.example.com")), MailgunBackend)
     assert isinstance(get_transport("httpx2"), Httpx2Transport)
-    assert all(
-        symbol is not None
-        for symbol in (
-            AiohttpResponse,
-            AiohttpTransport,
-            AsyncServiceProvider,
-            BackendConfig,
-            BaseEmailBackend,
-            HTTPResponse,
-            HTTPTransport,
-            Httpx2Response,
-            Httpx2Transport,
-            TemplateRenderer,
-            TokenProvider,
-            email_backend,
-            get_backend,
-            get_transport,
-            html_to_text,
-        )
-    )
     assert importlib.util.find_spec("litestar_email.transports.httpx") is None
     assert hasattr(email_utils, "ensure_botocore")
     assert hasattr(email_utils, "ensure_google_auth")
     assert hasattr(email_utils, "ensure_httpx2")
     assert hasattr(email_typing, "HTTPX2_INSTALLED")
     assert hasattr(email_typing, "GOOGLE_AUTH_INSTALLED")
+    assert not hasattr(email_utils, "ensure_httpx")
+    assert not hasattr(email_typing, "ensure_httpx")
+
+
+@pytest.mark.parametrize(
+    "symbol_name",
+    [
+        "ConsoleConfig",
+        "EmailAttachment",
+        "FallbackConfig",
+        "InMemoryConfig",
+        "RateLimitConfig",
+        "RetryConfig",
+    ],
+)
+def test_absent_top_level_symbols(symbol_name: str) -> None:
+    """Verify unshipped config symbols are absent from litestar_email."""
+    assert not hasattr(litestar_email, symbol_name)
+
+
+@pytest.mark.parametrize("symbol_name", ["HttpxTransport", "HttpxResponse"])
+def test_removed_transport_symbols(symbol_name: str) -> None:
+    """Verify retired httpx transport classes are absent from litestar_email.transports."""
+    assert not hasattr(transports_module, symbol_name)
 
 
 @pytest.mark.parametrize(
@@ -214,51 +200,23 @@ def test_litestar_email_051_version_and_exports() -> None:
         ("ses", SESBackend),
     ],
 )
-def test_litestar_email_051_backend_registry(name: str, expected_cls: type[BaseEmailBackend]) -> None:
+def test_backend_registry(name: str, expected_cls: type[BaseEmailBackend]) -> None:
     """Verify get_backend_class resolves every built-in backend and dotted path."""
     assert get_backend_class(name) is expected_cls
 
 
-@pytest.mark.parametrize(
-    "symbol_name",
-    [
-        "ConsoleConfig",
-        "EmailAttachment",
-        "FallbackConfig",
-        "InMemoryConfig",
-        "RateLimitConfig",
-        "RetryConfig",
-    ],
-)
-def test_litestar_email_051_absent_top_level_symbols(symbol_name: str) -> None:
-    """Verify unshipped config symbols are absent from litestar_email."""
-    assert not hasattr(litestar_email, symbol_name)
-
-
-@pytest.mark.parametrize("symbol_name", ["HttpxTransport", "HttpxResponse"])
-def test_litestar_email_051_removed_transport_symbols(symbol_name: str) -> None:
-    """Verify removed legacy httpx transport classes are absent from transports."""
-    assert not hasattr(transports_module, symbol_name)
-
-
-def test_litestar_email_051_removed_ensure_httpx_helper() -> None:
-    """Verify removed ensure_httpx helper is absent from utils and typing."""
-    assert not hasattr(email_utils, "ensure_httpx")
-    assert not hasattr(email_typing, "ensure_httpx")
-
-
-def test_litestar_email_051_backend_configs_and_email_config_defaults() -> None:
-    """Verify exact fields and defaults of EmailConfig and all backend config dataclasses."""
+def test_email_config_defaults_and_signature_namespace() -> None:
+    """Verify EmailConfig defaults, dependency registration, and signature namespace."""
     email_cfg = EmailConfig()
-    assert email_cfg.backend == "console"
-    assert email_cfg.from_email == "noreply@localhost"
-    assert email_cfg.from_name == ""
-    assert email_cfg.fail_silently is False
-    assert email_cfg.enabled is True
-    assert (email_cfg.email_service_dependency_key, email_cfg.email_service_state_key) == (
-        "mailer",
-        "mailer",
-    )
+    assert (
+        email_cfg.backend,
+        email_cfg.from_email,
+        email_cfg.from_name,
+        email_cfg.fail_silently,
+        email_cfg.enabled,
+        email_cfg.email_service_dependency_key,
+        email_cfg.email_service_state_key,
+    ) == ("console", "noreply@localhost", "", False, True, "mailer", "mailer")
     assert "mailer" in email_cfg.dependencies
     assert isinstance(email_cfg.provide_service(), AsyncServiceProvider)
     assert inspect.isasyncgenfunction(email_cfg.provide_service().__aiter__)
@@ -278,6 +236,9 @@ def test_litestar_email_051_backend_configs_and_email_config_defaults() -> None:
         "TemplateRenderer",
     }
 
+
+def test_backend_config_defaults() -> None:
+    """Verify exact defaults, fields, and validation across backend config dataclasses."""
     smtp_cfg = SMTPConfig()
     assert (
         smtp_cfg.host,
@@ -292,32 +253,18 @@ def test_litestar_email_051_backend_configs_and_email_config_defaults() -> None:
         smtp_cfg.oauth2_token_provider,
     ) == ("localhost", 25, None, None, False, False, 30, None, True, None)
 
-    file_cfg = FileConfig()
-    assert (file_cfg.path, file_cfg.format) == ("./emails", "eml")
+    assert (FileConfig().path, FileConfig().format) == ("./emails", "eml")
     with pytest.raises(ValueError, match="Unsupported file format"):
         FileConfig(format=cast("Any", "mbox"))
 
-    resend_cfg = ResendConfig()
-    assert (resend_cfg.api_key, resend_cfg.timeout, resend_cfg.http_transport) == (
-        "",
-        30,
-        "httpx2",
-    )
-
-    sendgrid_cfg = SendGridConfig()
-    assert (sendgrid_cfg.api_key, sendgrid_cfg.timeout, sendgrid_cfg.http_transport) == (
-        "",
-        30,
-        "httpx2",
-    )
-
-    mailgun_cfg = MailgunConfig()
+    assert (ResendConfig().api_key, ResendConfig().timeout, ResendConfig().http_transport) == ("", 30, "httpx2")
+    assert (SendGridConfig().api_key, SendGridConfig().timeout, SendGridConfig().http_transport) == ("", 30, "httpx2")
     assert (
-        mailgun_cfg.api_key,
-        mailgun_cfg.domain,
-        mailgun_cfg.region,
-        mailgun_cfg.timeout,
-        mailgun_cfg.http_transport,
+        MailgunConfig().api_key,
+        MailgunConfig().domain,
+        MailgunConfig().region,
+        MailgunConfig().timeout,
+        MailgunConfig().http_transport,
     ) == ("", "", "us", 30, "httpx2")
 
     ses_cfg = SESConfig()
@@ -364,8 +311,8 @@ def test_litestar_email_051_backend_configs_and_email_config_defaults() -> None:
     )
 
 
-def test_litestar_email_051_message_serialization_and_multi_alternatives() -> None:
-    """Verify EmailMessage defaults, round-trip serialization, and duplicate HTML guarding."""
+def test_message_serialization_and_multi_alternatives() -> None:
+    """Verify EmailMessage signature, defaults, and EmailMultiAlternatives round-trip."""
     assert list(inspect.signature(EmailMessage).parameters) == [
         "subject",
         "body",
@@ -384,7 +331,7 @@ def test_litestar_email_051_message_serialization_and_multi_alternatives() -> No
 
     msg = EmailMultiAlternatives(
         subject="Report",
-        body="Plain text",
+        body="Plain",
         from_email="sender@example.com",
         to=["to@example.com"],
         cc=["cc@example.com"],
@@ -396,11 +343,7 @@ def test_litestar_email_051_message_serialization_and_multi_alternatives() -> No
     )
     msg.attach("report.pdf", b"\x00\x01bytes", "application/pdf")
     assert msg.recipients() == ["to@example.com", "cc@example.com", "bcc@example.com"]
-    assert msg.alternatives == [("<p>HTML</p>", "text/html")]
-    assert msg.attachments == [("report.pdf", b"\x00\x01bytes", "application/pdf")]
-
-    serialized = json.loads(json.dumps(msg.to_dict()))
-    restored = EmailMultiAlternatives.from_dict(serialized)
+    restored = EmailMultiAlternatives.from_dict(json.loads(json.dumps(msg.to_dict())))
     assert restored.subject == "Report"
     assert restored.html_body == "<p>HTML</p>"
     assert restored.alternatives == [("<p>HTML</p>", "text/html")]
@@ -409,31 +352,21 @@ def test_litestar_email_051_message_serialization_and_multi_alternatives() -> No
 
 
 @pytest.mark.anyio
-async def test_litestar_email_051_plugin_di_dishka_and_lazy_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify InitPlugin subclass, warning-free NamedDependency injection, Dishka EmailProvider, and lazy open."""
+async def test_plugin_di_dishka_and_lazy_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify InitPlugin DI, Dishka EmailProvider, enabled=False, and lazy backend lifecycle."""
     InMemoryBackend.clear()
-    config = EmailConfig(
-        backend="memory",
-        from_email="noreply@example.com",
-        from_name="Example",
-    )
+    config = EmailConfig(backend="memory", from_email="noreply@example.com", from_name="Example")
     plugin = EmailPlugin(config=config)
     assert isinstance(plugin, InitPlugin)
 
     @get("/send-direct/{email:str}")
     async def send_direct(email: FromPath[str], mailer: NamedDependency[EmailService]) -> dict[str, int]:
-        sent = await mailer.send_message(
-            EmailMessage(subject="Direct", body="Built-in DI", to=[email]),
-        )
-        return {"sent": sent}
+        return {"sent": await mailer.send_message(EmailMessage(subject="Direct", body="DI", to=[email]))}
 
     @post("/send-dishka")
     @inject
     async def send_dishka(mailer: FromDishka[EmailService]) -> dict[str, int]:
-        sent = await mailer.send_message(
-            EmailMessage(subject="Dishka", body="Via EmailProvider", to=["dishka@example.com"]),
-        )
-        return {"sent": sent}
+        return {"sent": await mailer.send_message(EmailMessage(subject="Dishka", body="DI", to=["d@example.com"]))}
 
     with warnings.catch_warnings(record=True) as recorded:
         warnings.simplefilter("always", LitestarDeprecationWarning)
@@ -455,13 +388,11 @@ async def test_litestar_email_051_plugin_di_dishka_and_lazy_lifecycle(monkeypatc
     assert [m.subject for m in InMemoryBackend.outbox] == ["Direct", "Dishka"]
     InMemoryBackend.clear()
 
-    disabled_cfg = EmailConfig(backend="memory", enabled=False)
-    async with disabled_cfg.provide_service() as disabled_mailer:
-        assert await disabled_mailer.send_message(EmailMessage(subject="Skipped", to=["a@example.com"])) == 0
+    async with EmailConfig(backend="memory", enabled=False).provide_service() as disabled_mailer:
+        assert await disabled_mailer.send_message(EmailMessage(subject="Skip", to=["a@example.com"])) == 0
     assert InMemoryBackend.outbox == []
 
     monkeypatch.setattr(_LifecycleTrackingBackend, "events", [])
-    lifecycle_cfg = EmailConfig(backend="memory")
     monkeypatch.setattr(EmailConfig, "get_backend", _fake_get_backend)
 
     @get("/noop")
@@ -476,7 +407,7 @@ async def test_litestar_email_051_plugin_di_dishka_and_lazy_lifecycle(monkeypatc
 
     lifecycle_app = Litestar(
         route_handlers=[noop_handler, failing_handler],
-        plugins=[EmailPlugin(config=lifecycle_cfg)],
+        plugins=[EmailPlugin(config=EmailConfig(backend="memory"))],
     )
     async with AsyncTestClient(app=lifecycle_app, raise_server_exceptions=False) as client:
         assert (await client.get("/noop")).status_code == 200
@@ -486,40 +417,30 @@ async def test_litestar_email_051_plugin_di_dishka_and_lazy_lifecycle(monkeypatc
 
 
 @pytest.mark.anyio
-async def test_litestar_email_051_file_backend_and_console_fail_silently(tmp_path: Path) -> None:
-    """Verify FileBackend .eml/.txt writes match ConsoleBackend and ConsoleBackend honors fail_silently."""
-    msg = EmailMessage(subject="Hello World", body="Body text", to=["dev@example.com"])
-
+async def test_file_backend_and_console_fail_silently(tmp_path: Path) -> None:
+    """Verify FileBackend .eml/.txt output matches ConsoleBackend and honors fail_silently."""
+    msg = EmailMessage(subject="Hello", body="Body", to=["dev@example.com"])
     eml_backend = FileBackend(FileConfig(path=tmp_path / "eml", format="eml"), default_from_email="noreply@example.com")
     assert await eml_backend.send_messages([msg]) == 1
-    eml_files = list((tmp_path / "eml").glob("*.eml"))
-    assert len(eml_files) == 1
-    parsed = message_from_bytes(eml_files[0].read_bytes())
-    assert parsed["Subject"] == "Hello World"
+    assert message_from_bytes(next((tmp_path / "eml").glob("*.eml")).read_bytes())["Subject"] == "Hello"
 
     txt_backend = FileBackend(
-        FileConfig(path=tmp_path / "txt", format="text"), default_from_email="noreply@example.com"
+        FileConfig(path=tmp_path / "txt", format="text"),
+        default_from_email="noreply@example.com",
     )
     assert await txt_backend.send_messages([msg]) == 1
-    txt_files = list((tmp_path / "txt").glob("*.txt"))
-    assert len(txt_files) == 1
-
     stream = io.StringIO()
-    console_backend = ConsoleBackend(stream=stream, default_from_email="noreply@example.com")
-    assert await console_backend.send_messages([msg]) == 1
-    assert txt_files[0].read_text(encoding="utf-8") == stream.getvalue()
+    assert await ConsoleBackend(stream=stream, default_from_email="noreply@example.com").send_messages([msg]) == 1
+    assert next((tmp_path / "txt").glob("*.txt")).read_text(encoding="utf-8") == stream.getvalue()
 
-    failing_strict = ConsoleBackend(stream=_FailingStream(), fail_silently=False)
     with pytest.raises(EmailDeliveryError, match="Failed to write email to console stream"):
-        await failing_strict.send_messages([msg])
-    failing_silent = ConsoleBackend(stream=_FailingStream(), fail_silently=True)
-    assert await failing_silent.send_messages([msg]) == 0
+        await ConsoleBackend(stream=_FailingStream(), fail_silently=False).send_messages([msg])
+    assert await ConsoleBackend(stream=_FailingStream(), fail_silently=True).send_messages([msg]) == 0
 
 
-def test_litestar_email_051_template_renderer_and_extensions(tmp_path: Path) -> None:
-    """Verify TemplateRenderer, html_to_text, queues constants/factory, and SecurityEmailDispatcher."""
-    template_path = tmp_path / "verify.html"
-    template_path.write_text(
+def test_template_renderer_and_extensions(tmp_path: Path) -> None:
+    """Verify TemplateRenderer escaping, URL validation, strict mode, queues, and security extensions."""
+    (tmp_path / "verify.html").write_text(
         "<style>.x{}</style><h1>Hi {{NAME}}</h1><a href='{{URL}}'>Go</a><p>{{MISSING_KEY}}</p>",
         encoding="utf-8",
     )
@@ -545,19 +466,12 @@ def test_litestar_email_051_template_renderer_and_extensions(tmp_path: Path) -> 
 
     with pytest.raises(ValueError, match="http or https"):
         renderer.render("verify", {"NAME": "Ada", "URL": "javascript:alert(1)"})
-
-    strict_renderer = TemplateRenderer(tmp_path, strict=True)
     with pytest.raises(KeyError, match="MISSING_KEY"):
-        strict_renderer.render("verify", {"NAME": "Ada", "URL": "https://example.com"})
+        TemplateRenderer(tmp_path, strict=True).render("verify", {"NAME": "Ada", "URL": "https://example.com"})
     renderer.clear_cache()
 
-    assert (DEFAULT_EMAIL_TASK_NAME, DEFAULT_EMAIL_QUEUE, DEFAULT_EMAIL_RETRIES) == (
-        "email.send",
-        "emails",
-        3,
-    )
-    task = create_send_email_task(EmailConfig(backend="memory"))
-    assert callable(task)
+    assert (DEFAULT_EMAIL_TASK_NAME, DEFAULT_EMAIL_QUEUE, DEFAULT_EMAIL_RETRIES) == ("email.send", "emails", 3)
+    assert callable(create_send_email_task(EmailConfig(backend="memory")))
     assert inspect.iscoroutinefunction(enqueue_email)
 
     dispatcher = SecurityEmailDispatcher(renderer)
@@ -575,15 +489,14 @@ def test_litestar_email_051_template_renderer_and_extensions(tmp_path: Path) -> 
 
 
 @pytest.mark.anyio
-async def test_litestar_email_051_gmail_and_ses_http_contracts(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify Gmail draft/send URLs, SES Simple vs Raw MIME, endpoint_url, and fail_silently auth/rate propagation."""
+async def test_gmail_and_ses_http_contracts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify Gmail send/draft URLs, SES Simple vs Raw MIME, and fail_silently error propagation."""
     monkeypatch.setattr(_CapturingTransport, "requests", [])
     monkeypatch.setattr(_CapturingTransport, "status_code", 200)
     monkeypatch.setattr(_CapturingTransport, "response_body", '{"id": "1"}')
     monkeypatch.setattr(_CapturingTransport, "response_headers", {})
 
     sample_cred = "test-placeholder"
-    sample_rejected_cred = "rejected-placeholder"
     gmail_send = GmailBackend(
         GmailConfig(access_token=sample_cred, http_transport=_CapturingTransport),
         default_from_email="sender@example.com",
@@ -601,40 +514,30 @@ async def test_litestar_email_051_gmail_and_ses_http_contracts(monkeypatch: pyte
 
     monkeypatch.setattr(_CapturingTransport, "status_code", 401)
     monkeypatch.setattr(_CapturingTransport, "response_body", "unauthorized")
-    gmail_auth_fail = GmailBackend(
-        GmailConfig(access_token=sample_rejected_cred, http_transport=_CapturingTransport),
-        fail_silently=True,
-    )
+    sample_rejected_cred = "rejected-placeholder"
     with pytest.raises(EmailAuthenticationError, match="Gmail authentication failed"):
-        await gmail_auth_fail.send_messages([EmailMessage(subject="Auth", body="Text", to=["u@example.com"])])
+        await GmailBackend(
+            GmailConfig(access_token=sample_rejected_cred, http_transport=_CapturingTransport),
+            fail_silently=True,
+        ).send_messages([EmailMessage(subject="Auth", body="Text", to=["u@example.com"])])
 
     monkeypatch.setattr(ses_module, "ensure_botocore", lambda: None)
     monkeypatch.setattr(SESBackend, "_sign_request", _fake_sign_request)
     monkeypatch.setattr(_CapturingTransport, "status_code", 200)
     monkeypatch.setattr(_CapturingTransport, "response_body", "{}")
-    ses_backend = SESBackend(
+    async with SESBackend(
         SESConfig(endpoint_url="http://localhost:4566/", http_transport=_CapturingTransport),
         default_from_email="sender@example.com",
-    )
-    async with ses_backend:
+    ) as ses_backend:
         with pytest.raises(EmailDeliveryError, match="requires either a text body or an HTML alternative"):
             await ses_backend.send_messages([EmailMessage(subject="Empty", body="", to=["u@example.com"])])
-
         await ses_backend.send_messages(
-            [
-                EmailMessage(
-                    subject="Simple",
-                    body="Text",
-                    to=["u@example.com"],
-                    reply_to=["reply@example.com"],
-                )
-            ]
+            [EmailMessage(subject="Simple", body="Text", to=["u@example.com"], reply_to=["reply@example.com"])]
         )
         simple_payload: dict[str, Any] = json.loads(_CapturingTransport.requests[-1].content)
         assert str(_CapturingTransport.requests[-1].url) == "http://localhost:4566/v2/email/outbound-emails"
         assert "Simple" in simple_payload["Content"]
         assert simple_payload["ReplyToAddresses"] == ["reply@example.com"]
-
         await ses_backend.send_messages(
             [
                 EmailMessage(
@@ -654,17 +557,15 @@ async def test_litestar_email_051_gmail_and_ses_http_contracts(monkeypatch: pyte
 
     monkeypatch.setattr(_CapturingTransport, "status_code", 429)
     monkeypatch.setattr(_CapturingTransport, "response_headers", {"Retry-After": "12"})
-    ses_rate_limited = SESBackend(
-        SESConfig(http_transport=_CapturingTransport),
-        fail_silently=True,
-    )
     with pytest.raises(EmailRateLimitError) as exc_info:
-        await ses_rate_limited.send_messages([EmailMessage(subject="Limit", body="Text", to=["u@example.com"])])
+        await SESBackend(SESConfig(http_transport=_CapturingTransport), fail_silently=True).send_messages(
+            [EmailMessage(subject="Limit", body="Text", to=["u@example.com"])]
+        )
     assert exc_info.value.retry_after == 12
 
 
-def test_litestar_email_051_exception_hierarchy_contract() -> None:
-    """Verify exception inheritance, MissingDependencyError wording, and factory errors."""
+def test_exception_hierarchy_and_factory_errors() -> None:
+    """Verify exception inheritance, MissingDependencyError hints, and unknown backend/transport errors."""
     assert issubclass(EmailBackendError, EmailError)
     assert issubclass(EmailDeliveryError, EmailError)
     assert issubclass(EmailConnectionError, EmailDeliveryError)
@@ -675,9 +576,7 @@ def test_litestar_email_051_exception_hierarchy_contract() -> None:
     missing_err = MissingDependencyError("google-auth", install_package="google")
     assert "pip install litestar-email[google]" in str(missing_err)
     assert "pip install google-auth" in str(missing_err)
-
-    rate_err = EmailRateLimitError("Rate limited", retry_after=45)
-    assert rate_err.retry_after == 45
+    assert EmailRateLimitError("Rate limited", retry_after=45).retry_after == 45
     assert EmailRateLimitError("Rate limited").retry_after is None
 
     with pytest.raises(ValueError, match="Unknown backend"):

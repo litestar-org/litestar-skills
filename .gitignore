@@ -20,6 +20,7 @@ venv/
 node_modules/
 dist/
 build/
+docs/_build/
 
 # IDE / OS
 .DS_Store
