@@ -1,6 +1,7 @@
 ---
 name: msgspec
 description: "Model, validate, and serialize typed payloads with msgspec Struct, Meta, codecs, and tagged unions. Use when editing msgspec schemas, hooks, convert(), or MsgspecDTO. Don't use for Pydantic or ORM models."
+license: MIT
 user-invocable: false
 disable-slash-command: true
 ---

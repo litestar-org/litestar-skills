@@ -1,6 +1,7 @@
 ---
 name: litestar-vite
 description: "Integrates Vite, Inertia.js, islands, Tauri v2, and TypeScript codegen with Litestar. Use when configuring VitePlugin, ViteConfig, vite.config.ts, routes.ts, or Inertia routes. Don't use for plain Vite or server-only HTMX."
+license: MIT
 user-invocable: false
 disable-slash-command: true
 ---

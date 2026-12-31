@@ -53,6 +53,7 @@ html_theme_options = {
     "accent_color": "amber",
     "light_logo": "_static/logo.svg",
     "dark_logo": "_static/logo.svg",
+    "og_image_url": "https://litestar-org.github.io/litestar-skills/_static/social-preview.png",
     "github_url": "https://github.com/litestar-org/litestar-skills",
     "show_ai_links": False,
     "hide_breadcrumbs": True,

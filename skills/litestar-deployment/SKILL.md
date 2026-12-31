@@ -1,6 +1,7 @@
 ---
 name: litestar-deployment
 description: "Package and deploy Litestar apps with uv_build, hatchling, PyApp, scie-jump, Docker, Cloud Run, GKE, Railway, or systemd. Use when building wheels or running apps in prod. Don't use for Vite config or Granian flag tuning."
+license: MIT
 user-invocable: false
 disable-slash-command: true
 ---

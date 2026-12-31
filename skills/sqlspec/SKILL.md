@@ -1,6 +1,7 @@
 ---
 name: sqlspec
 description: "Type-safe SQL query mapper for Python with 27 adapters, builder, SQLFileLoader, Arrow, migrations, and plugins. Use when writing sqlspec queries, filters, or services. Don't use for SQLAlchemy ORM."
+license: MIT
 user-invocable: false
 disable-slash-command: true
 ---

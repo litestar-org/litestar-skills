@@ -1,6 +1,7 @@
 ---
 name: litestar-htmx
 description: "Handle HTMX requests and emit typed HX-* responses in Litestar. Use when wiring HTMXPlugin, HTMXRequest, HTMXTemplate, HXLocation, or TriggerEvent. Don't use for client-only HTMX helpers owned by litestar-vite."
+license: MIT
 user-invocable: false
 disable-slash-command: true
 ---

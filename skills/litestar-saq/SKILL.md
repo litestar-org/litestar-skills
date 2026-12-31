@@ -1,6 +1,7 @@
 ---
 name: litestar-saq
 description: "Run SAQ background jobs, cron schedules, and the admin UI in Litestar. Use when configuring SAQPlugin, QueueConfig, TaskQueues, CronJob, or litestar workers run. Don't use for litestar-queues, Celery, RQ, or Dramatiq."
+license: MIT
 user-invocable: false
 disable-slash-command: true
 ---

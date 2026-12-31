@@ -1,6 +1,7 @@
 ---
 name: pytest-databases
 description: "Provide clientless Docker, Podman, and embedded database, cache, email, S3, and cloud-emulator pytest fixtures. Use when integrating pytest_databases or xdist worker isolation. Don't use for mocked DB clients."
+license: MIT
 user-invocable: false
 disable-slash-command: true
 ---

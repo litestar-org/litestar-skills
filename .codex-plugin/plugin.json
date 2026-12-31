@@ -6,20 +6,37 @@
     "name": "Cody Fincher",
     "email": "cofin@litestar.dev"
   },
-  "homepage": "https://github.com/litestar-org/litestar-skills",
+  "homepage": "https://litestar-org.github.io/litestar-skills/",
   "repository": "https://github.com/litestar-org/litestar-skills",
   "license": "MIT",
-  "keywords": ["litestar", "skills", "agent", "ai", "sqlspec", "advanced-alchemy"],
+  "keywords": [
+    "litestar",
+    "skills",
+    "agent",
+    "ai",
+    "sqlspec",
+    "advanced-alchemy",
+    "msgspec",
+    "granian",
+    "queues",
+    "saq",
+    "security",
+    "vite",
+    "mcp"
+  ],
   "skills": "./skills/",
   "interface": {
     "displayName": "Litestar",
     "shortDescription": "First-party Litestar framework skills: handlers, DTOs, DI, plugins, MCP, SAQ, Granian, SQLSpec, Advanced Alchemy",
     "category": "Development",
     "capabilities": ["Read", "Write"],
+    "websiteURL": "https://litestar-org.github.io/litestar-skills/",
+    "logo": "./assets/logo.svg",
+    "brandColor": "#EDB641",
     "defaultPrompt": [
-      "Expose this SQLAlchemy model as a Litestar Controller with full CRUD routes",
-      "Serve an AI model from Litestar with streaming responses, batching, and background workers using litestar-queues or SAQ",
-      "Implement JWT auth with refresh tokens, rotation, and secure cookie storage"
+      "Build a Litestar controller with DTOs, DI, and async service pagination",
+      "Configure SQLSpec or Advanced Alchemy with pytest-databases integration tests",
+      "Add background workers with litestar-queues or SAQ and protect routes with litestar-security"
     ]
   }
 }

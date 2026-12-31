@@ -155,6 +155,7 @@ def test_skill_validation_enforces_size_flags_description_and_refs(tmp_path: Pat
     assert any("Don't use for" in err for err in errors)
     assert any("description length" in err for err in errors)
     assert any("forbidden phrase 'Auto-activate'" in err for err in errors)
+    assert any("license: MIT" in err for err in errors)
     assert any("user-invocable: false" in err for err in errors)
     assert any("disable-slash-command: true" in err for err in errors)
     assert any("references/ must be flat" in err for err in errors)
@@ -187,12 +188,12 @@ def test_anti_sprawl_and_cross_skill_links(tmp_path: Path) -> None:
     other_skill.mkdir(parents=True)
     (other_skill / "SKILL.md").write_text(
         '---\nname: other\ndescription: "Other. Use when testing. Don\'t use for prod."\n'
-        "user-invocable: false\ndisable-slash-command: true\n---\n\n# Other\n",
+        "license: MIT\nuser-invocable: false\ndisable-slash-command: true\n---\n\n# Other\n",
         encoding="utf-8",
     )
     (tmp_path / "skills" / "litestar" / "SKILL.md").write_text(
         '---\nname: litestar\ndescription: "Core. Use when testing. Don\'t use for prod."\n'
-        "user-invocable: false\ndisable-slash-command: true\n---\n\n"
+        "license: MIT\nuser-invocable: false\ndisable-slash-command: true\n---\n\n"
         "See [other](../other/SKILL.md).\n",
         encoding="utf-8",
     )
@@ -304,6 +305,7 @@ def _write_minimal_repo(root: Path, version: str = "0.19.0") -> None:
                 "name": PLUGIN_ID,
                 "displayName": "Litestar",
                 "version": version,
+                "category": "development",
                 "description": "Litestar skills",
             }
         ),
@@ -342,7 +344,7 @@ def _write_minimal_repo(root: Path, version: str = "0.19.0") -> None:
     (skill_dir / "SKILL.md").write_text(
         '---\nname: litestar\ndescription: "Builds Litestar apps. Use when writing Litestar routes. '
         "Don't use for FastAPI.\"\n"
-        "user-invocable: false\ndisable-slash-command: true\n---\n\n# Litestar\n",
+        "license: MIT\nuser-invocable: false\ndisable-slash-command: true\n---\n\n# Litestar\n",
         encoding="utf-8",
     )
     (root / "agents").mkdir(parents=True)

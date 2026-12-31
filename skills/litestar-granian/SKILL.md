@@ -1,6 +1,7 @@
 ---
 name: litestar-granian
 description: "Configures litestar-granian and Granian 3.0 ASGI servers, CLI flags, logging bridge, static offload, and worker lifecycle. Use when running Litestar with GranianPlugin or Granian. Don't use for non-Granian or WSGI-only servers."
+license: MIT
 user-invocable: false
 disable-slash-command: true
 ---

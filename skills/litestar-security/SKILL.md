@@ -1,6 +1,7 @@
 ---
 name: litestar-security
 description: "Authenticate and authorize Litestar apps with policies, guards, local auth, OAuth/Apple, IAP, API keys, JWTs, and opaque bearer tokens. Use when configuring SecurityPlugin or SecurityConfig. Don't use for basic Litestar Guards."
+license: MIT
 user-invocable: false
 disable-slash-command: true
 ---

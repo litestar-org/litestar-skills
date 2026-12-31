@@ -1,6 +1,7 @@
 ---
 name: litestar-queues
 description: "Durable Litestar task queue, worker, schedule, and event runtime. Use when configuring QueuePlugin, @task, QueueService, persistent backends, or cloud/broker execution. Don't use for litestar-saq, Celery, or Dramatiq."
+license: MIT
 user-invocable: false
 disable-slash-command: true
 ---

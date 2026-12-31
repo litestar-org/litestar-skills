@@ -10,6 +10,7 @@ Every skill lives at `skills/<name>/SKILL.md` with optional flat reference files
 | --- | --- |
 | `name` | Kebab-case, matches directory name, 64 characters or fewer |
 | `description` | Single-line quoted string, 240 characters or fewer. State what it does, include `Use when`, end with `Don't use for` |
+| `license` | Set `license: MIT` |
 | Slash flags | Include both `user-invocable: false` and `disable-slash-command: true` |
 | `SKILL.md` size | Strictly under 7,500 bytes |
 | Reference files | Flat under `references/`, each 12,000 bytes or fewer, every file linked from `SKILL.md` |

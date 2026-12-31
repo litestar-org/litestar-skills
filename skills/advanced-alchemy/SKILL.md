@@ -1,6 +1,7 @@
 ---
 name: advanced-alchemy
 description: "Service, repository, model, filter, migration, cache, routing, and storage patterns for Advanced Alchemy (1.12; 1.13.0rc1 prerelease). Use when building SQLAlchemy 2.0+ ORM apps. Don't use for raw SQL pipelines; use sqlspec."
+license: MIT
 user-invocable: false
 disable-slash-command: true
 ---

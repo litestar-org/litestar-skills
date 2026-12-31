@@ -1,6 +1,7 @@
 ---
 name: litestar-mcp
 description: "Expose Litestar routes as MCP tools, resources, prompts, skills, and A2UI surfaces, plus A2A 0.3/1.0, ACP, and agent runtimes. Use when integrating litestar_mcp, mcp_tool=, or stdio MCP. Don't use for non-Litestar MCP SDK servers."
+license: MIT
 user-invocable: false
 disable-slash-command: true
 ---

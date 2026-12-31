@@ -51,6 +51,7 @@ ALLOWED_ANTIGRAVITY_PLUGIN_KEYS: frozenset[str] = frozenset(
     {
         "$schema",
         "author",
+        "category",
         "description",
         "disabled",
         "displayName",
@@ -411,6 +412,8 @@ def validate_skills(repo_root: Path, errors: list[str]) -> None:
                 if forbidden.lower() in desc.lower():
                     errors.append(f"{skill_md}: description contains forbidden phrase {forbidden!r}")
 
+        if fm.get("license") != "MIT":
+            errors.append(f"{skill_md}: must set 'license: MIT'")
         if fm.get("user-invocable") != "false":
             errors.append(f"{skill_md}: must set 'user-invocable: false'")
         if fm.get("disable-slash-command") != "true":
@@ -626,6 +629,11 @@ def _validate_codex_manifests(repo_root: Path, expected_version: str, errors: li
             errors.append(".codex-plugin/plugin.json skills must be './skills/'")
         if "hooks" in codex_plugin:
             errors.append(".codex-plugin/plugin.json must not declare 'hooks'")
+        interface = codex_plugin.get("interface")
+        if _is_str_dict(interface):
+            codex_logo = interface.get("logo")
+            if isinstance(codex_logo, str):
+                _validate_logo_path(repo_root, ".codex-plugin/plugin.json", codex_logo, errors)
 
     agents_mp = _load_json(repo_root / ".agents" / "plugins" / "marketplace.json", errors)
     if agents_mp is not None:
