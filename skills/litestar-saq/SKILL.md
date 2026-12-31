@@ -20,7 +20,7 @@ disable-slash-command: true
 - Leave `SAQConfig(enable_otel=None)` to auto-detect `OpenTelemetryPlugin` in `app_config.plugins` during `on_app_init()`, or set `enable_otel=True` when `OpenTelemetryPlugin` is absent or calling `SAQPlugin.get_workers()` directly.
 - Inject `TaskQueues` via `NamedDependency[TaskQueues]` (default key `"task_queues"`), handle `job is None` on duplicate `key=` enqueues, and commit app DB transactions immediately after enqueueing because SAQ uses its own pool and can dequeue before `before_send` autocommits.
 - Pair `heartbeat >= 60` with `@monitored_job()` for long-running jobs (`HeartbeatManager` flushes every `30.0`s by default; configurable via `enable_heartbeat_manager` and `heartbeat_flush_interval` on `QueueConfig`).
-- Protect `web_enabled=True` with `web_guards=[...]`. When `queues_dependency_key` is customized alongside `web_enabled=True`, `SAQPlugin` scopes `task_queues` to `SAQController` via a `Router` to avoid colliding with app-level DI.
+- Protect `web_enabled=True` with `web_guards=[...]`. When `queues_dependency_key` is customized alongside `web_enabled=True`, `SAQPlugin` scopes `task_queues` to `SAQController` via a `Router` to avoid colliding with app-level DI. The `queue_detail` endpoint (`GET {web_path}/api/queues/{queue_id}`) paginates jobs with `FromQuery` parameters `offset` (default `0`) and `limit` (default `10`).
 - Set `shutdown_grace_period_s` and `cancellation_hard_deadline_s` on long-running queues, and use `litestar --app app:app workers run [--workers N] [--queues name]` (there is no `--process` flag).
 
 ## Install & Key Options

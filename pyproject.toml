@@ -65,8 +65,9 @@ validation = [
 
 [dependency-groups]
 docs = [
+  "docutils>=0.20,<0.23",
   "shibuya>=2026.7.12",
-  "sphinx>=8.0",
+  "sphinx>=8.0,<9.1",
   "sphinx-copybutton>=0.5.2",
 ]
 
@@ -75,6 +76,7 @@ litestar = "tools.packs:get_packs_dir"
 
 [project.urls]
 Homepage = "https://github.com/litestar-org/litestar-skills"
+Documentation = "https://litestar-org.github.io/litestar-skills/"
 Repository = "https://github.com/litestar-org/litestar-skills"
 Issues = "https://github.com/litestar-org/litestar-skills/issues"
 
