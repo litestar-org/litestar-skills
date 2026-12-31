@@ -1,6 +1,7 @@
 ---
 name: litestar
 description: "Litestar 2.25 core apps: routes, DTOs, DI, guards, middleware, plugins, channels, testing, and review. Use when building, testing, or reviewing Litestar apps. Don't use for standalone libs (sqlspec, advanced-alchemy, msgspec)."
+license: MIT
 user-invocable: false
 disable-slash-command: true
 ---

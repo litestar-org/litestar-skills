@@ -12,7 +12,7 @@ license = { text = "MIT" }
 authors = [
   { name = "Cody Fincher", email = "cofin@litestar.dev" },
 ]
-keywords = ["litestar", "skills", "agent", "ai", "claude", "antigravity", "codex", "opencode"]
+keywords = ["litestar", "skills", "agent-skills", "agent", "ai", "claude", "antigravity", "codex", "opencode"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Intended Audience :: Developers",
@@ -75,7 +75,7 @@ docs = [
 litestar = "tools.packs:get_packs_dir"
 
 [project.urls]
-Homepage = "https://github.com/litestar-org/litestar-skills"
+Homepage = "https://litestar-org.github.io/litestar-skills/"
 Documentation = "https://litestar-org.github.io/litestar-skills/"
 Repository = "https://github.com/litestar-org/litestar-skills"
 Issues = "https://github.com/litestar-org/litestar-skills/issues"

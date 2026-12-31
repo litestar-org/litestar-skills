@@ -7,9 +7,27 @@
     "name": "Cody Fincher",
     "email": "cofin@litestar.dev"
   },
-  "homepage": "https://github.com/litestar-org/litestar-skills",
+  "homepage": "https://litestar-org.github.io/litestar-skills/",
   "repository": "https://github.com/litestar-org/litestar-skills",
   "license": "MIT",
+  "category": "development",
+  "keywords": [
+    "litestar",
+    "python",
+    "agent-skills",
+    "sqlspec",
+    "advanced-alchemy",
+    "msgspec",
+    "granian",
+    "mcp",
+    "vite",
+    "htmx",
+    "queues",
+    "saq",
+    "security",
+    "polyfactory",
+    "pytest-databases"
+  ],
   "description": "Opinionated first-party Litestar framework skills and read-only reviewer agent.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

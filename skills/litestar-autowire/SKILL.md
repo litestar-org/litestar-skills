@@ -1,6 +1,7 @@
 ---
 name: litestar-autowire
 description: "Discover Litestar controllers, listeners, and queue tasks from domain packages with feature filtering. Use when configuring AutowirePlugin, AutowireConfig, or AutowireLoader. Don't use for manual Router wiring."
+license: MIT
 user-invocable: false
 disable-slash-command: true
 ---

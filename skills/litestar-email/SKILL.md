@@ -1,6 +1,7 @@
 ---
 name: litestar-email
 description: "Send async email in Litestar via EmailPlugin, backends, templates, and InMemoryBackend. Use when wiring SMTP, Gmail, Resend, SendGrid, Mailgun, or SES email. Don't use for marketing campaign SDKs."
+license: MIT
 user-invocable: false
 disable-slash-command: true
 ---

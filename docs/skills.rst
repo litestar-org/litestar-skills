@@ -1,3 +1,5 @@
+:description: Browse all 17 Litestar coding-agent skills and install, update, or remove them across Agent Skills, Codex, Claude Code, Antigravity, and OpenCode.
+
 Skill catalog
 =============
 

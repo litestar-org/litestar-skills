@@ -17,9 +17,27 @@
         "name": "Cody Fincher",
         "email": "cofin@litestar.dev"
       },
-      "homepage": "https://github.com/litestar-org/litestar-skills",
+      "homepage": "https://litestar-org.github.io/litestar-skills/",
       "license": "MIT",
-      "keywords": ["litestar", "skills", "sqlspec", "advanced-alchemy", "msgspec", "dishka", "granian", "saq", "vite", "mcp"],
+      "keywords": [
+        "litestar",
+        "skills",
+        "agent",
+        "ai",
+        "sqlspec",
+        "advanced-alchemy",
+        "msgspec",
+        "dishka",
+        "granian",
+        "queues",
+        "saq",
+        "security",
+        "vite",
+        "htmx",
+        "mcp",
+        "polyfactory",
+        "pytest-databases"
+      ],
       "category": "Development"
     }
   ]

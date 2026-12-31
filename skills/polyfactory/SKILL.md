@@ -1,6 +1,7 @@
 ---
 name: polyfactory
 description: "Generate typed test fixtures with polyfactory ModelFactory, DataclassFactory, MsgspecFactory, SQLAlchemyFactory, and register_fixture. Use when authoring test factories or coverage() matrices. Don't use for production seeding."
+license: MIT
 user-invocable: false
 disable-slash-command: true
 ---

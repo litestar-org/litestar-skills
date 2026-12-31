@@ -1,6 +1,7 @@
 ---
 name: litestar-docs
 description: "Configure Zensical or Sphinx docs for Litestar ecosystem packages. Use when editing zensical.toml, docs/conf.py, Shibuya, mkdocstrings, or Griffe in Litestar repos. Don't use for unrelated Sphinx sites or OpenAPI route schemas."
+license: MIT
 user-invocable: false
 disable-slash-command: true
 ---

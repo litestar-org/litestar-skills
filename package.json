@@ -18,7 +18,7 @@
   "type": "module",
   "license": "MIT",
   "author": "Cody Fincher <cofin@litestar.dev>",
-  "homepage": "https://github.com/litestar-org/litestar-skills",
+  "homepage": "https://litestar-org.github.io/litestar-skills/",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/litestar-org/litestar-skills.git"
@@ -28,13 +28,19 @@
   },
   "keywords": [
     "litestar",
+    "litestar-framework",
     "skills",
+    "agent-skills",
     "agent",
     "ai",
     "claude",
     "antigravity",
     "codex",
-    "opencode"
+    "opencode",
+    "sqlspec",
+    "advanced-alchemy",
+    "msgspec",
+    "mcp"
   ],
   "devDependencies": {
     "markdownlint-cli2": "^0.22.1"
