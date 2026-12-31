@@ -12,6 +12,11 @@ on:
         type: string
         required: false
         default: ""
+      deploy:
+        description: "Whether to upload and deploy the built site to GitHub Pages"
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   group: pages-${{ github.event_name == 'pull_request' && github.head_ref || 'release' }}
@@ -45,14 +50,14 @@ jobs:
         run: make docs
 
       - name: Upload Pages artifact
-        if: github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/release'
+        if: inputs.deploy == true || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/release'
         uses: actions/upload-pages-artifact@v3
         with:
           path: docs/_build/html
 
   deploy:
     needs: build
-    if: github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/release'
+    if: inputs.deploy == true || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/release'
     permissions:
       pages: write
       id-token: write

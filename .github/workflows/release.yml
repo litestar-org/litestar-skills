@@ -154,3 +154,4 @@ jobs:
     uses: ./.github/workflows/docs.yml
     with:
       ref: release
+      deploy: true
