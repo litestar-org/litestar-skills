@@ -189,13 +189,12 @@ class SkillCatalogDirective(SphinxDirective):
         dl = nodes.definition_list(classes=["ls-catalog"])
         for entry in entries:
             self.env.note_dependency(str(entry.path))
-            item = nodes.definition_list_item(ids=[f"skill-{entry.name}"])
-            term = nodes.term()
+            item = nodes.definition_list_item()
+            term = nodes.term(ids=[f"skill-{entry.name}"])
             ref = nodes.reference(
                 "",
                 "",
                 refuri=f"{GITHUB_SKILLS_BASE}/{entry.name}/SKILL.md",
-                classes=["ls-catalog-link"],
             )
             ref += nodes.literal(text=entry.name)
             term += ref

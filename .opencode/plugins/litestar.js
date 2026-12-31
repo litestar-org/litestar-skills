@@ -4,6 +4,36 @@ import { fileURLToPath } from "node:url";
 
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
+function stripMatchingQuotes(value) {
+  if (value.length >= 2) {
+    const first = value[0];
+    const last = value[value.length - 1];
+    if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
+      return value.slice(1, -1);
+    }
+  }
+  return value;
+}
+
+function stripUnquotedComment(value) {
+  let quote = null;
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i];
+    if (quote) {
+      if (ch === "\\" && quote === '"') {
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "#" && (i === 0 || /\s/.test(value[i - 1]))) {
+      return value.slice(0, i).trim();
+    }
+  }
+  return value.trim();
+}
+
 function parseFrontmatter(markdown) {
   const normalized = String(markdown || "").replace(/\r\n/g, "\n");
   const match = normalized.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
@@ -14,20 +44,20 @@ function parseFrontmatter(markdown) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
     if (trimmed.startsWith("- ") && currentListKey) {
-      let item = trimmed.slice(2).trim().replace(/^["']|["']$/g, "");
+      const item = stripMatchingQuotes(stripUnquotedComment(trimmed.slice(2).trim()));
       if (Array.isArray(data[currentListKey])) data[currentListKey].push(item);
       continue;
     }
     const kv = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
     if (!kv) continue;
-    const val = kv[2].replace(/\s+#.*$/, "").trim();
+    const val = stripUnquotedComment(kv[2]);
     if (!val) {
       data[kv[1]] = [];
       currentListKey = kv[1];
       continue;
     }
     currentListKey = null;
-    const unquoted = val.replace(/^["']|["']$/g, "");
+    const unquoted = stripMatchingQuotes(val);
     if (unquoted === "true") data[kv[1]] = true;
     else if (unquoted === "false") data[kv[1]] = false;
     else if (unquoted === "null") data[kv[1]] = null;
@@ -47,12 +77,10 @@ function loadSkills(pluginRoot = PLUGIN_ROOT) {
     const raw = readFileSync(skillPath, "utf8").replace(/\r\n/g, "\n");
     const { data, body } = parseFrontmatter(raw);
     const name = String(data.name || entry.name);
-    const autoinvoke = data["disable-model-invocation"] === true ? false : undefined;
     skills.push({
       id: name,
       name,
       ...(data.description ? { description: String(data.description) } : {}),
-      ...(autoinvoke === false ? { autoinvoke } : {}),
       path: skillPath,
       content: body.trimStart(),
     });
@@ -80,23 +108,20 @@ function loadSubagents(pluginRoot = PLUGIN_ROOT) {
 }
 
 function buildReviewerPermissions() {
-  const denyAllShell =
-    process.env.LITESTAR_REVIEWER_DENY_SHELL === "1" || process.env.LITESTAR_REVIEWER_DENY_SHELL === "true";
-  const rules = [
+  return [
     { action: "edit", resource: "*", effect: "deny" },
     { action: "webfetch", resource: "*", effect: "deny" },
     { action: "websearch", resource: "*", effect: "deny" },
     { action: "shell", resource: "*", effect: "deny" },
+    { action: "shell", resource: "git diff*", effect: "allow" },
+    { action: "shell", resource: "git status*", effect: "allow" },
+    { action: "shell", resource: "git log*", effect: "allow" },
+    { action: "shell", resource: "ruff check*", effect: "allow" },
+    { action: "shell", resource: "git diff*--output*", effect: "deny" },
+    { action: "shell", resource: "git diff*--ext-diff*", effect: "deny" },
+    { action: "shell", resource: "ruff check*--fix*", effect: "deny" },
+    { action: "shell", resource: "ruff check*--add-noqa*", effect: "deny" },
   ];
-  if (!denyAllShell) {
-    rules.push(
-      { action: "shell", resource: "git diff*", effect: "allow" },
-      { action: "shell", resource: "git status*", effect: "allow" },
-      { action: "shell", resource: "git log*", effect: "allow" },
-      { action: "shell", resource: "ruff check*", effect: "allow" },
-    );
-  }
-  return rules;
 }
 
 const litestarPlugin = {

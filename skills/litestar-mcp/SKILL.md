@@ -7,7 +7,7 @@ disable-slash-command: true
 
 # litestar-mcp
 
-`litestar-mcp` exposes explicitly marked Litestar route handlers as MCP tools, resources, prompts, completions, `skill://` bundles, and A2UI v1.0 surfaces over JSON-RPC 2.0 (`2026-07-28` stateless default plus `2025-*` session compatibility), alongside A2A 0.3/1.0, ACP, and an `httpx2`-backed agent and workflow runtime.
+`litestar-mcp` exposes marked Litestar route handlers as MCP tools, resources, prompts, completions, `skill://` bundles, and A2UI v1.0 surfaces over JSON-RPC 2.0 (`2026-07-28` stateless default plus `2025-*` session compatibility). It also includes A2A 0.3/1.0, ACP, and an `httpx2`-backed agent and workflow runtime.
 
 ## Rules
 

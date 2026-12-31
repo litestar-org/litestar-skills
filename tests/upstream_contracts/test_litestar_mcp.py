@@ -1,6 +1,7 @@
 """Upstream contract tests for litestar-mcp."""
 
 import asyncio
+import importlib
 import inspect
 import time
 from collections.abc import Sequence
@@ -9,9 +10,11 @@ from types import MappingProxyType, SimpleNamespace
 from typing import Annotated, Any, cast
 
 import httpx2
+import litestar_mcp
 import msgspec
 import pytest
-from litestar import Controller, Litestar, Router, get, post
+from a2a.server.context import ServerCallContext
+from litestar import Controller, Litestar, Request, Router, get, post
 from litestar.di import Provide
 from litestar.enums import ScopeType
 from litestar.middleware import ASGIMiddleware
@@ -25,182 +28,81 @@ from litestar_mcp import (
     MCP,
     SUPPORTED_PROTOCOL_VERSIONS,
     A2AConfig,
-    A2UIConfig,
-    ACPConfig,
-    ClientGroup,
-    CodeMode,
-    CodeModeConfig,
-    CompletionRegistry,
-    CompletionResult,
-    Elicit,
     FilesystemSkillSource,
-    HeaderForwardingPolicy,
-    IntrospectionTokenVerifier,
-    JWTVerifier,
-    LegacySSEClientTransport,
-    LitestarA2A,
-    LitestarACP,
     LitestarMCP,
-    LocalProvider,
-    LoggingMiddleware,
     MCPConfig,
     MCPInputRequiredResult,
-    MCPMiddleware,
     MCPOptKeys,
     MCPRequestStateConfig,
     MCPSkillsConfig,
-    MCPStdioContext,
     MCPTaskConfig,
-    OAuthAuthConfig,
-    OAuthClientConfig,
-    OAuthClientProvider,
-    OAuthMetadataConfig,
-    OAuthProxyConfig,
-    OpenAPIImportConfig,
-    OpenAPIProvider,
-    OutboundURLPolicy,
     PromptMessage,
-    ProxyProvider,
-    RateLimitingMiddleware,
     RedisRequestStateStore,
     RequestStateRecord,
-    Resolve,
-    ResponseCachingMiddleware,
-    RetryMiddleware,
     Skill,
     SkillController,
     SkillFile,
     SkillSource,
-    StaticTokenVerifier,
-    StdioClientTransport,
-    StreamableHTTPTransport,
-    TelemetryMiddleware,
-    TimingMiddleware,
     TokenInfoVerifier,
     Tool,
-    ToolTransform,
     UISurface,
-    VersionFilter,
-    Visibility,
-    a2ui_tool_meta,
-    a2ui_tool_result,
     confirm_tool_call,
-    create_proxy,
-    export_aistudio_project,
     get_mcp_request_context,
-    load_client_group,
-    load_mcp_servers_config,
-    mcp_completion,
     mcp_prompt,
     mcp_resource,
     mcp_tool,
     prompt,
     tool,
-    validate_mcp_readiness,
 )
-from litestar_mcp.a2a import (
-    A2AA2UIConfig,
-    BoundedInMemoryTaskStore,
-    FileUriPolicy,
-    build_a2a_plugins,
-)
-from litestar_mcp.acp import (
-    ACP_PROTOCOL_VERSION,
-    ACPMCPServerPolicy,
-    ACPProxyConfig,
-    run_acp_bridge,
-    run_acp_stdio,
-    run_acp_ws_bridge,
-)
+from litestar_mcp.a2a import build_a2a_plugins
+from litestar_mcp.acp import ACP_PROTOCOL_VERSION
 from litestar_mcp.acp.cli import acp_group
 from litestar_mcp.agent import (
-    FINISH_TASK_TOOL_NAME,
     Agent,
     AgentGroup,
     AgentRuntime,
-    BufferedSessionStore,
-    ClassifierNode,
-    ContentPart,
     DynamicWorkflow,
-    FallbackModelProvider,
-    GenerationOptions,
     GoogleGenAIClient,
-    JoinNode,
-    LocalEnvironment,
     MemorySessionStore,
     MockModelClient,
-    ModelCapabilities,
     ModelDelta,
-    RequestInput,
-    RetryConfig,
-    ServiceTier,
-    ToolNode,
     TurnBudget,
     TurnRequest,
-    WorkflowContext,
     WorkflowEngine,
-    a2a_to_tools,
     agent_to_a2a,
     agent_to_mcp,
     mcp_to_tools,
-    workflow_to_mcp,
 )
 from litestar_mcp.agent import providers as agent_providers
-from litestar_mcp.agent.bridges.acp import acp_to_a2a, acp_to_tools, agent_to_acp  # pyright: ignore[reportUnknownVariableType]
+from litestar_mcp.agent.bridges.acp import acp_to_a2a  # pyright: ignore[reportUnknownVariableType]
 from litestar_mcp.agent.classifiers import (
-    Binary,
-    Choice,
     ClassifierResponse,
     GeminiDecisionsClassifier,
-    LlmClassifier,
     OpenAIDecisionsClassifier,
-    RefusalAnswer,
-    Score,
     TypesafeDecisionsClassifier,
-)
-from litestar_mcp.agent.hooks import (
-    ClassifierToolGate,
-    CompactionHook,
-    ContextFilterHook,
-    ModelConsultTool,
-    OutputScreeningHook,
-    ReflectAndRetryHook,
-    ToolCallIntegrityHook,
 )
 from litestar_mcp.agent.spec import TRANSFER_TOOL_NAME
 from litestar_mcp.core.observability import SpanManager, TelemetryConfig
 from litestar_mcp.core.schema_builder import generate_schema_for_handler
-from litestar_mcp.core.sse import MCP_SUBSCRIPTION_BROKER_CHANNEL, SubscriptionManager
 from litestar_mcp.core.tools import ToolArgumentError
 from litestar_mcp.core.typing import ASYNCAPI_INSTALLED, ASYNCAPI_OPT_KEY
+from litestar_mcp.mcp import auth as auth_module
 from litestar_mcp.mcp import skills as skills_module
-from litestar_mcp.mcp.auth import (
-    MCPOAuthMiddleware,
-    OAuthProxyService,
-    github_oauth_provider,
-    google_oauth_provider,
-    oidc_provider,
-)
 from litestar_mcp.mcp.auth import TokenInfoVerifier as AuthTokenInfoVerifier
 from litestar_mcp.mcp.cli import mcp_group
-from litestar_mcp.mcp.client import MCPStreamableHTTPClient, mcp_request_headers, prepare_mcp_request
+from litestar_mcp.mcp.client import mcp_request_headers, prepare_mcp_request
 from litestar_mcp.mcp.executor import execute_tool
-from litestar_mcp.mcp.middleware import ErrorHandlingMiddleware
-from litestar_mcp.mcp.openapi_import import import_openapi
-from litestar_mcp.mcp.providers import ScopedProvider
 from litestar_mcp.mcp.registry import infer_http_method_annotations
-from litestar_mcp.mcp.skills import SKILL_URI_PREFIX, SkillCatalog, load_skill_from_markdown
-from litestar_mcp.mcp.transports import LitestarStoreOAuthTokenStorage, MemoryOAuthTokenStorage
-from litestar_mcp.mcp.ui.aistudio import inspect_app_for_aistudio
-from litestar_mcp.mcp.ui.builder import Button, CallMcpToolAction, Card, Text, register_dual_ui_surface
-from litestar_mcp.queues import DurableWorkflowEngine, QueuedAgentChatController, agent_turn_channel
+from litestar_mcp.mcp.skills import SKILL_URI_PREFIX, SkillCatalog
+from litestar_mcp.mcp.ui.builder import Button, CallMcpToolAction, Card, Text
+from litestar_mcp.queues import QueuedAgentChatController, agent_turn_channel
 from litestar_mcp.utils import validate_tool_descriptions
 from litestar_mcp.utils.handler_signature import (
     get_advertised_handler_parameters,
     parameter_aliases,
     resolve_tool_argument_aliases,
 )
-from litestar_security import required
+from litestar_security import SecurityConfig, SecurityPlugin, public, required
 
 
 class _InMemorySkillSource:
@@ -265,7 +167,7 @@ class _NestedFilter(msgspec.Struct):
 
 
 def test_mcp_config_defaults_and_validation() -> None:
-    """Verify MCPConfig defaults, validation bounds, and retired attribute removal."""
+    """Verify MCPConfig defaults, numeric validation bounds, and decorator signatures."""
     assert "2025-11-25" in SUPPORTED_PROTOCOL_VERSIONS
     assert "2026-07-28" in SUPPORTED_PROTOCOL_VERSIONS
 
@@ -284,15 +186,18 @@ def test_mcp_config_defaults_and_validation() -> None:
     assert config.allowed_hosts is None
     assert not hasattr(config, "register_oauth_protected_resource")
     assert not hasattr(config, "register_agent_card")
-    assert not hasattr(skills_module, "SKILL_FILE_NAME")
     assert A2AConfig().tenant_header == "X-A2A-Tenant"
 
     with pytest.raises(ValueError, match="session_ttl_seconds"):
         MCPConfig(session_ttl_seconds=True)
+    with pytest.raises(ValueError, match="session_ttl_seconds"):
+        MCPConfig(session_ttl_seconds=float("inf"))
     with pytest.raises(ValueError, match="subscription_keepalive_seconds"):
         MCPConfig(subscription_keepalive_seconds=float("nan"))
     with pytest.raises(ValueError, match="max_subscriptions_per_session"):
         MCPConfig(max_subscriptions_per_session=False)
+    with pytest.raises(ValueError, match="stream_cleanup_timeout"):
+        MCPConfig(stream_cleanup_timeout=True)
     with pytest.raises(ValueError, match="allowed_hosts"):
         MCPConfig(allowed_hosts=[" "])
 
@@ -307,11 +212,37 @@ def test_mcp_config_defaults_and_validation() -> None:
     assert inspect.signature(MCP.run).parameters["transport"].default == "streamable-http"
 
 
+@pytest.mark.parametrize(
+    ("module", "symbol_name"),
+    [
+        (litestar_mcp, "MCPAuthConfig"),
+        (litestar_mcp, "MCPAuthBackend"),
+        (litestar_mcp, "OIDCProviderConfig"),
+        (litestar_mcp, "DefaultJWKSCache"),
+        (litestar_mcp, "AgentTeam"),
+        (litestar_mcp, "use_query_and_wait"),
+        (auth_module, "MCPAuthConfig"),
+        (auth_module, "MCPAuthBackend"),
+        (auth_module, "OIDCProviderConfig"),
+        (auth_module, "DefaultJWKSCache"),
+        (skills_module, "SKILL_FILE_NAME"),
+    ],
+)
+def test_retired_mcp_symbols_absent(module: object, symbol_name: str) -> None:
+    """Verify retired symbols are absent from their public modules."""
+    assert not hasattr(module, symbol_name)
+
+
+def test_removed_mcp_auth_module_absent() -> None:
+    """Verify the retired top-level litestar_mcp.auth module cannot be imported."""
+    with pytest.raises(ModuleNotFoundError, match="litestar_mcp.auth"):
+        importlib.import_module("litestar_mcp.auth")
+
+
 def test_mcp_skills_and_di_contract() -> None:
     """Verify MCPSkillsConfig, Skill.from_content, SkillController, wire aliases, and ToolArgumentError."""
     assert SKILL_URI_PREFIX == "skill://"
-    fs_source = FilesystemSkillSource([Path("skills")])
-    assert isinstance(fs_source, SkillSource)
+    assert isinstance(FilesystemSkillSource([Path("skills")]), SkillSource)
 
     built = Skill.build(
         "dynamic-playbook",
@@ -415,19 +346,28 @@ def test_mcp_skills_and_di_contract() -> None:
         (["DELETE"], {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True}),
     ],
 )
-def test_infer_http_method_annotations_and_prepare_request(
-    http_methods: list[str],
-    expected: dict[str, bool],
-) -> None:
-    """Verify RFC 10008 QUERY annotation inference and malformed request preservation."""
+def test_infer_http_method_annotations(http_methods: list[str], expected: dict[str, bool]) -> None:
+    """Verify RFC 10008 QUERY annotation inference and HTTP method mappings."""
     assert infer_http_method_annotations(cast("Any", SimpleNamespace(http_methods=set(http_methods)))) == expected
-    malformed = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": None}}
-    assert prepare_mcp_request(malformed) == malformed
+
+
+@pytest.mark.parametrize(
+    "raw_message",
+    [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": None},
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": "invalid"},
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": None}},
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": []}},
+    ],
+)
+def test_prepare_mcp_request_preserves_malformed(raw_message: dict[str, Any]) -> None:
+    """Verify prepare_mcp_request preserves malformed non-mapping params and _meta."""
+    assert prepare_mcp_request(raw_message) == raw_message
 
 
 @pytest.mark.anyio
-async def test_host_validation_unused_di_omission_and_2025_task_support() -> None:
-    """Verify allowed_hosts 403, structuredContent, unused dep omission, and 2025-11-25 execution.taskSupport."""
+async def test_host_validation_unused_di_and_2025_task_wire_format() -> None:
+    """Verify allowed_hosts 403, structuredContent, unused DI omission, and 2025-11-25 task wire format."""
 
     async def provide_unused() -> str:
         return "unused"
@@ -482,30 +422,60 @@ async def test_host_validation_unused_di_omission_and_2025_task_support() -> Non
         assert init_resp.status_code == 200
         session_id = init_resp.headers["Mcp-Session-Id"]
         assert init_resp.json()["result"]["protocolVersion"] == "2025-11-25"
+        session_headers = {
+            "Host": "allowed.example.com",
+            "MCP-Protocol-Version": "2025-11-25",
+            "Mcp-Session-Id": session_id,
+        }
 
         list_resp = await client.post(
             "/mcp",
             json={"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}},
-            headers={
-                "Host": "allowed.example.com",
-                "MCP-Protocol-Version": "2025-11-25",
-                "Mcp-Session-Id": session_id,
-            },
+            headers=session_headers,
         )
-        assert list_resp.status_code == 200
         tools_by_name = {entry["name"]: entry for entry in list_resp.json()["result"]["tools"]}
         assert "unused_dep" not in tools_by_name["ping_tool"]["inputSchema"]["properties"]
         assert tools_by_name["long_tool"]["execution"]["taskSupport"] == "optional"
 
+        created_resp = await client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {"name": "long_tool", "arguments": {"item": "x"}, "task": {"ttl": 5000}},
+            },
+            headers=session_headers,
+        )
+        task_payload = created_resp.json()["result"]["task"]
+        assert task_payload["ttl"] == 5000
+        assert isinstance(task_payload["pollInterval"], int)
+
+        get_resp = await client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 5, "method": "tasks/get", "params": {"taskId": task_payload["taskId"]}},
+            headers=session_headers,
+        )
+        assert get_resp.json()["result"]["ttl"] == 5000
+        assert get_resp.json()["result"]["status"] == "completed"
+
 
 @pytest.mark.anyio
-async def test_request_state_confirm_tool_call_and_standalone_dispatch() -> None:
-    """Verify RedisRequestStateStore, confirm_tool_call handles, frozen meta, and standalone JSON-body dispatch."""
+async def test_request_state_store_and_task_config_validation() -> None:
+    """Verify MCPRequestStateConfig, RedisRequestStateStore duplicate guard, and MCPTaskConfig validation."""
     state_store = RedisRequestStateStore(_FakeRedisClient())
+    with pytest.raises(ValueError, match="ttl_seconds"):
+        MCPRequestStateConfig(ttl_seconds=0)
+    with pytest.raises(ValueError, match="ttl_seconds"):
+        MCPRequestStateConfig(ttl_seconds=True)
+    with pytest.raises(ValueError, match="max_pending"):
+        MCPRequestStateConfig(max_pending=False)
     with pytest.raises(ValueError, match="32 bytes"):
         MCPRequestStateConfig(secret=b"short")
     with pytest.raises(ValueError, match="shared request-state store"):
         MCPRequestStateConfig(store=state_store, namespace="app")
+    with pytest.raises(ValueError, match="shared request-state store"):
+        MCPRequestStateConfig(store=state_store, secret=b"k" * 32, namespace=" ")
 
     record = RequestStateRecord(
         expires_at=time.time() + 60.0,
@@ -514,13 +484,22 @@ async def test_request_state_confirm_tool_call_and_standalone_dispatch() -> None
         confirmation_id="publish-report",
     )
     await state_store.issue("state:1", record, 60)
+    with pytest.raises(RuntimeError, match="Cannot allocate"):
+        await state_store.issue("state:1", record, 60)
     assert await state_store.consume("state:1") == record
     assert await state_store.consume("state:1") is None
 
     with pytest.raises(ValueError, match="executor"):
+        MCPTaskConfig(executor=cast("Any", True))
+    with pytest.raises(ValueError, match="executor"):
         MCPTaskConfig(executor=cast("Any", "unknown"))
     assert MCPTaskConfig(executor="in_process").executor is None
     assert {"max_ttl_ms", "poll_interval_ms", "max_tasks_per_owner"} <= set(MCPTaskConfig.__dataclass_fields__)
+
+
+@pytest.mark.anyio
+async def test_confirm_tool_call_meta_and_standalone_dispatch() -> None:
+    """Verify confirm_tool_call single-use handles, frozen meta, and standalone JSON-body dispatch."""
 
     @post("/reports/publish", mcp_tool="publish_report")
     async def publish_report(report_id: Annotated[str, QueryParameter()]) -> MCPInputRequiredResult | dict[str, Any]:
@@ -585,8 +564,9 @@ async def test_request_state_confirm_tool_call_and_standalone_dispatch() -> None
         assert response.json()["result"]["structuredContent"] == {"tag": "ops", "limit": 5, "labels": []}
 
 
-def test_mcp_oauth_tokeninfo_a2a_telemetry_and_auth_precedence() -> None:
-    """Verify 0.26.0 TokenInfoVerifier, A2AConfig.telemetry, build_a2a_plugins, and auth precedence."""
+@pytest.mark.anyio
+async def test_token_info_verifier_behavior_and_fail_closed() -> None:
+    """Verify TokenInfoVerifier defaults, loopback caching, email_verified coercion, and outbound URL checks."""
     assert TokenInfoVerifier is AuthTokenInfoVerifier
     sig = inspect.signature(TokenInfoVerifier.__init__)
     assert sig.parameters["url"].default == "https://oauth2.googleapis.com/tokeninfo"
@@ -597,24 +577,87 @@ def test_mcp_oauth_tokeninfo_a2a_telemetry_and_auth_precedence() -> None:
         sig.parameters
     )
 
+    calls: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        calls.append(str(request.url))
+        return httpx2.Response(
+            200,
+            json={
+                "aud": "cid",
+                "sub": "u-1",
+                "iss": "https://accounts.google.com",
+                "exp": str(int(time.time()) + 300),
+                "email": "ada@example.com",
+                "email_verified": "true",
+            },
+        )
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        verifier = TokenInfoVerifier(
+            url="http://127.0.0.1:8080/tokeninfo",
+            audience="cid",
+            require_verified_email=True,
+            cache_ttl_seconds=60.0,
+            allow_insecure_http=True,
+            allow_private_networks=True,
+            http_client=client,
+        )
+        first = await verifier.verify_token("opaque_sample")
+        second = await verifier.verify_token("opaque_sample")
+        assert first is not None
+        assert first == second
+        assert first.claims["email_verified"] is True
+        assert calls == ["http://127.0.0.1:8080/tokeninfo"]
+
+        with pytest.raises(ValueError, match="allow_insecure_http=True"):
+            await TokenInfoVerifier(
+                url="http://127.0.0.1:8080/tokeninfo", audience="cid", http_client=client
+            ).verify_token("opaque_sample")
+        with pytest.raises(ValueError, match="disallowed IP address"):
+            await TokenInfoVerifier(
+                url="https://127.0.0.1:8080/tokeninfo", audience="cid", http_client=client
+            ).verify_token("opaque_sample")
+
+
+@pytest.mark.anyio
+async def test_a2a_dual_versions_telemetry_and_security_plugin_ordering() -> None:
+    """Verify dual A2A 0.3/1.0 serving, A2A OTel config/plugins, and SecurityPlugin ordering with LitestarMCP."""
     assert "telemetry" in A2AConfig.__dataclass_fields__
     assert A2AConfig(telemetry=TelemetryConfig(enable_spans=False)).telemetry == TelemetryConfig(enable_spans=False)
     assert "telemetry" in inspect.signature(agent_to_a2a).parameters
     assert "telemetry" in inspect.signature(acp_to_a2a).parameters
+    assert build_a2a_plugins(None) is None
     assert build_a2a_plugins(TelemetryConfig(enable_spans=False)) is None
+    assert build_a2a_plugins(TelemetryConfig(enable_spans=True)) is not None
 
+    seen_methods: list[tuple[str | None, Any]] = []
+
+    async def capture_context(request: Request[Any, Any, Any], ctx: ServerCallContext) -> ServerCallContext:
+        seen_methods.append((request.headers.get("A2A-Version"), ctx.state.get("method")))
+        return ctx
+
+    helper = Agent(name="policy_agent", instructions="Check policies.")
+    runtime = AgentRuntime(
+        helper,
+        default_model=MockModelClient(
+            responses=[[ModelDelta(event_type="delta", text="ok")], [ModelDelta(event_type="delta", text="ok")]]
+        ),
+    )
     primary_auth = required("primary")
     mcp_plugin = LitestarMCP(MCPConfig(auth=primary_auth, route_opt={"auth": required("fallback")}))
     a2a_plugin = agent_to_a2a(
-        Agent(name="policy_agent", instructions="Check policies."),
+        helper,
         path="/a2a",
         base_url="https://api.example.com",
+        runtime=runtime,
+        context_builder=capture_context,
         telemetry=TelemetryConfig(enable_spans=False),
     )
-    app = Litestar(route_handlers=[], plugins=[mcp_plugin, a2a_plugin])
+    unconfigured_app = Litestar(route_handlers=[], plugins=[mcp_plugin, a2a_plugin])
     mcp_handlers = [
         handler
-        for route in app.routes
+        for route in unconfigured_app.routes
         if isinstance(route, HTTPRoute) and route.path == "/mcp"
         for handler in route.route_handlers
         if getattr(handler, "name", None) in {"mcp_jsonrpc", "mcp_get", "mcp_delete"}
@@ -623,9 +666,46 @@ def test_mcp_oauth_tokeninfo_a2a_telemetry_and_auth_precedence() -> None:
     assert all(handler.opt["auth"] == primary_auth for handler in mcp_handlers)
     assert all("exclude_from_csrf" not in handler.opt for handler in mcp_handlers)
 
+    ordered_app = Litestar(
+        route_handlers=[],
+        plugins=[
+            LitestarMCP(MCPConfig(auth=public())),
+            a2a_plugin,
+            SecurityPlugin(SecurityConfig[dict[str, str]]()),
+        ],
+    )
+    async with AsyncTestClient(app=ordered_app, raise_server_exceptions=True) as client:
+        card = (await client.get("/.well-known/agent-card.json")).json()
+        assert {"protocolVersion", "preferredTransport", "url", "additionalInterfaces", "supportedInterfaces"} <= set(
+            card
+        )
+        r03 = await client.post(
+            "/a2a",
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "message/send",
+                "params": {"message": {"role": "user", "parts": [{"kind": "text", "text": "hi"}], "messageId": "m1"}},
+            },
+        )
+        r10 = await client.post(
+            "/a2a",
+            headers={"A2A-Version": "1.0"},
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "SendMessage",
+                "params": {"message": {"role": "ROLE_USER", "parts": [{"text": "hi"}], "messageId": "m2"}},
+            },
+        )
+        assert r03.json()["result"]["artifacts"][0]["parts"][0]["kind"] == "text"
+        assert r10.json()["result"]["task"]["status"]["state"] == "TASK_STATE_COMPLETED"
+        assert seen_methods == [(None, "SendMessage"), ("1.0", "SendMessage")]
 
-def test_agent_providers_classifiers_workflows_and_ecosystem_surfaces() -> None:
-    """Verify agent runtime, 0.25.1 classifier/provider error fields, hooks, ACP, A2UI, composition, and CLI."""
+
+@pytest.mark.anyio
+async def test_agent_providers_classifiers_workflows_and_ecosystem_surfaces() -> None:
+    """Verify provider defaults, public transport seam, classifiers, runtime handoff, UI, CLI, and bounds checks."""
     assert inspect.signature(GoogleGenAIClient.__init__).parameters["model"].default == "gemini-4-hydrogen"
     assert inspect.signature(agent_providers.GoogleProvider.__init__).parameters["model"].default == "gemini-4-hydrogen"
     assert (
@@ -646,15 +726,26 @@ def test_agent_providers_classifiers_workflows_and_ecosystem_surfaces() -> None:
     assert inspect.signature(TypesafeDecisionsClassifier.__init__).parameters["model"].default == "jev-latest"
 
     assert {"thought_tokens", "finish_reason"} <= set(ClassifierResponse.__struct_fields__)
-    stream_err = agent_providers.ProviderStreamError("truncated", finish_reason="MAX_TOKENS")
-    assert stream_err.finish_reason == "MAX_TOKENS"
-    assert isinstance(agent_providers.ProviderTransport()._timeout, httpx2.Timeout)  # pyright: ignore[reportPrivateUsage]
+    assert agent_providers.ProviderStreamError("truncated", finish_reason="MAX_TOKENS").finish_reason == "MAX_TOKENS"
+    assert "timeout" in inspect.signature(agent_providers.ProviderTransport.__init__).parameters
+    with pytest.raises(ValueError, match="max_frame_bytes"):
+        agent_providers.ProviderTransport(max_frame_bytes=cast("Any", True))
 
+    mock_http = httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _req: httpx2.Response(200, json={"ok": True})))
+    transport = agent_providers.ProviderTransport(client=mock_http, timeout=5.0)
+    try:
+        assert await transport.get_json("https://api.example.com/status", headers={}) == {"ok": True}
+    finally:
+        await transport.aclose()
+
+
+@pytest.mark.anyio
+async def test_agent_runtime_workflow_and_ecosystem_surfaces() -> None:
+    """Verify agent handoff, workflow execution, UI, CLI subcommands, and description bounds validation."""
     specialist = Agent(name="billing", instructions="Handle billing.")
     coordinator = Agent(name="triage", instructions="Delegate.")
-    group = AgentGroup(coordinator=coordinator, specialists=(specialist,))
     runtime = AgentRuntime(
-        group,
+        AgentGroup(coordinator=coordinator, specialists=(specialist,)),
         default_model=MockModelClient(
             responses=[
                 [
@@ -671,7 +762,7 @@ def test_agent_providers_classifiers_workflows_and_ecosystem_surfaces() -> None:
         budget=TurnBudget(max_turns=5, max_tool_calls=10, timeout_seconds=30.0),
         sessions=MemorySessionStore(),
     )
-    turn = asyncio.run(runtime.run_turn(TurnRequest(user_message="Refund", session_id="s1")))
+    turn = await runtime.run_turn(TurnRequest(user_message="Refund", session_id="s1"))
     assert turn.agent_name == "billing"
     assert turn.output == "Done."
 
@@ -680,7 +771,7 @@ def test_agent_providers_classifiers_workflows_and_ecosystem_surfaces() -> None:
 
     workflow = DynamicWorkflow(name="wf")
     workflow.add_node("ingest", handler=_ingest_handler)
-    wf_ctx = asyncio.run(WorkflowEngine(default_runtime=runtime).execute_run(workflow, {"x": "ok"}))
+    wf_ctx = await WorkflowEngine(default_runtime=runtime).execute_run(workflow, {"x": "ok"})
     assert wf_ctx.node_outputs["ingest"] == "ok"
 
     assert isinstance(agent_to_mcp(specialist, path="/mcp"), LitestarMCP)
@@ -702,8 +793,6 @@ def test_agent_providers_classifiers_workflows_and_ecosystem_surfaces() -> None:
             ),
         ),
     ).to_a2ui_messages()
-
-    mcp_commands = set(cast("dict[str, Any]", getattr(mcp_group, "commands", {})).keys())
     assert {
         "bridge",
         "dev",
@@ -717,114 +806,8 @@ def test_agent_providers_classifiers_workflows_and_ecosystem_surfaces() -> None:
         "run",
         "stdio",
         "validate",
-    } <= mcp_commands
+    } <= set(cast("dict[str, Any]", getattr(mcp_group, "commands", {})).keys())
     assert {"bridge", "stdio"} <= set(cast("dict[str, Any]", getattr(acp_group, "commands", {})).keys())
-
-    for exported_sym in (  # pyright: ignore[reportUnknownVariableType]
-        A2AA2UIConfig,
-        A2UIConfig,
-        ACPConfig,
-        ACPMCPServerPolicy,
-        ACPProxyConfig,
-        Binary,
-        BoundedInMemoryTaskStore,
-        BufferedSessionStore,
-        Choice,
-        ClassifierNode,
-        ClassifierToolGate,
-        ClientGroup,
-        CodeMode,
-        CodeModeConfig,
-        CompactionHook,
-        CompletionRegistry,
-        CompletionResult,
-        ContentPart,
-        ContextFilterHook,
-        DurableWorkflowEngine,
-        Elicit,
-        ErrorHandlingMiddleware,
-        FallbackModelProvider,
-        FileUriPolicy,
-        FINISH_TASK_TOOL_NAME,
-        GenerationOptions,
-        HeaderForwardingPolicy,
-        IntrospectionTokenVerifier,
-        JoinNode,
-        JWTVerifier,
-        LegacySSEClientTransport,
-        LitestarA2A,
-        LitestarACP,
-        LitestarStoreOAuthTokenStorage,
-        LlmClassifier,
-        LocalEnvironment,
-        LocalProvider,
-        LoggingMiddleware,
-        MCPMiddleware,
-        MCPOAuthMiddleware,
-        MCPStdioContext,
-        MCPStreamableHTTPClient,
-        MCP_SUBSCRIPTION_BROKER_CHANNEL,
-        MemoryOAuthTokenStorage,
-        ModelCapabilities,
-        ModelConsultTool,
-        OAuthAuthConfig,
-        OAuthClientConfig,
-        OAuthClientProvider,
-        OAuthMetadataConfig,
-        OAuthProxyConfig,
-        OAuthProxyService,
-        OpenAPIImportConfig,
-        OpenAPIProvider,
-        OutboundURLPolicy,
-        OutputScreeningHook,
-        ProxyProvider,
-        RateLimitingMiddleware,
-        ReflectAndRetryHook,
-        RefusalAnswer,
-        RequestInput,
-        Resolve,
-        ResponseCachingMiddleware,
-        RetryConfig,
-        RetryMiddleware,
-        ScopedProvider,
-        Score,
-        ServiceTier,
-        StaticTokenVerifier,
-        StdioClientTransport,
-        StreamableHTTPTransport,
-        SubscriptionManager,
-        TelemetryMiddleware,
-        TimingMiddleware,
-        ToolCallIntegrityHook,
-        ToolNode,
-        ToolTransform,
-        VersionFilter,
-        Visibility,
-        WorkflowContext,
-        a2a_to_tools,
-        a2ui_tool_meta,
-        a2ui_tool_result,
-        acp_to_tools,
-        agent_to_acp,
-        create_proxy,
-        export_aistudio_project,
-        github_oauth_provider,
-        google_oauth_provider,
-        import_openapi,
-        inspect_app_for_aistudio,
-        load_client_group,
-        load_mcp_servers_config,
-        load_skill_from_markdown,
-        mcp_completion,
-        oidc_provider,
-        register_dual_ui_surface,
-        run_acp_bridge,
-        run_acp_stdio,
-        run_acp_ws_bridge,
-        validate_mcp_readiness,
-        workflow_to_mcp,
-    ):
-        assert exported_sym is not None
     assert isinstance(ASYNCAPI_INSTALLED, bool)
     assert isinstance(ASYNCAPI_OPT_KEY, str)
 

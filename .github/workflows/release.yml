@@ -4,21 +4,41 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (defaults to v<version> from pyproject.toml)"
+        type: string
+        required: false
+        default: ""
+      prerelease:
+        description: "Mark as prerelease (auto marks suffixed versions and non-main branches)"
+        type: choice
+        required: true
+        default: auto
+        options:
+          - auto
+          - "true"
+          - "false"
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  verify:
     runs-on: ubuntu-latest
+    outputs:
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup uv
         uses: astral-sh/setup-uv@v3
@@ -26,53 +46,80 @@ jobs:
           enable-cache: true
 
       - name: Setup Python
-        run: uv python install 3.11
+        run: uv python install 3.12
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
 
       - name: Install dependencies
         run: |
-          uv sync --extra dev --extra validation
+          uv sync --locked --extra dev --extra validation --group docs
           bun install
-          uv tool install prek
 
-      - name: Run check
-        run: make check
-
-      - name: Apply discovery topics
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
+      - name: Run checks and build docs
         run: |
-          gh repo edit "$REPO" \
-            --add-topic gemini-cli-extension \
-            --add-topic litestar \
-            --add-topic agent-skills \
-            --add-topic claude-code-plugin
+          make check
+          make check-skills-strict
+          make docs
 
-      - name: Determine release type
-        id: release_type
+      - name: Resolve release metadata
+        id: meta
         env:
+          EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          if [[ "$REF_NAME" =~ [a-zA-Z] ]]; then
-            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT_NAME" = "push" ]; then
+            tag_name="$REF_NAME"
+          elif [ -n "$INPUT_TAG" ]; then
+            tag_name="$INPUT_TAG"
           else
-            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+            version="$(uv run python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")"
+            tag_name="v${version}"
           fi
+          case "$tag_name" in
+            v*) ;;
+            *)
+              echo "Tag must start with 'v': $tag_name" >&2
+              exit 1
+              ;;
+          esac
+          if [ "$INPUT_PRERELEASE" = "true" ] || [ "$INPUT_PRERELEASE" = "false" ]; then
+            prerelease="$INPUT_PRERELEASE"
+          elif [[ "${tag_name#v}" =~ [a-zA-Z] ]] || { [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$REF_NAME" != "main" ]; }; then
+            prerelease="true"
+          else
+            prerelease="false"
+          fi
+          echo "tag_name=${tag_name}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${prerelease}" >> "$GITHUB_OUTPUT"
 
+  release:
+    needs: verify
+    environment: release
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ github.ref_name }}
-          IS_PRERELEASE: ${{ steps.release_type.outputs.prerelease }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+          TAG_NAME: ${{ needs.verify.outputs.tag_name }}
+          IS_PRERELEASE: ${{ needs.verify.outputs.prerelease }}
         run: |
           args=(
             "$TAG_NAME"
+            --repo "$REPO"
             --title "litestar-skills $TAG_NAME"
             --generate-notes
           )
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            args+=(--target "$TARGET_SHA")
+          fi
           if [ "$IS_PRERELEASE" = "true" ]; then
             args+=(--prerelease)
           fi

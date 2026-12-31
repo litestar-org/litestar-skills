@@ -10,6 +10,7 @@
   "files": [
     ".opencode/plugins/",
     "agents/",
+    "assets/",
     "packs/",
     "plugin.json",
     "skills/"

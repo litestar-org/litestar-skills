@@ -1,3 +1,5 @@
+"""Upstream contract tests for public APIs and behaviors documented in skills/sqlspec."""
+
 import ast
 import asyncio
 import importlib
@@ -9,7 +11,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 from typing import Any, cast
-from weakref import WeakSet
 
 import msgspec
 import pytest
@@ -26,59 +27,42 @@ from sqlspec import (
     LoggingConfig,
     ObservabilityConfig,
     RedactionConfig,
-    ReplicaGroup,
-    ReplicaSpec,
     SQLFileLoader,
     SQLSpec,
     StackResult,
     StatementStack,
     TelemetryConfig,
-    TenantContext,
     nanoid,
     sql,
     uuid4,
     uuid6,
     uuid7,
 )
-from sqlspec.adapters.aiosqlite import AiosqliteConfig, AiosqliteDriverFeatures
+from sqlspec.adapters.aiosqlite import AiosqliteConfig, AiosqliteDriver, AiosqliteDriverFeatures
 from sqlspec.adapters.cockroach_psycopg import CockroachPsycopgDriverFeatures
 from sqlspec.adapters.databricks import DatabricksConfig
+from sqlspec.adapters.duckdb import adk as duckdb_adk
+from sqlspec.adapters.duckdb import litestar as duckdb_litestar
 from sqlspec.adapters.psycopg import PsycopgAsyncConfig, PsycopgDriverFeatures
 from sqlspec.adapters.snowflake import SnowflakeConfig, SnowflakeDriverFeatures
 from sqlspec.adapters.snowflake.core import escape_literal_percent as snowflake_escape_literal_percent
 from sqlspec.adapters.sqlite import SqliteConfig, SqliteDriver, SqliteDriverFeatures
+from sqlspec.adapters.sqlite import litestar as sqlite_litestar
 from sqlspec.adapters.teradata import TeradataConfig, TeradataDriverFeatures
 from sqlspec.builder import CreateIndex, CreateTable, Merge, compile_table_ddl_results
 from sqlspec.cli import add_migration_commands, get_sqlspec_group
 from sqlspec.config import EventsConfig
-from sqlspec.core import (
-    CursorPagination,
-    OffsetPagination,
-    Pagination,
-    ParameterStyle,
-    ParameterStyleConfig,
-    StatementCacheHolder,
-    StatementConfig,
-)
-from sqlspec.core import cache as sqlspec_cache
-from sqlspec.core.cache import clear_all_caches
+from sqlspec.core import ParameterStyle, ParameterStyleConfig, StatementConfig
+from sqlspec.core.cache import clear_all_caches, get_cache_statistics
 from sqlspec.core.config_runtime import (
     build_postgres_extension_probe_names,
     is_postgres_extension_active,
     resolve_postgres_extension_state,
 )
 from sqlspec.core.filters import (
-    AnyCollectionFilter,
-    BooleanFilter,
-    ChoicesFilter,
     CursorFilter,
     CursorKey,
-    LimitOffsetFilter,
-    NotAnyCollectionFilter,
-    NotInSearchFilter,
-    OnBeforeAfterFilter,
     OrderByFilter,
-    SearchFilter,
     normalize_cursor_keys,
 )
 from sqlspec.core.parameters import ParameterValidator
@@ -100,8 +84,6 @@ from sqlspec.dialects.spanner import (
 from sqlspec.dialects.sybase import SQLAnywhere, Sybase
 from sqlspec.driver import SyncDriverAdapterBase
 from sqlspec.exceptions import (
-    AmbiguousIdentifierError,
-    FileExistsInStorageError,
     ImproperConfigurationError,
     OperationalError,
     SQLBuilderError,
@@ -120,14 +102,8 @@ from sqlspec.extensions.litestar import SQLSpecPlugin
 from sqlspec.extensions.litestar import handlers as litestar_handlers
 from sqlspec.extensions.litestar.channels import SQLSpecChannelsBackend
 from sqlspec.extensions.litestar.providers import ChoiceField, FieldNameType, FilterConfig, create_filter_dependencies
-from sqlspec.extensions.starlette import SQLSpecTransactionMiddleware
 from sqlspec.loader import SlotDeclaration
 from sqlspec.migrations.checksum import (
-    AuditDirection,
-    ChecksumFormat,
-    ChecksumMatch,
-    DriftSection,
-    MigrationChecksums,
     canonicalize_python_sections,
     canonicalize_sql_sections,
     match_migration_checksums,
@@ -135,26 +111,13 @@ from sqlspec.migrations.checksum import (
 from sqlspec.migrations.commands import AsyncMigrationCommands, SyncMigrationCommands
 from sqlspec.migrations.tracker import AsyncMigrationTracker, SyncMigrationTracker
 from sqlspec.migrations.utils import read_git_ref_migration_files
-from sqlspec.service import SQLSpecAsyncService, SQLSpecSyncService
-from sqlspec.storage import (
-    AsyncStoragePipeline,
-    ResolvedStorageTarget,
-    StorageBridgeJob,
-    StorageCapabilities,
-    StorageDestination,
-    StorageFormat,
-    StorageRegistry,
-    StorageTelemetry,
-    SyncStoragePipeline,
-    resolve_storage_path,
-    storage_registry,
-)
+from sqlspec.service import SQLSpecSyncService
+from sqlspec.storage import StorageRegistry, resolve_storage_path, storage_registry
 from sqlspec.storage.backends.local import LocalStore
 from sqlspec.storage.errors import is_missing_error
 from sqlspec.utils import concurrency as concurrency_mod
 from sqlspec.utils.adapters import resolve_adapter_name, resolve_extension_store_class
 from sqlspec.utils.config_tools import normalize_connection_config, parse_mysql_dsn, parse_odbc_connection_string
-from sqlspec.utils.correlation import CorrelationExtractor, CorrelationScope
 from sqlspec.utils.env import get_env, get_env_with_aliases, is_env_set
 from sqlspec.utils.fixtures import (
     export_table_fixtures_async,
@@ -185,8 +148,25 @@ class UserRow:
     name: str
 
 
-def test_core_exports_and_078_relocations(tmp_path: Path) -> None:
-    """Validate core exports, 0.77/0.78 relocations, plugin bases, and CLI surface."""
+def _load_adapter_core_module(monkeypatch: pytest.MonkeyPatch, adapter_name: str) -> Any:
+    """Load an adapter pure-Python core module without importing its optional driver package."""
+    adapter_dir = Path(inspect.getfile(sqlspec_pkg)).resolve().parent / "adapters" / adapter_name
+    pkg_name = f"sqlspec.adapters.{adapter_name}"
+    if pkg_name not in sys.modules:
+        pkg_mod = ModuleType(pkg_name)
+        pkg_mod.__path__ = [str(adapter_dir)]
+        monkeypatch.setitem(sys.modules, pkg_name, pkg_mod)
+    core_path = adapter_dir / "core.py"
+    spec = importlib.util.spec_from_file_location(f"{pkg_name}.core", core_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, f"{pkg_name}.core", module)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_core_exports_and_078_relocations() -> None:
+    """Verify core exports, 0.77/0.78 relocations, plugin bases, and retired symbols."""
     assert "sqlspec" in inspect.signature(SQLSpecPlugin).parameters
     assert any(base.__name__ == "InitPlugin" for base in SQLSpecPlugin.__mro__)
     assert {
@@ -194,11 +174,12 @@ def test_core_exports_and_078_relocations(tmp_path: Path) -> None:
         "db_replica_pool_provider_maker",
         "db_replica_session_provider_maker",
         "db_routing_session_provider_maker",
-    }.issubset(set(litestar_handlers.__all__))
+    } <= set(litestar_handlers.__all__)
 
     assert not hasattr(sqlspec_pkg.core, "CorrelationExtractor")
-    assert CorrelationExtractor is not None
-    assert CorrelationScope is not None
+    assert {"CorrelationExtractor", "CorrelationScope"} <= set(
+        importlib.import_module("sqlspec.utils.correlation").__all__
+    )
     assert callable(hash_callable)
     assert callable(cast("Any", driver_pkg).encode_arrow_batch_pg_binary)
     assert callable(cast("Any", driver_pkg).iter_pgcopy_binary_chunks_async)
@@ -208,8 +189,7 @@ def test_core_exports_and_078_relocations(tmp_path: Path) -> None:
     assert "declared_json_coercer" in inspect.signature(ParameterStyleConfig).parameters
     assert "enable_free_threaded_pool_tuning" in PsycopgDriverFeatures.__annotations__
     assert "enable_free_threaded_pool_tuning" in CockroachPsycopgDriverFeatures.__annotations__
-
-    for name in (
+    assert {
         "create_event_loop",
         "create_runner",
         "run_async",
@@ -221,23 +201,60 @@ def test_core_exports_and_078_relocations(tmp_path: Path) -> None:
         "CapacityLimiter",
         "SyncLoopShardedResource",
         "AsyncLoopShardedResource",
-    ):
-        assert hasattr(concurrency_mod, name)
+    } <= set(dir(concurrency_mod))
+    assert all(
+        callable(fn)
+        for fn in (
+            sql.select,
+            sql.insert,
+            sql.update,
+            sql.delete,
+            sql.merge,
+            sql.upsert,
+            sql.create_table,
+            sql.alter_table,
+            sql.drop_table,
+            uuid4,
+            uuid6,
+            uuid7,
+            nanoid,
+            normalize_cursor_keys,
+            resolve_storage_path,
+        )
+    )
+    assert {
+        "ReplicaGroup",
+        "ReplicaSpec",
+        "TenantContext",
+        "ObservabilityConfig",
+        "LoggingConfig",
+        "TelemetryConfig",
+        "RedactionConfig",
+    } <= set(sqlspec_pkg.__all__)
+    assert {
+        "SQLSpecAsyncService",
+        "SQLSpecSyncService",
+    } <= set(importlib.import_module("sqlspec.service").__all__)
+    assert {"OffsetPagination", "CursorPagination", "Pagination"} <= set(
+        importlib.import_module("sqlspec.core").__all__
+    )
+    assert {
+        "LimitOffsetFilter",
+        "CursorFilter",
+        "CursorKey",
+        "OrderByFilter",
+        "SearchFilter",
+        "NotInSearchFilter",
+        "OnBeforeAfterFilter",
+        "AnyCollectionFilter",
+        "NotAnyCollectionFilter",
+        "BooleanFilter",
+        "ChoicesFilter",
+    } <= set(importlib.import_module("sqlspec.core.filters").__all__)
 
-    assert callable(sql.select)
-    assert callable(sql.insert)
-    assert callable(sql.update)
-    assert callable(sql.delete)
-    assert callable(sql.merge)
-    assert callable(sql.upsert)
-    assert callable(sql.create_table)
-    assert callable(sql.alter_table)
-    assert callable(sql.drop_table)
-    assert callable(uuid4)
-    assert callable(uuid6)
-    assert callable(uuid7)
-    assert callable(nanoid)
 
+def test_retired_symbols_and_cli_surface() -> None:
+    """Verify retired symbols from packs/sqlspec.toml remain absent and CLI commands match."""
     commands = add_migration_commands(get_sqlspec_group()).commands
     assert {
         "init",
@@ -251,8 +268,30 @@ def test_core_exports_and_078_relocations(tmp_path: Path) -> None:
         "squash",
         "dump-schema",
         "show-config",
-    }.issubset(commands)
+        "adk",
+    } <= set(commands)
     assert "database" not in commands
+    assert {"--strict", "--fail-on-pending", "--against-ref", "--json"} <= {
+        opt for param in commands["verify"].params for opt in param.opts
+    }
+    assert "--no-verify-checksums" in {opt for param in commands["upgrade"].params for opt in param.opts}
+    assert "--no-verify-checksums" in {opt for param in commands["downgrade"].params for opt in param.opts}
+    assert {"--accept-checksums", "--versions"} <= {opt for param in commands["fix"].params for opt in param.opts}
+
+    assert not hasattr(sqlspec_pkg, "pgbouncer_mode")
+    assert not hasattr(sqlspec_pkg, "run_postgres_service")
+    assert not hasattr(sqlite_litestar, "SQLiteStore")
+    assert not hasattr(duckdb_litestar, "DuckdbStore")
+    assert not hasattr(duckdb_adk, "DuckdbADKStore")
+    assert not hasattr(duckdb_adk, "DuckdbADKMemoryStore")
+
+    adbc_litestar_dir = Path(inspect.getfile(sqlspec_pkg)).resolve().parent / "adapters" / "adbc" / "litestar"
+    for filename in ("__init__.py", "store.py"):
+        tree = ast.parse((adbc_litestar_dir / filename).read_text(encoding="utf-8"))
+        defined = {
+            node.name for node in tree.body if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        assert "ADBCStore" not in defined
 
     obs = ObservabilityConfig(
         logging=LoggingConfig(include_sql_hash=True),
@@ -262,50 +301,37 @@ def test_core_exports_and_078_relocations(tmp_path: Path) -> None:
     assert obs.logging is not None
     assert obs.logging.include_sql_hash is True
 
+
+def test_storage_local_delete_and_exports(tmp_path: Path) -> None:
+    """Verify StorageRegistry exports, LocalStore missing_ok deletes, and backend management methods."""
     assert isinstance(storage_registry, StorageRegistry)
     assert callable(is_missing_error)
+    assert {
+        "AsyncStoragePipeline",
+        "SyncStoragePipeline",
+        "StorageCapabilities",
+        "ResolvedStorageTarget",
+        "StorageBridgeJob",
+        "StorageTelemetry",
+        "StorageDestination",
+        "StorageFormat",
+    } <= set(storage_pkg.__all__)
+    assert {
+        "unregister_backend",
+        "is_backend_registered",
+        "list_backends",
+        "clear_backends",
+    } <= {name for name, _ in inspect.getmembers(StorageRegistry, predicate=callable)}
+
     local_store = LocalStore(str(tmp_path))
     local_store.delete_sync("does-not-exist.txt", missing_ok=True)
     local_store.delete_many_sync(["missing-a.txt", "missing-b.txt"])
     asyncio.run(local_store.delete_async("does-not-exist.txt", missing_ok=True))
     asyncio.run(local_store.delete_many_async(["missing-a.txt", "missing-b.txt"]))
-    for sym in (
-        AsyncStoragePipeline,
-        SyncStoragePipeline,
-        StorageCapabilities,
-        ResolvedStorageTarget,
-        StorageBridgeJob,
-        StorageTelemetry,
-        StorageDestination,
-        StorageFormat,
-    ):
-        assert sym is not None
-    assert callable(resolve_storage_path)
-
-    for exported in (
-        SQLSpecAsyncService,
-        SQLSpecSyncService,
-        OffsetPagination,
-        CursorPagination,
-        Pagination,
-        LimitOffsetFilter,
-        CursorFilter,
-        CursorKey,
-        OrderByFilter,
-        SearchFilter,
-        NotInSearchFilter,
-        OnBeforeAfterFilter,
-        AnyCollectionFilter,
-        NotAnyCollectionFilter,
-        BooleanFilter,
-        ChoicesFilter,
-    ):
-        assert exported is not None
-    assert callable(normalize_cursor_keys)
 
 
 def test_loader_fragments_includes_and_slots(tmp_path: Path) -> None:
-    """Verify SQLFileLoader fragments, includes, and dynamic slots."""
+    """Verify SQLFileLoader fragments, includes, and dynamic slot defaults and overrides."""
     loader = SQLFileLoader()
     loader.add_fragment("active_predicate", "is_active = TRUE")
     assert loader.has_fragment("active_predicate")
@@ -326,16 +352,19 @@ WHERE /* include: active_predicate */
   AND /* slot: extra_where */
 ORDER BY /* slot: order_clause */
 """
-    resolved_tmp = tmp_path.resolve()
-    registry_any: Any = storage_registry
-    registry_any._instances[resolved_tmp.as_uri()] = storage_registry.get(resolved_tmp, backend="local")
-    sql_file = resolved_tmp / "queries.sql"
+    sql_file = tmp_path.resolve() / "queries.sql"
     sql_file.write_text(sql_content, encoding="utf-8")
     loader.load_sql(sql_file)
 
     slots = loader.get_query_slots("list_users")
     assert len(slots) == 2
     assert all(isinstance(slot, SlotDeclaration) for slot in slots)
+
+    default_stmt = loader.get_sql("list_users")
+    assert "is_active = TRUE" in default_stmt.sql
+    assert "tenant_id = :tenant_id" in default_stmt.sql
+    assert "1=1" in default_stmt.sql
+    assert "created_at DESC" in default_stmt.sql
 
     overridden = loader.get_sql(
         "list_users",
@@ -371,9 +400,9 @@ def test_config_backed_service_and_cursor_pagination() -> None:
         CursorFilter(keys=(CursorKey("id"),), limit=2),
         schema_type=UserRow,
     )
-    assert isinstance(page1, CursorPagination)
     assert len(page1.items) == 2
     assert page1.has_next is True
+    assert page1.has_previous is False
     assert page1.next_cursor is not None
 
     page2 = service.paginate(
@@ -381,7 +410,6 @@ def test_config_backed_service_and_cursor_pagination() -> None:
         CursorFilter(keys=(CursorKey("id"),), limit=2, cursor=page1.next_cursor),
         schema_type=UserRow,
     )
-    assert isinstance(page2, CursorPagination)
     assert len(page2.items) == 2
     assert page2.has_next is False
 
@@ -407,7 +435,7 @@ def test_filter_dependencies_contract() -> None:
         },
     )
     offset_deps = create_filter_dependencies(offset_config)
-    assert {"limit_offset_filter", "filters", "is_active_boolean_filter", "tier_choices_filter"}.issubset(offset_deps)
+    assert {"limit_offset_filter", "filters", "is_active_boolean_filter", "tier_choices_filter"} <= set(offset_deps)
 
     cursor_config = cast(
         "FilterConfig",
@@ -420,11 +448,11 @@ def test_filter_dependencies_contract() -> None:
         },
     )
     cursor_deps = create_filter_dependencies(cursor_config)
-    assert {"cursor_filter", "filters"}.issubset(cursor_deps)
+    assert {"cursor_filter", "filters"} <= set(cursor_deps)
 
 
-def test_query_builder_and_dialect_contracts() -> None:
-    """Verify CTE DML, upsert, DDL, ORDER BY guardrails, null equality, quantifiers, and vectors."""
+def test_query_builder_dml_ddl_and_filters() -> None:
+    """Verify CTE DML, upsert, DDL, null equality, quantifiers, and OrderByFilter SQL."""
     cte_update = (
         sql.update("accounts")
         .with_cte("stale_ids", sql.select("id").from_("accounts").where_eq("active", False))
@@ -449,15 +477,20 @@ def test_query_builder_and_dialect_contracts() -> None:
         .if_not_exists()
         .column('"EventId"', "UUID", primary_key=True)
     )
-    assert '"app_schema"."AuditEvents"' in ddl.build(dialect="postgres").sql
+    rendered_ddl = ddl.build(dialect="postgres").sql
+    assert "CREATE TABLE IF NOT EXISTS" in rendered_ddl
+    assert '"app_schema"."AuditEvents"' in rendered_ddl
 
-    assert (
-        "IS NULL" in sql.select("*").from_("users").where_eq("deleted_at", None).build(dialect="postgres").sql.upper()
-    )
-    assert "NOT" in sql.select("*").from_("users").where_neq("deleted_at", None).build(dialect="postgres").sql.upper()
-    assert (
+    null_eq = sql.select("*").from_("users").where_eq("deleted_at", None).build(dialect="postgres")
+    assert "IS NULL" in null_eq.sql.upper() and not null_eq.parameters
+    null_neq = sql.select("*").from_("users").where_neq("deleted_at", None).build(dialect="postgres")
+    assert "NOT" in null_neq.sql.upper() and not null_neq.parameters
+
+    not_any_built = (
         sql.select("*").from_("users").where(sql.not_any_("status", ["suspended", "banned"])).build(dialect="postgres")
     )
+    assert len(not_any_built.parameters) == 2
+
     subq = sql.select("user_id").from_("blocks").where_eq("reason", "spam")
     assert (
         "spam" in sql.select("*").from_("users").where(sql.exists_(subq)).build(dialect="postgres").parameters.values()
@@ -470,24 +503,37 @@ def test_query_builder_and_dialect_contracts() -> None:
         .build(dialect="postgres")
         .parameters.values()
     )
-    with pytest.raises(SQLBuilderError):
+    with pytest.raises(SQLBuilderError, match="Unsupported subquery type: list"):
         sql.select("*").from_("users").where(sql.in_([1, 2, 3]))
 
-    ordered = sql.select("u.id").from_("users", alias="u").order_by(("u.name", "desc", "last"), ("u.id", "asc"))
-    assert '"u"."name" DESC NULLS LAST' in ordered.build(dialect="postgres").sql
-    with pytest.raises(SQLBuilderError):
+    order_filter = OrderByFilter(field_name="last_login_at", sort_order="desc", nulls="last")
+    filtered = order_filter.append_to_statement(sql.select("id", dialect="postgres").from_("users").to_statement())
+    assert "NULLS LAST" in filtered.compile()[0]
+
+
+def test_query_builder_order_by_vectors_and_dialects() -> None:
+    """Verify ORDER BY guardrails, Oracle SYSDATE, vectors, DDL factories, and dialect exports."""
+    pair_ordered = sql.select("u.id", "u.name").from_("users", alias="u").order_by("u.name", "desc", "u.id", "asc")
+    assert '"u"."name" DESC' in pair_ordered.build(dialect="postgres").sql
+    tuple_ordered = sql.select("u.id").from_("users", alias="u").order_by(("u.name", "desc", "last"), ("u.id", "asc"))
+    assert '"u"."name" DESC NULLS LAST' in tuple_ordered.build(dialect="postgres").sql
+
+    with pytest.raises(SQLBuilderError, match="sort direction"):
         sql.select("id").from_("users").order_by("desc")
-    with pytest.raises(SQLBuilderError):
+    with pytest.raises(SQLBuilderError, match="expression"):
         sql.select("a = 1").from_("users")
-    with pytest.raises(SQLBuilderError):
+    with pytest.raises(SQLBuilderError, match="Invalid ORDER BY expression"):
         sql.select("id").from_("users").order_by(cast("Any", ["name"]))
-    with pytest.raises(SQLParsingError):
+    with pytest.raises(SQLParsingError, match="Invalid ORDER BY expression"):
         SQL("SELECT id FROM users").order_by(cast("Any", 123))
+
     inline_asc = SQL("SELECT id FROM users", statement_config=StatementConfig(enable_parsing=False)).order_by("id ASC")
     assert "ASC" in inline_asc.sql.upper()
 
     sysdate_sql = sql.select("sysdate", dialect="oracle").build(dialect="oracle").sql
     assert "SYSDATE" in sysdate_sql.upper() and '"SYSDATE"' not in sysdate_sql.upper()
+    sysdate_order = sql.select("id", dialect="oracle").from_("t").order_by("sysdate desc").build(dialect="oracle").sql
+    assert "SYSDATE DESC" in sysdate_order.upper()
 
     distance = sql.column("embedding").vector_distance([0.1, 0.2, 0.3], metric="cosine")
     assert (
@@ -499,39 +545,44 @@ def test_query_builder_and_dialect_contracts() -> None:
         .build(dialect="postgres")
         .sql
     )
-
-    for factory in (
-        CreateTable.from_metadata,
-        CreateTable.from_arrow_schema,
-        CreateTable.from_records,
-        CreateIndex.from_metadata,
-        compile_table_ddl_results,
-    ):
-        assert callable(factory)
+    assert all(
+        callable(factory)
+        for factory in (
+            CreateTable.from_metadata,
+            CreateTable.from_arrow_schema,
+            CreateTable.from_records,
+            CreateIndex.from_metadata,
+            compile_table_ddl_results,
+        )
+    )
     assert issubclass(Sybase, sqlglot.Dialect)
     assert issubclass(SQLAnywhere, sqlglot.Dialect)
     assert issubclass(DB2, object)
     assert issubclass(DB2Tokenizer, object)
-    assert {"Sybase", "SQLAnywhere"}.issubset(dialects_pkg.__all__)
-    assert callable(OrderByFilter(field_name="last_login_at", sort_order="desc", nulls="last").append_to_statement)
+    assert {"Sybase", "SQLAnywhere"} <= set(dialects_pkg.__all__)
 
 
-def test_sqlite_cache_holder_and_arrow_reader_contracts() -> None:
-    """Verify WeakSet cache holders, zero-copy AST sharing, single-pass ArrowResult, and PEP 562 barrels."""
-    for pkg in (sqlspec_pkg, dialects_pkg, events_pkg, storage_pkg):
-        assert hasattr(pkg, "__getattr__") and hasattr(pkg, "__dir__")
-    for pkg in (sqlspec_pkg, events_pkg, storage_pkg):
-        assert hasattr(pkg, "_EXPORTS")
+def test_public_cache_sharing_barrels_and_arrow_reader() -> None:
+    """Verify public cache sharing and reset, PEP 562 barrels, AST ownership, and ArrowResult."""
+    assert all(
+        hasattr(pkg, "__getattr__") and hasattr(pkg, "__dir__")
+        for pkg in (sqlspec_pkg, dialects_pkg, events_pkg, storage_pkg)
+    )
+    assert "SQL" in sqlspec_pkg.__all__
+    assert "AsyncEventChannel" in events_pkg.__all__
+    assert "AsyncStoragePipeline" in storage_pkg.__all__
     assert utils_pkg.__all__ == ()
-    assert isinstance(sqlspec_cache.__dict__["_statement_cache_holders"], WeakSet)
-    assert callable(clear_all_caches)
 
+    clear_all_caches()
+    assert get_cache_statistics()["query"].total_operations == 0
     sqlite_cfg = SqliteConfig(connection_config={"database": ":memory:"})
-    holder = sqlite_cfg.driver_features["_statement_cache_holder"]
-    assert isinstance(holder, StatementCacheHolder)
-    with sqlite_cfg.provide_session() as s1, sqlite_cfg.provide_session() as s2:
-        assert cast("Any", s1)._cache_holder is holder
-        assert cast("Any", s2)._statement_cache is cast("Any", s1)._statement_cache
+    with sqlite_cfg.provide_session() as s1:
+        s1.execute("SELECT 1")
+    with sqlite_cfg.provide_session() as s2:
+        s2.execute("SELECT 1")
+    assert get_cache_statistics()["query"].hits >= 1
+    clear_all_caches()
+    assert get_cache_statistics()["query"].total_operations == 0
 
     parsed_expr = sqlglot.parse_one("SELECT 1")
     state = ProcessedState(
@@ -556,21 +607,40 @@ def test_sqlite_cache_holder_and_arrow_reader_contracts() -> None:
     assert len(rows_first) == 2
     assert rows_first.get_data().read_all().num_rows == 2
 
-    assert {"enable_custom_adapters", "custom_window_functions", "default_transaction_mode"}.issubset(
+
+def test_sqlite_driver_surface_and_retired_methods() -> None:
+    """Verify retired backup/run_in_transaction methods remain absent and Arrow/storage methods exist."""
+    assert not hasattr(SqliteDriver, "backup")
+    assert not hasattr(SqliteDriver, "run_in_transaction")
+    assert not hasattr(SqliteConfig, "backup")
+    assert not hasattr(SqliteConfig, "run_in_transaction")
+    assert not hasattr(AiosqliteDriver, "backup")
+    assert not hasattr(AiosqliteDriver, "run_in_transaction")
+    assert not hasattr(AiosqliteConfig, "backup")
+    assert not hasattr(AiosqliteConfig, "run_in_transaction")
+    assert callable(SqliteDriver.load_from_arrow)
+    assert callable(AiosqliteDriver.load_from_arrow)
+    assert callable(SqliteDriver.select_to_storage)
+    assert callable(SqliteDriver.transaction)
+    assert {"enable_custom_adapters", "custom_window_functions", "default_transaction_mode"} <= set(
         SqliteDriverFeatures.__annotations__
     )
-    assert {"enable_custom_adapters", "custom_window_functions", "default_transaction_mode"}.issubset(
+    assert {"enable_custom_adapters", "custom_window_functions", "default_transaction_mode"} <= set(
         AiosqliteDriverFeatures.__annotations__
     )
-    assert ReplicaGroup is not None and ReplicaSpec is not None and TenantContext is not None
-    assert SQLSpecTransactionMiddleware is not None
-    assert FileExistsInStorageError is not None and AmbiguousIdentifierError is not None
+    assert {"SQLSpecTransactionMiddleware"} <= set(importlib.import_module("sqlspec.extensions.starlette").__all__)
+    assert {"FileExistsInStorageError", "AmbiguousIdentifierError"} <= set(
+        importlib.import_module("sqlspec.exceptions").__all__
+    )
 
 
 def test_fixtures_schema_hydration_and_stack(tmp_path: Path) -> None:
-    """Verify multi-key fixtures, sharded export, schema normalization asymmetry, hydrators, and StatementStack."""
+    """Verify multi-key fixtures, JSON string preservation, schema normalization, hydration, and stack."""
     assert inspect.signature(SyncDriverAdapterBase.to_schema).parameters["normalize_nested"].default is True
     assert inspect.signature(to_schema).parameters["normalize_nested"].default is False
+    export_params = inspect.signature(export_table_fixtures_sync).parameters
+    assert "file_format" not in export_params
+    assert {"max_shard_bytes", "max_rows_per_shard"} <= set(export_params)
 
     class NestedChild(msgspec.Struct, rename="camel"):
         first_name: str
@@ -582,7 +652,7 @@ def test_fixtures_schema_hydration_and_stack(tmp_path: Path) -> None:
         to_schema({"child": {"first_name": "Ada"}}, schema_type=NestedParent, normalize_nested=True).child.first_name
         == "Ada"
     )
-    with pytest.raises(msgspec.ValidationError):
+    with pytest.raises(msgspec.ValidationError, match="firstName"):
         to_schema({"child": {"first_name": "Ada"}}, schema_type=NestedParent)
 
     class HydrateStruct(msgspec.Struct):
@@ -595,49 +665,51 @@ def test_fixtures_schema_hydration_and_stack(tmp_path: Path) -> None:
         HydrateStruct(id=2, name="Lin"),
     ]
 
-    dd_sql_dir = (
-        Path(inspect.getfile(SqliteDriver)).resolve().parents[2] / "data_dictionary" / "dialects" / "sqlite" / "sql"
-    )
     resolved_tmp = tmp_path.resolve()
-    registry_any: Any = storage_registry
-    for directory in (resolved_tmp, dd_sql_dir):
-        registry_any._instances[directory.as_uri()] = storage_registry.get(directory, backend="local")
-
     config = SQLSpec().add_config(SqliteConfig(connection_config={"database": ":memory:"}))
+    initial_stack = StatementStack()
     stack = (
-        StatementStack()
-        .push_execute(
+        initial_stack.push_execute(
             "CREATE TABLE rules (id INTEGER PRIMARY KEY, scope_id TEXT NOT NULL, "
             "rule_key TEXT NOT NULL, label TEXT NOT NULL, UNIQUE (scope_id, rule_key))"
         )
         .push_execute_many(
-            "INSERT INTO rules (id, scope_id, rule_key, label) VALUES (?, ?, ?, ?)", [(1, "global", "r1", "v1")]
+            "INSERT INTO rules (id, scope_id, rule_key, label) VALUES (?, ?, ?, ?)",
+            [(1, "global", "r1", "v1")],
         )
         .push_execute("SELECT id, rule_key, label FROM rules")
     )
+    assert len(initial_stack) == 0
     with config.provide_session() as session:
         results = session.execute_stack(stack)
         assert isinstance(results, tuple) and len(results) == 3
         assert all(isinstance(r, StackResult) for r in results)
-        assert isinstance(results[-1].result, SQLResult)
+        query_result = results[-1].result
+        assert isinstance(query_result, SQLResult)
+        assert query_result.all() == [{"id": 1, "rule_key": "r1", "label": "v1"}]
 
-        fixture_file = resolved_tmp / "rules.jsonl"
-        fixture_file.write_text(
-            '{"id": 1, "scope_id": "global", "rule_key": "r1", "label": "v2"}\n'
-            '{"id": 2, "scope_id": "global", "rule_key": "r2", "label": "new"}\n',
+        (resolved_tmp / "rules.jsonl").write_text(
+            '{"id": 1, "scope_id": "other", "rule_key": "r1", "label": "true", "extra": "ignored"}\n'
+            '{"id": 2, "scope_id": "global", "rule_key": "r2", "label": "[1]"}\n',
             encoding="utf-8",
         )
         counts = load_table_fixtures_sync(
             session,
             resolved_tmp,
             tables=["rules"],
+            table_order=["nonexistent_table", "rules"],
             conflict_keys={"rules": (("id",), ("scope_id", "rule_key"))},
             ignore_unknown_columns=True,
             exclude_update_columns=["scope_id"],
         )
         assert counts == {"rules": 2}
-        exported = export_table_fixtures_sync(session, resolved_tmp, tables=["rules"], compress=False, jsonl=True)
-        assert exported == {"rules": 2}
+        assert session.select("SELECT id, scope_id, rule_key, label FROM rules ORDER BY id") == [
+            {"id": 1, "scope_id": "global", "rule_key": "r1", "label": "true"},
+            {"id": 2, "scope_id": "global", "rule_key": "r2", "label": "[1]"},
+        ]
+        assert export_table_fixtures_sync(session, resolved_tmp, tables=["rules"], compress=False, jsonl=True) == {
+            "rules": 2
+        }
 
     async def _run_async_export() -> dict[str, int]:
         cfg = AiosqliteConfig(connection_config={"database": ":memory:"})
@@ -663,13 +735,12 @@ def test_fixtures_schema_hydration_and_stack(tmp_path: Path) -> None:
 
 def test_postgres_extensions_events_migrations_and_utilities() -> None:
     """Verify Postgres extension probing, AlloyDB guard, events, migrations, T-SQL DECLARE, and utilities."""
-    for dialect_cls in (PGVector, ParadeDB, PGTextSearch):
-        assert issubclass(dialect_cls, object)
+    assert all(issubclass(cls, object) for cls in (PGVector, ParadeDB, PGTextSearch))
     features: dict[str, Any] = {"enable_pgvector": True, "enable_paradedb": False, "enable_pg_textsearch": True}
     probes = build_postgres_extension_probe_names(
         {"enable_pgvector": True, "enable_paradedb": True, "enable_pg_textsearch": True}
     )
-    assert {"vector", "pg_search", "pg_textsearch"}.issubset(probes)
+    assert {"vector", "pg_search", "pg_textsearch"} <= set(probes)
     promoted, pgvector_ok, paradedb_ok = resolve_postgres_extension_state(
         StatementConfig(dialect="postgres"), features, detected_extensions={"vector", "pg_textsearch"}
     )
@@ -691,31 +762,41 @@ def test_postgres_extensions_events_migrations_and_utilities() -> None:
         "host": "localhost",
         "port": 5432,
     }
-    assert callable(parse_mysql_dsn) and callable(parse_odbc_connection_string)
-    assert callable(get_env) and callable(get_env_with_aliases) and callable(is_env_set)
-
-    assert hasattr(AsyncEventChannel, "subscribe") and not hasattr(SyncEventChannel, "subscribe")
-    assert (
-        callable(claim_verified)
-        and callable(lock_clause)
-        and callable(row_limit_clause)
-        and callable(select_limit_prefix)
+    assert all(
+        callable(fn)
+        for fn in (
+            parse_mysql_dsn,
+            parse_odbc_connection_string,
+            get_env,
+            get_env_with_aliases,
+            is_env_set,
+            claim_verified,
+            lock_clause,
+            row_limit_clause,
+            select_limit_prefix,
+            canonicalize_sql_sections,
+            canonicalize_python_sections,
+            match_migration_checksums,
+            read_git_ref_migration_files,
+        )
     )
+    assert hasattr(AsyncEventChannel, "subscribe") and not hasattr(SyncEventChannel, "subscribe")
     assert issubclass(SQLSpecChannelsBackend, object)
-
-    for sym in (AuditDirection, ChecksumFormat, ChecksumMatch, DriftSection, MigrationChecksums):
-        assert sym is not None
-    assert callable(canonicalize_sql_sections) and callable(canonicalize_python_sections)
-    assert callable(match_migration_checksums) and callable(read_git_ref_migration_files)
+    assert {
+        "AuditDirection",
+        "ChecksumFormat",
+        "ChecksumMatch",
+        "DriftSection",
+        "MigrationChecksums",
+    } <= set(importlib.import_module("sqlspec.migrations.checksum").__all__)
 
     sync_tracker = SyncMigrationTracker(version_table_name='"app_schema"."DdlMigrations"')
-    assert sync_tracker.version_table_schema == "app_schema" and sync_tracker.version_table_name == "DdlMigrations"
+    assert sync_tracker.version_table_schema == "app_schema"
+    assert sync_tracker.version_table_name == "DdlMigrations"
+    assert sync_tracker.version_table == '"app_schema"."DdlMigrations"'
     assert "down_checksum" in inspect.signature(SyncMigrationTracker.record_migration).parameters
     assert "down_checksum" in inspect.signature(SyncMigrationTracker.update_checksum).parameters
     assert AsyncMigrationTracker(version_table_name="app_schema.ddl_migrations").version_table_schema == "app_schema"
-
-    for method_name in ("unregister_backend", "is_backend_registered", "list_backends", "clear_backends"):
-        assert callable(getattr(StorageRegistry, method_name))
 
     sqlite_cfg = SqliteConfig(connection_config={"database": ":memory:"})
     assert resolve_adapter_name(sqlite_cfg) == "sqlite"
@@ -726,10 +807,17 @@ def test_postgres_extensions_events_migrations_and_utilities() -> None:
         is not None
     )
 
-    for vector_flag_dialect in ("bigquery", "spanner"):
-        assert get_dialect_config(vector_flag_dialect).get_feature_flag("supports_vectors") is True
-    for vector_version_dialect in ("cockroachdb", "duckdb", "oracle"):
-        assert get_dialect_config(vector_version_dialect).get_feature_version("supports_vectors") is not None
+
+@pytest.mark.parametrize("dialect_name", ["bigquery", "spanner"])
+def test_vector_feature_flag_dialects(dialect_name: str) -> None:
+    """Verify dialects advertising native vector support via feature flags."""
+    assert get_dialect_config(dialect_name).get_feature_flag("supports_vectors") is True
+
+
+@pytest.mark.parametrize("dialect_name", ["cockroachdb", "duckdb", "oracle"])
+def test_vector_feature_version_dialects(dialect_name: str) -> None:
+    """Verify dialects advertising minimum versions for vector support."""
+    assert get_dialect_config(dialect_name).get_feature_version("supports_vectors") is not None
 
 
 @pytest.mark.parametrize("cmd_cls", [SyncMigrationCommands, AsyncMigrationCommands])
@@ -738,49 +826,69 @@ def test_migration_command_signatures(cmd_cls: type[Any]) -> None:
     assert "verify_checksums" in inspect.signature(cmd_cls.upgrade).parameters
     assert "verify_checksums" in inspect.signature(cmd_cls.downgrade).parameters
     assert "against_ref" in inspect.signature(cmd_cls.verify).parameters
-    assert {"accept_checksums", "versions"}.issubset(inspect.signature(cmd_cls.fix).parameters)
+    assert {"accept_checksums", "versions"} <= set(inspect.signature(cmd_cls.fix).parameters)
 
 
 def test_adk_deprecated_but_retained() -> None:
-    """Verify ADK exports remain importable in 0.78.0 and emit DeprecationWarning."""
+    """Verify ADK exports remain importable in 0.78.0 with bounded-session parameters and emit DeprecationWarning."""
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        adk_mod = importlib.import_module("sqlspec.extensions.adk")
-        prune_report = adk_mod.PruneReport
-        session_service = adk_mod.SQLSpecSessionService
-        memory_service = adk_mod.SQLSpecMemoryService
-        sync_memory_service = adk_mod.SQLSpecSyncMemoryService
-        artifact_service = adk_mod.SQLSpecArtifactService
-        helpers = (
-            adk_mod.prune_sessions,
-            adk_mod.prune_events,
-            adk_mod.prune_memory,
-            adk_mod.prune_artifacts,
-            adk_mod.prune_user_state,
-        )
+        adk_mod: Any = importlib.import_module("sqlspec.extensions.adk")
+        prune_report: Any = adk_mod.PruneReport
+        session_service: Any = adk_mod.SQLSpecSessionService
+        memory_service: Any = adk_mod.SQLSpecMemoryService
+        sync_memory_service: Any = adk_mod.SQLSpecSyncMemoryService
+        artifact_service: Any = adk_mod.SQLSpecArtifactService
     assert any(issubclass(w.category, DeprecationWarning) for w in caught)
     assert issubclass(session_service, object)
     assert issubclass(memory_service, object)
     assert issubclass(sync_memory_service, object)
     assert issubclass(artifact_service, object)
     assert set(prune_report.__annotations__) == {"deleted_count", "elapsed_ms", "table"}
-    assert all(callable(helper) for helper in helpers)
+    assert {"app_name", "user_id", "session_id", "config"} <= set(
+        inspect.signature(adk_mod.SQLSpecSessionService.get_session).parameters
+    )
+    assert {"app_name", "user_id", "order_by", "descending", "limit", "offset"} <= set(
+        inspect.signature(adk_mod.SQLSpecSessionService.list_sessions).parameters
+    )
     cfg = GetSessionConfig(num_recent_events=200, after_timestamp=1_725_000_000.0)
     assert cfg.num_recent_events == 200
 
 
+@pytest.mark.parametrize(
+    ("helper_name", "valid_kwargs"),
+    [
+        ("prune_sessions", {"target": object(), "idle_days": 30, "app_name": "app"}),
+        ("prune_events", {"target": object(), "older_than_days": 90, "app_name": "app"}),
+        ("prune_memory", {"target": object(), "older_than_days": 90, "app_name": "app", "scope": "user"}),
+        ("prune_artifacts", {"target": object(), "older_than_days": 90, "app_name": "app"}),
+        ("prune_user_state", {"target": object(), "idle_days": 180, "app_name": "app"}),
+    ],
+)
+def test_adk_retention_helpers_reject_unknown_kwargs(helper_name: str, valid_kwargs: dict[str, Any]) -> None:
+    """Verify ADK retention helpers accept documented kwargs and reject unknown kwargs with TypeError."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        helper = getattr(importlib.import_module("sqlspec.extensions.adk"), helper_name)
+    pending = helper(**valid_kwargs)
+    if hasattr(pending, "close"):
+        pending.close()
+    with pytest.raises(TypeError, match="unsupported_option"):
+        helper(target=object(), unsupported_option=1)
+
+
 def test_cloud_warehouse_and_spanner_dialect_contracts() -> None:
-    """Verify Databricks, Snowflake, Teradata, and Spanner dialect contracts."""
+    """Verify Databricks, Snowflake, Teradata, and Spanner dialect graph/vector contracts."""
     assert DatabricksConfig.adapter_name == "databricks"
     assert DatabricksConfig.supports_transactions is False
     assert DatabricksConfig.supports_native_arrow_export is True
     assert DatabricksConfig.supports_native_arrow_import is True
     assert DatabricksConfig.supports_arrow_streaming is True
-    assert (
-        issubclass(SnowflakeConfig, object) and "enable_stage_parquet_load" in SnowflakeDriverFeatures.__annotations__
-    )
+    assert "enable_stage_parquet_load" in SnowflakeDriverFeatures.__annotations__
     assert callable(snowflake_escape_literal_percent)
-    assert issubclass(TeradataConfig, object) and "query_band" in TeradataDriverFeatures.__annotations__
+    assert issubclass(SnowflakeConfig, object)
+    assert issubclass(TeradataConfig, object)
+    assert "query_band" in TeradataDriverFeatures.__annotations__
     assert importlib.util.find_spec("sqlspec.adapters.pg8000") is not None
     assert importlib.util.find_spec("sqlspec.adapters.pydrda") is not None
 
@@ -792,14 +900,35 @@ def test_cloud_warehouse_and_spanner_dialect_contracts() -> None:
         read="spanner",
     )
     assert isinstance(parsed_graph.this, SpannerPropertyGraph)
+    assert "DROP PROPERTY GRAPH IF EXISTS FinGraph" in sqlglot.parse_one(
+        "DROP PROPERTY GRAPH IF EXISTS FinGraph", read="spanner"
+    ).sql("spanner")
     built_gt = graph_table(
         "FinGraph", "(a:Account)-[t:Transfers]->(b:Account)", ["a.id AS id"], where="a.id = @account_id"
     )
     assert isinstance(built_gt, SpannerGraphTable) and "GRAPH_TABLE" in built_gt.sql("spanner")
 
+    vec_idx = (
+        "CREATE VECTOR INDEX IF NOT EXISTS idx_mem_vec "
+        "ON adk_memory (embedding) STORING (content_text) "
+        "WHERE embedding IS NOT NULL "
+        "OPTIONS (distance_type = 'COSINE', tree_depth = 2)"
+    )
+    rendered_vec = sqlglot.transpile(vec_idx, read="spanner", write="spanner")[0]
+    assert "CREATE VECTOR INDEX IF NOT EXISTS idx_mem_vec" in rendered_vec
+    assert "STORING (content_text)" in rendered_vec
+    assert (
+        "DROP VECTOR INDEX idx_mem_vec"
+        in sqlglot.transpile("DROP VECTOR INDEX idx_mem_vec", read="spanner", write="spanner")[0]
+    )
+    assert (
+        "DROP SEARCH INDEX idx_mem_fts"
+        in sqlglot.transpile("DROP SEARCH INDEX idx_mem_fts", read="spanner", write="spanner")[0]
+    )
+
 
 def test_adbc_duckdb_error_mapping_and_duckdb_contract(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify 0.78.0 ADBC DuckDB IO/OOM error mapping and DuckDB ARROW_MIN_ROWS contract."""
+    """Verify DuckDB ARROW_MIN_ROWS/divergent types and optional ADBC driver mappings."""
     duckdb_core = _load_adapter_core_module(monkeypatch, "duckdb")
     assert duckdb_core.ARROW_MIN_ROWS == 64
     assert duckdb_core.description_has_arrow_divergent_types([("id", "INTEGER", None, None, None, None, None)]) is False
@@ -894,20 +1023,3 @@ def test_spanner_events_runtime_hints_contract(monkeypatch: pytest.MonkeyPatch) 
             and hints.cleanup_on_ack is False
             and hints.use_run_in_transaction is True
         )
-
-
-def _load_adapter_core_module(monkeypatch: pytest.MonkeyPatch, adapter_name: str) -> Any:
-    """Load an adapter pure-Python core module without importing its optional driver package."""
-    adapter_dir = Path(inspect.getfile(sqlspec_pkg)).resolve().parent / "adapters" / adapter_name
-    pkg_name = f"sqlspec.adapters.{adapter_name}"
-    if pkg_name not in sys.modules:
-        pkg_mod = ModuleType(pkg_name)
-        pkg_mod.__path__ = [str(adapter_dir)]
-        monkeypatch.setitem(sys.modules, pkg_name, pkg_mod)
-    core_path = adapter_dir / "core.py"
-    spec = importlib.util.spec_from_file_location(f"{pkg_name}.core", core_path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, f"{pkg_name}.core", module)
-    spec.loader.exec_module(module)
-    return module

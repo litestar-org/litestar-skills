@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib
 import shutil
+import subprocess
+import types
 from pathlib import Path
 
 import pytest
@@ -203,6 +205,120 @@ def test_optional_flow_scan_graceful_fallback_when_absent(
     monkeypatch.setattr(shutil, "which", _missing_flow)
     monkeypatch.setattr(check_skills, "REPO_ROOT", tmp_path)
     assert check_skills.main(["--with-flow"]) == 0
+
+
+def test_check_file_still_checks_api_when_bad_section_breaks_filtered_ast(tmp_path: Path) -> None:
+    """Verify # Bad: inside a compound block does not bypass raw_code import or kwarg checks."""
+    target = tmp_path / "skills" / "demo" / "SKILL.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        "# Demo\n\n```python\nfrom litestar import DefinitelyMissingSymbol\n\n"
+        "def handler() -> None:\n    # Bad:\n    pass\n```\n",
+        encoding="utf-8",
+    )
+    findings = check_skills.check_file(
+        target,
+        repo_root=tmp_path,
+        target_roots=frozenset({"litestar"}),
+        upstream_roots=frozenset({"litestar"}),
+        check_api=True,
+    )
+    assert any(f.code == "broken-import" for f in findings)
+
+
+def test_resolve_symbol_handles_lazy_import_error_without_crashing(tmp_path: Path) -> None:
+    """Verify PEP 562 lazy exports raising ImportError do not crash kwarg resolution."""
+    fake_mod = types.ModuleType("demo_lazy")
+
+    def _lazy_getattr(name: str) -> object:
+        msg = f"optional extra missing for {name}"
+        raise ImportError(msg)
+
+    fake_mod.__getattr__ = _lazy_getattr  # type: ignore[method-assign]
+    cache: dict[str, object | str] = {"demo_lazy": fake_mod}
+
+    target = tmp_path / "skills" / "demo" / "SKILL.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        "# Demo\n\n```python\nfrom demo_lazy import optional_fn\noptional_fn(x=1)\n```\n",
+        encoding="utf-8",
+    )
+    findings = check_skills.check_file(
+        target,
+        repo_root=tmp_path,
+        target_roots=frozenset({"demo_lazy"}),
+        upstream_roots=frozenset({"demo_lazy"}),
+        check_api=True,
+        module_cache=cache,
+    )
+    assert findings == []
+
+    direct_findings = check_skills.check_file(
+        target,
+        repo_root=tmp_path,
+        target_roots=frozenset(),
+        upstream_roots=frozenset({"demo_lazy"}),
+        check_api=True,
+        module_cache=cache,
+    )
+    assert direct_findings == []
+
+
+def test_check_file_flags_unclosed_fence_and_ignores_relative_imports(tmp_path: Path) -> None:
+    """Verify unclosed fences at EOF are flagged and relative imports are not resolved as upstream."""
+    target = tmp_path / "skills" / "demo" / "SKILL.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        "# Demo\n\n```python\nfrom .litestar import local_app\n```\n\n```python\nx = 1\n",
+        encoding="utf-8",
+    )
+    findings = check_skills.check_file(
+        target,
+        repo_root=tmp_path,
+        target_roots=frozenset({"litestar"}),
+        upstream_roots=frozenset({"litestar"}),
+        check_api=True,
+    )
+    assert [f.code for f in findings] == ["unclosed-fence"]
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stdout", "stderr", "expected_exit"),
+    [
+        (2, "", "Unknown option '--format'", 1),
+        (1, "not-json", "boom", 1),
+        (0, '{"ok": true}', "", 1),
+        (1, '{"findings": []}', "internal error", 1),
+        (0, '{"findings": []}', "", 0),
+        (
+            1,
+            '{"findings": [{"level": "required", "file_path": "a.md", "line": 1, "code": "x", "message": "m"}]}',
+            "",
+            1,
+        ),
+    ],
+)
+def test_optional_flow_scan_reports_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    returncode: int,
+    stdout: str,
+    stderr: str,
+    expected_exit: int,
+) -> None:
+    """Verify --with-flow fails on non-zero exit without findings, bad JSON, or missing findings list."""
+    (tmp_path / "skills").mkdir()
+
+    def _fake_which(_name: str) -> str:
+        return "/usr/bin/flow"
+
+    def _fake_run(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(["flow"], returncode, stdout=stdout, stderr=stderr)
+
+    monkeypatch.setattr(shutil, "which", _fake_which)
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+    monkeypatch.setattr(check_skills, "REPO_ROOT", tmp_path)
+    assert check_skills.main(["--with-flow"]) == expected_exit
 
 
 @pytest.mark.parametrize(

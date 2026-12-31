@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 from tools.validate import (
     MAX_DESCRIPTION_CHARS,
@@ -99,8 +103,19 @@ def test_antigravity_manifest_rejects_unknown_key_and_bad_logo(tmp_path: Path) -
     assert any("logo path escapes repository root" in err for err in escape_errors)
 
 
-def test_opencode_plugin_rejects_commands_and_session_hooks(tmp_path: Path) -> None:
-    """Verify OpenCode plugin validation rejects slash command and session hook registration."""
+@pytest.mark.parametrize(
+    ("command_expr", "session_expr"),
+    [
+        ("ctx?.command.transform?.(() => {});", "ctx?.session.hook?.('context', () => '');"),
+        ("ctx?.command?.transform?.(() => {});", "ctx?.session?.hook?.('context', () => '');"),
+    ],
+)
+def test_opencode_plugin_rejects_commands_and_session_hooks(
+    tmp_path: Path,
+    command_expr: str,
+    session_expr: str,
+) -> None:
+    """Verify OpenCode plugin validation rejects dotted and optional-chained commands or hooks."""
     _write_minimal_repo(tmp_path)
     plugin = tmp_path / ".opencode" / "plugins" / "litestar.js"
     plugin.write_text(
@@ -108,8 +123,8 @@ def test_opencode_plugin_rejects_commands_and_session_hooks(tmp_path: Path) -> N
         'export default { id: "litestar", async setup(ctx) {\n'
         "  ctx?.skill?.transform?.(() => {});\n"
         "  ctx?.agent?.transform?.((editor) => editor.update('a', () => {}));\n"
-        "  ctx?.command.transform?.(() => {});\n"
-        "  ctx?.session.hook?.('context', () => '');\n"
+        f"  {command_expr}\n"
+        f"  {session_expr}\n"
         "} };\n",
         encoding="utf-8",
     )
@@ -201,6 +216,60 @@ def test_pack_validation_catches_unknown_keys_and_invalid_levels(tmp_path: Path)
     validate_packs(tmp_path, errors)
     assert any("unknown [pack] keys" in err for err in errors)
     assert any("invalid rule level" in err for err in errors)
+
+
+@pytest.mark.parametrize(
+    "retired_skill",
+    ["skills/litestar-build", "skills/litestar-styleguide", "skills/litestar-testing"],
+)
+def test_anti_sprawl_rejects_retired_skills(tmp_path: Path, retired_skill: str) -> None:
+    """Verify retired skill directories cannot be reintroduced."""
+    _write_minimal_repo(tmp_path)
+    (tmp_path / retired_skill).mkdir(parents=True)
+    errors: list[str] = []
+    validate_anti_sprawl(tmp_path, errors)
+    assert any(retired_skill in err for err in errors)
+
+
+def test_javascript_files_pass_syntax_and_opencode_runtime_smoke() -> None:
+    """Verify JS files parse under Node and the OpenCode plugin registers skills and readonly reviewer."""
+    node_bin = shutil.which("node")
+    assert node_bin is not None, "node must be available on PATH to verify shipped JavaScript"
+    for rel_path in (".opencode/plugins/litestar.js", "docs/_static/picker.js"):
+        check = subprocess.run([node_bin, "--check", str(REPO_ROOT / rel_path)], capture_output=True, text=True)
+        assert check.returncode == 0, check.stderr
+
+    script = (
+        "import assert from 'node:assert/strict';"
+        "import { pathToFileURL } from 'node:url';"
+        "const mod = await import(pathToFileURL(process.argv[1]).href);"
+        "const parsed = mod.parseFrontmatter("
+        '  \'---\\nname: "demo"\\ndesc: "keep #hash and\\\' quote"\\n'
+        '  bare: value # trailing\\nmismatch: "oops\\n---\\nbody\'.replace(/^  /gm, "")'
+        ");"
+        "assert.equal(parsed.data.name, 'demo');"
+        'assert.equal(parsed.data.desc, "keep #hash and\' quote");'
+        "assert.equal(parsed.data.bare, 'value');"
+        "assert.equal(parsed.data.mismatch, '\"oops');"
+        "const skills = []; const agents = [];"
+        "await mod.litestarPlugin.setup({"
+        "  skill: { transform: (fn) => fn({ get: () => null, add: (s) => skills.push(s) }) },"
+        "  agent: { transform: (fn) => fn({ update: (id, cb) => { const o = { id }; cb(o); agents.push(o); } }) },"
+        "});"
+        "assert.equal(skills.length, 17);"
+        "assert.equal(agents.length, 1);"
+        "assert.equal(agents[0].id, 'litestar-reviewer');"
+        "const denies = agents[0].permissions.filter((p) => p.effect === 'deny').map((p) => p.resource);"
+        "assert.ok(denies.includes('ruff check*--fix*'));"
+        "assert.ok(denies.includes('git diff*--output*'));"
+        "assert.ok(denies.includes('git diff*--ext-diff*'));"
+    )
+    run = subprocess.run(
+        [node_bin, "--input-type=module", "-e", script, str(REPO_ROOT / ".opencode" / "plugins" / "litestar.js")],
+        capture_output=True,
+        text=True,
+    )
+    assert run.returncode == 0, run.stderr
 
 
 def _write_minimal_repo(root: Path, version: str = "0.19.0") -> None:

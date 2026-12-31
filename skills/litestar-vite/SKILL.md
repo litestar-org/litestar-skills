@@ -13,10 +13,10 @@ Connects Vite 7/8+ (`litestar-vite-plugin`), Inertia.js, `<litestar-island>` fra
 
 - **Keep `ViteConfig` authoritative**: Python writes `.litestar.json` (atomic `0o600`, skipped when unchanged for read-only containers). Omit JS `bundleDir`, `hotFile`, and `assetUrl` overrides unless diverging intentionally.
 - **Pick one canonical mode**: `spa`, `template`, `hybrid`, or `framework` (aliases `htmx`, `inertia`, `ssr`, `ssg`, and `external` normalize silently; `external` needs `ExternalDevServer`).
-- **Env-toggle `dev_mode`**: Never commit `dev_mode=True`; prod requires `dev_mode=False`. `enabled=None` skips non-serving CLI commands; `enabled=False` disables routes, middleware, and lifespans.
+- **Env-toggle `dev_mode`**: Never commit `dev_mode=True`; omit `dev_mode` so `VITE_DEV_MODE` defaults to `False` (fail-closed in prod). `enabled=None` skips non-serving CLI commands; `enabled=False` disables routes, middleware, and lifespans.
 - **Guard Vitest and hide sourcemaps**: Wrap `litestar(...)` and `litestarViteSsrPlugin(...)` with `!process.env.VITEST`. Set `build.sourcemap: "hidden"` and `DeployConfig.include_sourcemaps=False`.
 - **Single-port proxy & `ASGIMiddleware`**: Keep HTTP and HMR WS on the Litestar origin (`proxy_mode`: `"vite"`, `"proxy"`, or `None`; `VITE_PROXY_MODE=direct` warns -> `"vite"`). Pass configured `InertiaMiddleware()`, `ProxyHeadersMiddleware(...)`, `ViteProxyMiddleware(...)`, and `SSRProxyMiddleware(...)` instances directly — never `DefineMiddleware` or bare classes.
-- **Vite 8+ config**: Put Vite 8.1+ HMR network fields under `server.ws` (`server.hmr = false` still disables HMR). Use `build.rolldownOptions.output.manualChunks`.
+- **Vite 8+ config**: Put Vite 8.1+ HMR network fields under `server.ws` (`server.hmr = false` still disables HMR). Prefer `build.rolldownOptions.output.codeSplitting`; `output.manualChunks` accepts a function callback only and is deprecated in Rolldown.
 - **SPA `Accept` & 404 ownership**: `VitePlugin` registers no global `NotFoundException` override; SPA fallbacks honor `Accept` (`request_accepts_html()`), emit `Vary: Accept`, and cache via `spa_cache_key_builder`. Static misses return `MediaType.TEXT` 404.
 - **Runtime extras over `nodeenv`**: Omit `executor` to auto-detect `bun`/`deno`/`pnpm`/`yarn`/`npm` from lockfiles. Prefer `litestar-vite[node]`, `[bun]`, or `[deno]` over deprecated `nodeenv` (`detect_nodeenv=True` / `provisioning_mode="nodeenv"` warn). Install `litestar-vite[cli]` (`click`) for `litestar assets` commands.
 - **Stale-chunk recovery**: Call `registerPreloadErrorHandler()` (`litestar-vite-plugin/helpers`) in standalone SPA entrypoints (auto-wired by `assets init` scaffolds).
@@ -26,20 +26,18 @@ Connects Vite 7/8+ (`litestar-vite-plugin`), Inertia.js, `<litestar-island>` fra
 
 On Litestar 3.0, `VitePlugin`/`InertiaPlugin` register typed `litestar.di.Provider` entries (`ViteConfig`, `ViteAssetLoader`, `FragmentEngine` when enabled, `InertiaConfig`) in the outermost `dependency_scopes` without overwriting user providers.
 
-For HTMX (`mode="template"` + `HTMXPlugin()`), server routes, queues, and shared conventions, see sibling `litestar-htmx`, `litestar`, `litestar-queues`, and `litestar-styleguide` skills.
+For HTMX (`mode="template"` + `HTMXPlugin()`), server routes, and queues, see sibling `litestar-htmx`, `litestar`, and `litestar-queues` skills.
 
 ## Minimal SPA Setup
 
 ```python
-import os
 from litestar import Litestar
 from litestar_vite import PathConfig, TypeGenConfig, ViteConfig, VitePlugin
 
 vite_config = ViteConfig(
     mode="spa",
-    dev_mode=os.getenv("ENV", "dev") == "dev",
     paths=PathConfig(resource_dir="src", bundle_dir="public", hot_file="hot"),
-    types=TypeGenConfig(generate_page_props=False, output="src/generated"),
+    types=TypeGenConfig(generate_page_props=False),
 )
 app = Litestar(plugins=[VitePlugin(config=vite_config)])
 ```
@@ -60,7 +58,7 @@ export default defineConfig({
 ```
 
 ```bash
-litestar assets init --template react-inertia  # scaffold Vite + package.json
+litestar assets init --template react          # scaffold Vite + package.json
 litestar assets install                         # install JS deps
 litestar assets generate-types                  # export metadata + TS types
 litestar assets build                           # prod build (or add --target tauri)

@@ -252,7 +252,8 @@ def check_file(
     is_skill_file = rel_posix.startswith("skills/")
     is_docs_skill = rel_posix.startswith("skills/litestar-docs/")
     is_docs_skill_root = rel_posix == "skills/litestar-docs/SKILL.md"
-    skip_retired_scan = rel_posix in {"README.md", "CONTRIBUTING.md"}
+    skip_retired_scan = rel_posix == "README.md"
+    active_retired = () if skip_retired_scan else retired_patterns
 
     if stats is not None:
         stats.files += 1
@@ -284,7 +285,7 @@ def check_file(
                     info=fence_info,
                     start_line=fence_start,
                     buf=fence_buf,
-                    retired_patterns=() if skip_retired_scan else retired_patterns,
+                    retired_patterns=active_retired,
                     check_api=check_api and is_skill_file,
                     target_roots=target_roots,
                     upstream_roots=upstream_roots,
@@ -302,37 +303,19 @@ def check_file(
         if not stripped or stripped.startswith("<!--"):
             continue
 
-        ceremony = _CEREMONY_RE.search(line)
-        if ceremony:
-            findings.append(
-                Finding(path, idx, "leaked-ceremony", f"Leaked review ceremony marker {ceremony.group(0)!r}")
-            )
+        _check_prose_line(
+            path=path,
+            line_no=idx,
+            line=line,
+            stripped=stripped,
+            retired_patterns=active_retired,
+            is_docs_skill=is_docs_skill,
+            is_docs_skill_root=is_docs_skill_root,
+            findings=findings,
+        )
 
-        if not skip_retired_scan:
-            for token, pattern in retired_patterns:
-                if pattern.search(line):
-                    findings.append(Finding(path, idx, "retired-symbol", f"References retired symbol {token!r}"))
-
-        if not is_docs_skill and _RST_ROLE_RE.search(line):
-            findings.append(Finding(path, idx, "rst-in-markdown", "Sphinx rST role found in Markdown prose"))
-
-        if _HEADING_COUNT_RE.match(stripped):
-            findings.append(Finding(path, idx, "count-prefixed-heading", "Avoid count-prefixed buzzword headings"))
-
-        if is_docs_skill_root and _DOCS_HEADING_BACKTICK_RE.match(stripped):
-            findings.append(
-                Finding(
-                    path,
-                    idx,
-                    "docs-heading-backtick",
-                    "Avoid inline backticks in H2/H3 prose headings in skills/litestar-docs/SKILL.md",
-                )
-            )
-
-        prose_only = _INLINE_CODE_RE.sub("", line)
-        slop = _AI_SLOP_RE.search(prose_only)
-        if slop:
-            findings.append(Finding(path, idx, "prose-filler", f"Avoid filler phrasing {slop.group(0)!r}"))
+    if in_fence:
+        findings.append(Finding(path, max(1, fence_start - 1), "unclosed-fence", "Unclosed fenced code block at EOF"))
 
     return findings
 
@@ -364,7 +347,6 @@ def check_repository(
             check_file(
                 path,
                 repo_root=repo_root,
-                retired_symbols=retired,
                 compiled_retired=compiled_retired,
                 target_roots=target_roots,
                 upstream_roots=manifest_roots,
@@ -525,50 +507,57 @@ def _check_python_block(
         offset = filtered_text.count("\n", 0, match.start())
         findings.append(Finding(path, start_line + offset, "bare-except", "Python snippet uses bare except:"))
 
+    tree: ast.AST | None
     try:
         tree = ast.parse(filtered_text)
     except SyntaxError:
-        return
+        tree = None
 
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef) and _is_gc_false_struct(node):
-            bad_field = _find_mutable_container_field(node)
-            if bad_field is not None:
-                field_name, field_line = bad_field
-                findings.append(
-                    Finding(
-                        path,
-                        start_line + field_line - 1,
-                        "struct-gc-false-container",
-                        f"msgspec.Struct with gc=False declares mutable container field {field_name!r}",
+    if tree is not None:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef) and _is_gc_false_struct(node):
+                bad_field = _find_mutable_container_field(node)
+                if bad_field is not None:
+                    field_name, field_line = bad_field
+                    findings.append(
+                        Finding(
+                            path,
+                            start_line + field_line - 1,
+                            "struct-gc-false-container",
+                            f"msgspec.Struct with gc=False declares mutable container field {field_name!r}",
+                        )
                     )
-                )
 
     if not check_api:
         return
 
     raw_code = "\n".join(buf)
-    try:
-        api_tree = tree if raw_code == filtered_text else ast.parse(raw_code)
-    except SyntaxError:
-        return
+    if raw_code == filtered_text:
+        if tree is None:
+            return
+        api_tree = tree
+    else:
+        try:
+            api_tree = ast.parse(raw_code)
+        except SyntaxError:
+            return
 
-    code_lines = buf
     upstream_aliases: dict[str, tuple[str, str]] = {}
     for node in ast.walk(api_tree):
-        if isinstance(node, ast.ImportFrom) and node.module is not None:
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module is not None:
             line_idx = node.lineno - 1
-            raw_line = code_lines[line_idx].strip() if 0 <= line_idx < len(code_lines) else ""
+            raw_line = buf[line_idx].strip() if 0 <= line_idx < len(buf) else ""
             root = node.module.split(".")[0]
             for alias in node.names:
-                if root in upstream_roots:
-                    upstream_aliases[alias.asname or alias.name] = (node.module, alias.name)
+                import_ok = True
                 if root in target_roots:
                     ref = ImportRef(path, start_line + line_idx, node.module, alias.name, raw_line)
-                    _record_import_check(ref, module_cache, strict_missing, stats, findings)
+                    import_ok = _record_import_check(ref, module_cache, strict_missing, stats, findings)
+                if root in upstream_roots and import_ok:
+                    upstream_aliases[alias.asname or alias.name] = (node.module, alias.name)
         elif isinstance(node, ast.Import):
             line_idx = node.lineno - 1
-            raw_line = code_lines[line_idx].strip() if 0 <= line_idx < len(code_lines) else ""
+            raw_line = buf[line_idx].strip() if 0 <= line_idx < len(buf) else ""
             for alias in node.names:
                 root = alias.name.split(".")[0]
                 if root in target_roots:
@@ -604,14 +593,58 @@ def _check_python_block(
             )
 
 
+def _check_prose_line(
+    *,
+    path: Path,
+    line_no: int,
+    line: str,
+    stripped: str,
+    retired_patterns: tuple[tuple[str, re.Pattern[str]], ...],
+    is_docs_skill: bool,
+    is_docs_skill_root: bool,
+    findings: list[Finding],
+) -> None:
+    """Check one non-empty, non-comment Markdown prose line for hygiene violations."""
+    ceremony = _CEREMONY_RE.search(line)
+    if ceremony:
+        findings.append(
+            Finding(path, line_no, "leaked-ceremony", f"Leaked review ceremony marker {ceremony.group(0)!r}")
+        )
+
+    for token, pattern in retired_patterns:
+        if pattern.search(line):
+            findings.append(Finding(path, line_no, "retired-symbol", f"References retired symbol {token!r}"))
+
+    if not is_docs_skill and _RST_ROLE_RE.search(line):
+        findings.append(Finding(path, line_no, "rst-in-markdown", "Sphinx rST role found in Markdown prose"))
+
+    if _HEADING_COUNT_RE.match(stripped):
+        findings.append(Finding(path, line_no, "count-prefixed-heading", "Avoid count-prefixed buzzword headings"))
+
+    if is_docs_skill_root and _DOCS_HEADING_BACKTICK_RE.match(stripped):
+        findings.append(
+            Finding(
+                path,
+                line_no,
+                "docs-heading-backtick",
+                "Avoid inline backticks in H2/H3 prose headings in skills/litestar-docs/SKILL.md",
+            )
+        )
+
+    prose_only = _INLINE_CODE_RE.sub("", line)
+    slop = _AI_SLOP_RE.search(prose_only)
+    if slop:
+        findings.append(Finding(path, line_no, "prose-filler", f"Avoid filler phrasing {slop.group(0)!r}"))
+
+
 def _record_import_check(
     ref: ImportRef,
     module_cache: dict[str, object | str],
     strict_missing: bool,
     stats: CheckStats | None,
     findings: list[Finding],
-) -> None:
-    """Record one import resolution check against ``stats`` and ``findings``."""
+) -> bool:
+    """Record one import resolution check and return True when the import resolved cleanly."""
     if stats is not None:
         stats.imports_checked += 1
     classification, detail = classify_import(ref, module_cache, strict_missing=strict_missing)
@@ -621,21 +654,28 @@ def _record_import_check(
         stats.missing_libs.add(detail)
     elif classification == "partial" and stats is not None and stats.partial_libs is not None:
         stats.partial_libs.add(detail)
+    return classification == "ok"
 
 
 def _resolve_symbol(module: str, name: str, module_cache: dict[str, object | str]) -> object | None:
-    """Resolve an imported upstream symbol using ``module_cache``."""
+    """Resolve an imported upstream symbol using ``module_cache``, guarding lazy ``ImportError``."""
     cached = module_cache.get(module)
     if isinstance(cached, str):
         return None
+    mod: object
     if cached is not None:
-        return getattr(cached, name, None)
+        mod = cached
+    else:
+        try:
+            mod = importlib.import_module(module)
+        except ImportError as exc:
+            module_cache[module] = str(exc)
+            return None
+        module_cache[module] = mod
     try:
-        imported = importlib.import_module(module)
-    except Exception:  # noqa: BLE001
+        return getattr(mod, name, None)
+    except ImportError:
         return None
-    module_cache[module] = imported
-    return getattr(imported, name, None)
 
 
 def _accepted_keywords(obj: object) -> set[str] | None:
@@ -756,15 +796,25 @@ def _run_optional_flow_scan(repo_root: Path) -> int:
     except subprocess.TimeoutExpired:
         sys.stderr.write("[FAIL] flow health scan timed out after 60s.\n")
         return 1
-    if not proc.stdout.strip():
+    stdout = proc.stdout.strip()
+    stderr = proc.stderr.strip()
+    if not stdout:
+        if proc.returncode != 0:
+            detail = f": {stderr}" if stderr else ""
+            sys.stderr.write(f"[FAIL] flow health scan exited with status {proc.returncode}{detail}\n")
+            return 1
         return 0
     try:
-        payload = json.loads(proc.stdout)
-    except json.JSONDecodeError:
-        return 0
+        payload = json.loads(stdout)
+    except json.JSONDecodeError as exc:
+        detail = f" (stderr: {stderr})" if stderr else ""
+        sys.stderr.write(f"[FAIL] flow health scan produced invalid JSON (exit {proc.returncode}): {exc.msg}{detail}\n")
+        return 1
     raw_findings: object = payload.get("findings") if _is_str_dict(payload) else None
     if not _is_any_list(raw_findings):
-        return 0
+        detail = f" (stderr: {stderr})" if stderr else ""
+        sys.stderr.write(f"[FAIL] flow health scan JSON missing 'findings' list (exit {proc.returncode}){detail}\n")
+        return 1
     required_count = 0
     for item in raw_findings:
         if _is_str_dict(item) and item.get("level") == "required":
@@ -772,6 +822,10 @@ def _run_optional_flow_scan(repo_root: Path) -> int:
             sys.stderr.write(
                 f"[FAIL] {item.get('file_path')}:{item.get('line')} [{item.get('code')}] {item.get('message')}\n"
             )
+    if proc.returncode != 0 and required_count == 0:
+        detail = f": {stderr}" if stderr else ""
+        sys.stderr.write(f"[FAIL] flow health scan exited with status {proc.returncode}{detail}\n")
+        return 1
     return required_count
 
 

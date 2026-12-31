@@ -11,7 +11,7 @@ Contents:
 
 ## Provider Matrix and Extras
 
-Core installs (`httpx2>=2.14.0`, `litestar>=2.24.0`, `pyjwt[crypto]>=2.13`) cover JWT/JWKS, opaque bearer tokens, API keys, IAP, OIDC, and Apple verification. Optional extras (no `[all]`): `[argon2]`, `[mfa]`, `[passkeys]`, `[oauth]`.
+Core installs (`httpx2>=2.14.0`, `litestar>=2.24.0`, `pyjwt[crypto]>=2.13`) cover JWT/JWKS, opaque bearer, API keys, IAP, OIDC, and Apple. Extras (no `[all]`): `[argon2]`, `[mfa]`, `[passkeys]`, `[oauth]`.
 
 | Provider | Configuration | Notes |
 | --- | --- | --- |

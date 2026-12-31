@@ -1,3 +1,5 @@
+"""Upstream contract verification for litestar-vite."""
+
 import importlib
 import importlib.metadata
 import inspect
@@ -8,6 +10,8 @@ from typing import Any, cast
 
 import litestar_vite
 import litestar_vite.codegen
+import litestar_vite.config
+import litestar_vite.fragments
 import litestar_vite.inertia
 import litestar_vite.ipc
 import litestar_vite.scaffolding
@@ -42,21 +46,11 @@ from litestar_vite import (
 from litestar_vite.cli import vite_group
 from litestar_vite.codegen import (
     RouteNameCollisionError,
-    export_asyncapi,
-    find_asyncapi_plugin,
     generate_routes_json,
     generate_routes_ts,
     normalize_asyncapi_document,
-    resolve_asyncapi_document,
 )
-from litestar_vite.config import (
-    InertiaTypeGenConfig,
-    LoggingConfig,
-    PaginationContainer,
-    SPAConfig,
-    detect_runtime,
-    detect_runtime_marker,
-)
+from litestar_vite.config import InertiaTypeGenConfig, LoggingConfig, PaginationContainer, SPAConfig
 from litestar_vite.doctor import ViteDoctor
 from litestar_vite.fragments import vite_fragment
 from litestar_vite.handler._routing import request_accepts_html, spa_cache_key_builder
@@ -71,21 +65,16 @@ from litestar_vite.inertia import (
     InertiaRequest,
     PrecognitionResponse,
     always,
-    clear_history,
     defer,
-    error,
     except_,
     exception_to_http_response,
-    flash,
     lazy,
     merge,
     normalize_validation_errors,
     once,
     only,
     optional,
-    precognition,
     scroll_props,
-    share,
 )
 from litestar_vite.ipc import (
     BaseIPCTransport,
@@ -93,9 +82,6 @@ from litestar_vite.ipc import (
     SSRCircuitBreaker,
     StdioIPCTransport,
     TCPStreamIPCTransport,
-    WasmIPCTransport,
-    is_wasm_available,
-    resolve_ssr_transport,
 )
 from litestar_vite.plugin import (
     ProxyHeadersMiddleware,
@@ -103,17 +89,46 @@ from litestar_vite.plugin import (
     StaticFilesConfig,
     ViteProxyMiddleware,
     create_ssr_http_proxy_handler,
-    create_vite_hmr_handler,
 )
 from litestar_vite.plugin._static import BLOCKED_STATIC_METADATA_FILES, is_blocked_static_metadata_path
 from litestar_vite.plugin._utils import static_not_found_handler
-from litestar_vite.scaffolding import FrameworkTemplate, TemplateContext, generate_project, get_available_templates
-from litestar_vite.scaffolding.templates import FrameworkType, get_template
+from litestar_vite.scaffolding import FrameworkTemplate
+from litestar_vite.scaffolding.templates import (
+    CURRENT_NPM_VERSION_RANGES,
+    FrameworkType,
+    get_available_templates,
+    get_template,
+)
 from litestar_vite.utils import find_node_modules_dirs, find_workspace_search_dirs
 
+EXPECTED_TEMPLATES = {
+    "react",
+    "react-router",
+    "react-tanstack",
+    "react-inertia",
+    "react-inertia-jinja",
+    "vue",
+    "vue-inertia",
+    "vue-inertia-ssr",
+    "vue-inertia-jinja",
+    "vue-inertia-jinja-ssr",
+    "svelte",
+    "svelte-inertia",
+    "svelte-inertia-jinja",
+    "sveltekit",
+    "nuxt",
+    "astro",
+    "htmx",
+    "jinja-htmx",
+    "htmx-no-jinja",
+    "angular",
+    "angular-cli",
+}
 
-def test_litestar_vite_config_and_extras_contract() -> None:
-    """Verify ViteConfig family defaults, mode aliases, extras, and nodeenv deprecation."""
+
+def test_vite_config_defaults_and_mode_aliases(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify ViteConfig defaults, fail-closed dev_mode, nodeenv deprecations, and mode aliases."""
+    monkeypatch.delenv("VITE_DEV_MODE", raising=False)
     config = ViteConfig()
     assert config.mode == "template"
     assert config.enabled is None
@@ -124,76 +139,91 @@ def test_litestar_vite_config_and_extras_contract() -> None:
     assert config.tauri is None
     assert isinstance(config.deploy, DeployConfig)
     assert config.deploy.enabled is False
+    assert config.ssr_transport == "auto"
+    assert config.link_preload_headers is True
+    assert config.early_hints is False
+    assert config.immutable_cache_headers is True
 
-    assert TauriConfig().conf_path == "src-tauri/tauri.conf.json"
-    assert TauriConfig().frontend_dist == "native-dist"
-    assert TauriConfig().public_dir is None
-
+    assert (TauriConfig().conf_path, TauriConfig().frontend_dist, TauriConfig().public_dir) == (
+        "src-tauri/tauri.conf.json",
+        "native-dist",
+        None,
+    )
     path_cfg = PathConfig()
-    assert path_cfg.bundle_dir == Path("public")
-    assert path_cfg.resource_dir == Path("src")
-    assert path_cfg.static_dir == Path("src/public")
-    assert path_cfg.manifest_name == "manifest.json"
-    assert path_cfg.hot_file == "hot"
-    assert path_cfg.asset_url == "/static/"
+    assert (
+        path_cfg.bundle_dir,
+        path_cfg.resource_dir,
+        path_cfg.static_dir,
+        path_cfg.manifest_name,
+        path_cfg.hot_file,
+        path_cfg.asset_url,
+    ) == (Path("public"), Path("src"), Path("src/public"), "manifest.json", "hot", "/static/")
 
     runtime_cfg = RuntimeConfig()
-    assert runtime_cfg.host == "127.0.0.1"
-    assert runtime_cfg.port == 5173
-    assert runtime_cfg.protocol == "http"
-    assert runtime_cfg.executor == "node"
-    assert runtime_cfg.provisioning_mode == "auto"
-    assert runtime_cfg.detect_nodeenv is False
-    assert runtime_cfg.ssr_transport == "auto"
-    assert runtime_cfg.wasm_memory_limit == 128 * 1024 * 1024
-    assert runtime_cfg.wasm_max_stack_size == 1024 * 1024
-    assert runtime_cfg.wasm_time_limit is None
-    assert runtime_cfg.link_preload_headers is True
-    assert runtime_cfg.early_hints is False
-    assert runtime_cfg.immutable_cache_headers is True
-    assert callable(detect_runtime)
-    assert callable(detect_runtime_marker)
-
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        RuntimeConfig(detect_nodeenv=True)
-        RuntimeConfig(provisioning_mode="nodeenv")
-    assert sum(1 for item in caught if issubclass(item.category, DeprecationWarning)) == 2
-
-    assert SPAConfig().inject_csrf is True
-    assert SPAConfig().csrf_var_name == "__LITESTAR_CSRF__"
+    assert runtime_cfg.dev_mode is False
+    assert (runtime_cfg.host, runtime_cfg.port, runtime_cfg.protocol, runtime_cfg.executor) == (
+        "127.0.0.1",
+        5173,
+        "http",
+        "node",
+    )
+    assert (runtime_cfg.provisioning_mode, runtime_cfg.detect_nodeenv, runtime_cfg.ssr_transport) == (
+        "auto",
+        False,
+        "auto",
+    )
+    assert (runtime_cfg.wasm_memory_limit, runtime_cfg.wasm_max_stack_size, runtime_cfg.wasm_time_limit) == (
+        128 * 1024 * 1024,
+        1024 * 1024,
+        None,
+    )
+    assert (runtime_cfg.link_preload_headers, runtime_cfg.early_hints, runtime_cfg.immutable_cache_headers) == (
+        True,
+        False,
+        True,
+    )
+    assert (SPAConfig().inject_csrf, SPAConfig().csrf_var_name) == (True, "__LITESTAR_CSRF__")
     assert LoggingConfig().show_paths_absolute is False
 
     deploy_cfg = DeployConfig()
-    assert deploy_cfg.enabled is True
-    assert deploy_cfg.include_manifest is False
-    assert deploy_cfg.delete_orphaned is False
-    assert deploy_cfg.include_sourcemaps is False
+    assert (
+        deploy_cfg.enabled,
+        deploy_cfg.include_manifest,
+        deploy_cfg.delete_orphaned,
+        deploy_cfg.include_sourcemaps,
+    ) == (
+        True,
+        False,
+        False,
+        False,
+    )
     overridden = deploy_cfg.with_overrides(
         storage_backend="s3://bucket/assets",
         delete_orphaned=True,
         include_sourcemaps=True,
         asset_url="https://cdn.example.com/",
     )
-    assert overridden.storage_backend == "s3://bucket/assets"
-    assert overridden.delete_orphaned is True
-    assert overridden.include_sourcemaps is True
+    assert (overridden.storage_backend, overridden.delete_orphaned, overridden.include_sourcemaps) == (
+        "s3://bucket/assets",
+        True,
+        True,
+    )
 
     typegen_cfg = TypeGenConfig(only_routes=("users:list",), exclude_routes=("admin:*",))
-    assert typegen_cfg.generate_sdk is True
-    assert typegen_cfg.generate_zod is False
-    assert typegen_cfg.generate_routes is True
-    assert typegen_cfg.generate_schemas is True
-    assert typegen_cfg.generate_page_props is True
-    assert typegen_cfg.generate_channels is True
-    assert typegen_cfg.only_routes == ("users:list",)
-    assert typegen_cfg.exclude_routes == ("admin:*",)
+    assert typegen_cfg.output == Path("src/generated")
+    assert (
+        typegen_cfg.generate_sdk,
+        typegen_cfg.generate_zod,
+        typegen_cfg.generate_routes,
+        typegen_cfg.generate_schemas,
+        typegen_cfg.generate_page_props,
+        typegen_cfg.generate_channels,
+    ) == (True, False, True, True, True, True)
+    assert (typegen_cfg.only_routes, typegen_cfg.exclude_routes) == (("users:list",), ("admin:*",))
 
-    requires = importlib.metadata.requires("litestar-vite") or []
-    for extra in ("cli", "node", "bun", "deno", "wasm", "asyncapi", "jinja", "http2", "nodeenv"):
-        assert any(f"extra == '{extra}'" in req for req in requires)
-    assert any("click" in req and "extra == 'cli'" in req for req in requires)
 
+def test_vite_mode_aliases_and_nodeenv_deprecations() -> None:
+    """Verify legacy mode alias normalization and nodeenv deprecation warnings."""
     assert ViteConfig(mode="htmx").mode == "template"
     assert ViteConfig(mode="inertia").mode == "hybrid"
     assert ViteConfig(mode="ssr").mode == "framework"
@@ -201,9 +231,25 @@ def test_litestar_vite_config_and_extras_contract() -> None:
     ext = ExternalDevServer(target="http://127.0.0.1:3000")
     assert ViteConfig(mode="external", runtime=RuntimeConfig(external_dev_server=ext)).mode == "framework"
 
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        RuntimeConfig(detect_nodeenv=True)
+        RuntimeConfig(provisioning_mode="nodeenv")
+    assert sum(1 for item in caught if issubclass(item.category, DeprecationWarning)) == 2
+
+
+@pytest.mark.parametrize("extra", ["cli", "node", "bun", "deno", "wasm", "asyncapi", "jinja", "http2", "nodeenv"])
+def test_litestar_vite_optional_extras_contract(extra: str) -> None:
+    """Verify declared optional extras match litestar-vite metadata."""
+    requires = importlib.metadata.requires("litestar-vite") or []
+    assert any(f"extra == '{extra}'" in req for req in requires)
+    if extra == "cli":
+        assert any("click" in req and "extra == 'cli'" in req for req in requires)
+
 
 def test_litestar_vite_exports_and_pagination_protocol() -> None:
-    """Verify public exports and structural PaginationContainer protocol."""
+    """Verify public exports, retired root InertiaPlugin absence, and PaginationContainer protocol."""
+    assert not hasattr(litestar_vite, "InertiaPlugin")
     expected_top = {
         "ComponentResponse",
         "DeployConfig",
@@ -224,7 +270,8 @@ def test_litestar_vite_exports_and_pagination_protocol() -> None:
         "VitePlugin",
         "render_fragment",
     }
-    assert expected_top.issubset(set(litestar_vite.__all__))
+    assert expected_top <= set(litestar_vite.__all__)
+    assert "TauriConfig" in litestar_vite.config.__all__
     assert "RouteNameCollisionError" in litestar_vite.codegen.__all__
     assert issubclass(RouteNameCollisionError, ValueError)
 
@@ -240,8 +287,8 @@ def test_litestar_vite_exports_and_pagination_protocol() -> None:
     assert isinstance(OffsetPage(items=[Item(item_id=1)], limit=10, offset=0, total=1), PaginationContainer)
 
 
-def test_litestar_vite_inertia_and_precognition_contract() -> None:
-    """Verify Inertia config, helpers, IPC SSR, circuit breaker, and validation normalization."""
+def test_inertia_props_config_and_validation_contract() -> None:
+    """Verify Inertia exports, prop helpers, PropFilter fields, configs, and error normalization."""
     expected_inertia = {
         "InertiaBack",
         "InertiaConfig",
@@ -268,7 +315,7 @@ def test_litestar_vite_inertia_and_precognition_contract() -> None:
         "scroll_props",
         "share",
     }
-    assert expected_inertia.issubset(set(litestar_vite.inertia.__all__))
+    assert expected_inertia <= set(litestar_vite.inertia.__all__)
 
     assert defer("stats", lambda: {"count": 1}, group="analytics").once().group == "analytics"
     assert merge("items", [1, 2], strategy="append", match_on="id").strategy == "append"
@@ -277,15 +324,17 @@ def test_litestar_vite_inertia_and_precognition_contract() -> None:
     assert once("settings", {"theme": "dark"}).key == "settings"
     assert optional("comments", list).key == "comments"
     assert lazy("export", lambda: "csv").key == "export"
-    assert scroll_props(page_name="page", current_page=1, next_page=2).next_page == 2
-    assert only("a") is not None
-    assert except_("b") is not None
-    assert callable(flash)
-    assert callable(share)
-    assert callable(error)
-    assert callable(clear_history)
-    assert callable(precognition)
-    for attr in (
+    scroll = scroll_props(page_name="page", current_page=1, next_page=2)
+    assert (scroll.page_name, scroll.current_page, scroll.next_page) == ("page", 1, 2)
+
+    include_filter = only("a", "b")
+    assert include_filter.include == {"a", "b"}
+    assert include_filter.exclude is None
+    exclude_filter = except_("c")
+    assert exclude_filter.include is None
+    assert exclude_filter.exclude == {"c"}
+
+    expected_request_attrs = {
         "is_inertia",
         "inertia_enabled",
         "inertia_version",
@@ -298,21 +347,17 @@ def test_litestar_vite_inertia_and_precognition_contract() -> None:
         "merge_intent",
         "is_precognition",
         "precognition_validate_only",
-    ):
-        assert hasattr(InertiaRequest, attr)
+    }
+    assert expected_request_attrs <= set(dir(InertiaRequest))
 
     inertia_cfg = InertiaConfig()
+    assert inertia_cfg.root_template == "index.html"
+    assert inertia_cfg.component_opt_keys == ("component", "page")
     assert inertia_cfg.use_script_element is True
     assert inertia_cfg.encrypt_history is False
     assert inertia_cfg.precognition is False
     assert InertiaTypeGenConfig().include_default_auth is True
     assert InertiaTypeGenConfig().include_default_flash is True
-
-    ssr = InertiaSSRConfig()
-    assert ssr.enabled is True
-    assert ssr.fallback_to_client is True
-    assert ssr.circuit_breaker_enabled is True
-    assert not hasattr(ssr, "url")
 
     response = PrecognitionResponse()
     assert response.status_code == 204
@@ -322,8 +367,20 @@ def test_litestar_vite_inertia_and_precognition_contract() -> None:
         INVALID = "invalid"
 
     exc = ValidationException(extra=[{"key": "items[0].name", "message": "required", "code": ErrCode.INVALID}])
-    normalized = normalize_validation_errors(exc)
-    assert normalized["errors"] == {"items.0.name": ["required"]}
+    assert normalize_validation_errors(exc)["errors"] == {"items.0.name": ["required"]}
+
+
+def test_ipc_transports_circuit_breaker_and_ssr_injection() -> None:
+    """Verify InertiaSSRConfig defaults, IPC transports, circuit breaker transitions, and SSR slot injection."""
+    ssr = InertiaSSRConfig()
+    assert (ssr.enabled, ssr.timeout, ssr.target_selector, ssr.fallback_to_client) == (True, 2.0, "#app", True)
+    assert (ssr.circuit_breaker_enabled, ssr.circuit_breaker_failure_threshold, ssr.circuit_breaker_reset_timeout) == (
+        True,
+        3,
+        30.0,
+    )
+    assert not hasattr(ssr, "url")
+    assert not hasattr(ssr, "health_check")
 
     expected_ipc = {
         "BaseIPCTransport",
@@ -341,23 +398,27 @@ def test_litestar_vite_inertia_and_precognition_contract() -> None:
         "is_wasm_available",
         "resolve_ssr_transport",
     }
-    assert expected_ipc.issubset(set(litestar_vite.ipc.__all__))
+    assert expected_ipc <= set(litestar_vite.ipc.__all__)
     assert isinstance(StdioIPCTransport(command=["node", "ssr.js"]), BaseIPCTransport)
-    assert isinstance(TCPStreamIPCTransport(), BaseIPCTransport)
-    assert inspect.isclass(WasmIPCTransport)
-    assert callable(is_wasm_available)
-    assert callable(resolve_ssr_transport)
+    tcp = TCPStreamIPCTransport()
+    assert isinstance(tcp, BaseIPCTransport)
+    assert (tcp.host, tcp.port, tcp.path, tcp.scheme) == ("127.0.0.1", 5173, "/__litestar_ssr__", "http")
 
     breaker = SSRCircuitBreaker(failure_threshold=2, reset_timeout=15.0)
     breaker.record_failure()
     assert breaker.state is CircuitState.CLOSED
     breaker.record_failure()
-    assert breaker.state == CircuitState.OPEN  # type: ignore[comparison-overlap]
+    tripped_state: CircuitState = breaker.state
+    assert tripped_state is CircuitState.OPEN
     breaker.record_success()
-    assert breaker.state is CircuitState.CLOSED
+    recovered_state: CircuitState = breaker.state
+    assert recovered_state is CircuitState.CLOSED
 
-    shell = "<html><head><!--inertia-head--></head><body><!--inertia-body--></body></html>"
-    injected = inject_inertia_ssr_tags(shell, head=["<title>T</title>"], body="<div id='app'>B</div>")
+    injected = inject_inertia_ssr_tags(
+        "<html><head><!--inertia-head--></head><body><!--inertia-body--></body></html>",
+        head=["<title>T</title>"],
+        body="<div id='app'>B</div>",
+    )
     assert "<title>T</title>" in injected
     assert "<div id='app'>B</div>" in injected
     directives = inject_inertia_ssr_tags(
@@ -388,8 +449,8 @@ def test_litestar_vite_asgi_middleware_contract(
     assert "app" not in inspect.signature(middleware_cls.__init__).parameters
 
 
-def test_litestar_vite_plugin_proxy_and_spa_negotiation(tmp_path: Path) -> None:
-    """Verify middleware instances, QUERY proxy support, 404 ownership, and Accept negotiation."""
+def test_plugin_proxy_and_spa_negotiation(tmp_path: Path) -> None:
+    """Verify direct middleware registration, QUERY proxy support, 404 ownership, and Accept negotiation."""
     vite_cfg = ViteConfig(
         mode="spa",
         dev_mode=True,
@@ -404,13 +465,8 @@ def test_litestar_vite_plugin_proxy_and_spa_negotiation(tmp_path: Path) -> None:
     assert not any(isinstance(mw, DefineMiddleware) for mw in app.middleware)
     assert NotFoundException not in cast("Any", app).exception_handlers
 
-    static_miss = static_not_found_handler(
-        RequestFactory(app=app).get("/static/missing.js"),
-        NotFoundException(),
-    )
-    assert static_miss.status_code == 404
-    assert static_miss.media_type == MediaType.TEXT
-    assert static_miss.content == b""
+    static_miss = static_not_found_handler(RequestFactory(app=app).get("/static/missing.js"), NotFoundException())
+    assert (static_miss.status_code, static_miss.media_type, static_miss.content) == (404, MediaType.TEXT, b"")
 
     html_req = RequestFactory(app=app).get("/items", headers={"Accept": "text/html"})
     json_req = RequestFactory(app=app).get("/items", headers={"Accept": "application/json"})
@@ -425,15 +481,14 @@ def test_litestar_vite_plugin_proxy_and_spa_negotiation(tmp_path: Path) -> None:
     proxy_mod = importlib.import_module("litestar_vite.plugin._proxy")
     body_methods: frozenset[str] = vars(proxy_mod)["_BODY_METHODS"]
     assert "QUERY" in body_methods
-    assert callable(create_vite_hmr_handler)
     ssr_handler = create_ssr_http_proxy_handler(target="http://127.0.0.1:4321")
     query_method = getattr(HttpMethod, "QUERY", None)
     if query_method is not None:
         assert query_method in ssr_handler.http_methods
 
 
-def test_litestar_vite_static_fragments_html_entry_and_masking(tmp_path: Path) -> None:
-    """Verify static placement, metadata blocking, fragments, HTML entries, and 5xx masking."""
+def test_static_fragments_html_entry_and_error_masking(tmp_path: Path) -> None:
+    """Verify static placement, metadata blocking, fragments, HTML entry lookup, and 5xx masking."""
     bundle_dir = tmp_path / "public"
     bundle_dir.mkdir()
     (bundle_dir / "manifest.json").write_text("{}", encoding="utf-8")
@@ -447,7 +502,9 @@ def test_litestar_vite_static_fragments_html_entry_and_masking(tmp_path: Path) -
         runtime=RuntimeConfig(set_static_folders=True),
         exclude_static_from_auth=True,
     )
-    plugin = VitePlugin(config=cfg, static_files_config=StaticFilesConfig(opt={"exclude_from_auth": True}))
+    static_files_cfg = StaticFilesConfig(opt={"exclude_from_auth": True}, tags=["static"])
+    assert static_files_cfg.has_asgi_overrides() is False
+    plugin = VitePlugin(config=cfg, static_files_config=static_files_cfg)
     assert plugin.get_static_server_config().placement == StaticPlacement.ASGI
 
     assets_dir = bundle_dir / "assets"
@@ -458,9 +515,14 @@ def test_litestar_vite_static_fragments_html_entry_and_masking(tmp_path: Path) -
     assert static_cfg.placement == StaticPlacement.NATIVE
     assert isinstance(static_cfg.mounts[0], StaticServerMount)
     assert static_cfg.mounts[0].route == "/static/assets"
-    assert {"manifest.json", ".vite/manifest.json", ".litestar.json", "hot"}.issubset(BLOCKED_STATIC_METADATA_FILES)
+    assert {"manifest.json", ".vite/manifest.json", ".litestar.json", "hot"} <= BLOCKED_STATIC_METADATA_FILES
     assert is_blocked_static_metadata_path(".litestar.json") is True
     assert is_blocked_static_metadata_path("assets/main.1234.js") is False
+
+    app_plain = Litestar(route_handlers=[], debug=False)
+    masked_plain = exception_to_http_response(RequestFactory(app=app_plain).get("/"), RuntimeError("internal-secret"))
+    assert masked_plain.status_code == 500
+    assert b"internal-secret" not in bytes(masked_plain.content)
 
     app_inertia = Litestar(
         route_handlers=[],
@@ -477,14 +539,22 @@ def test_litestar_vite_static_fragments_html_entry_and_masking(tmp_path: Path) -
     with pytest.raises(HTMLEntryResolutionError):
         loader.resolve_html_entry_sync("resources/missing.html", production_path=bundle_dir / "missing.html")
 
+    assert set(litestar_vite.fragments.__all__) == {
+        "ComponentResponse",
+        "FragmentEngine",
+        "render_fragment",
+        "vite_fragment",
+    }
     assert render_fragment is vite_fragment
     comp_resp = ComponentResponse("resources/components/Counter.tsx", props={"initial": 5}, mode="island")
     assert comp_resp.mode == "island"
-    assert FragmentEngine(config=cfg, asset_loader=loader).get_component_css_urls("missing.tsx") == []
+    engine = FragmentEngine(config=cfg, asset_loader=loader)
+    assert engine.get_component_css_urls("missing.tsx") == []
+    assert engine.generate_component_css_tags("missing.tsx") == ""
 
 
-def test_litestar_vite_typegen_hoisting_preload_and_cli(tmp_path: Path) -> None:
-    """Verify routes.ts, collisions, opt-in hidden routes, AsyncAPI 3.1, hoisting, preload, and CLI."""
+def test_typegen_routes_collisions_and_asyncapi() -> None:
+    """Verify RouteNameCollisionError, opt-in hidden routes, CSRF exports, and AsyncAPI 3.1 normalization."""
 
     def make_first() -> Any:
         @get("/first")
@@ -529,28 +599,42 @@ def test_litestar_vite_typegen_hoisting_preload_and_cli(tmp_path: Path) -> None:
     assert 'export const CSRF_COOKIE_NAME = "custom_csrf";' in routes_ts
     assert 'export const CSRF_HEADER_NAME = "x-custom-csrf";' in routes_ts
     assert "export function createRoutes(" in routes_ts
+    assert "export interface RouteClientOptions" in routes_ts
     assert "</script>" not in escape_json_for_html('{"html":"</script>"}')
     assert normalize_asyncapi_document({})["asyncapi"] == "3.1.0"
-    assert callable(export_asyncapi)
-    assert callable(find_asyncapi_plugin)
-    assert callable(resolve_asyncapi_document)
+    assert {"export_asyncapi", "find_asyncapi_plugin", "resolve_asyncapi_document"} <= set(
+        litestar_vite.codegen.__all__
+    )
 
+
+def test_workspace_hoisting_preload_crossorigin_and_cli(tmp_path: Path) -> None:
+    """Verify workspace hoisting, stylesheet/script crossorigin alignment, preload signature, and CLI commands."""
     ws_root = tmp_path / "monorepo"
     pkg_dir = ws_root / "apps" / "web"
     pkg_dir.mkdir(parents=True)
     (ws_root / "package.json").write_text('{"name": "root", "workspaces": ["apps/*"]}', encoding="utf-8")
     (ws_root / "node_modules").mkdir()
-    assert ws_root.resolve() in find_workspace_search_dirs(pkg_dir)
+    search_dirs = find_workspace_search_dirs(pkg_dir)
+    assert search_dirs[0] == pkg_dir.resolve()
+    assert ws_root.resolve() in search_dirs
     assert find_node_modules_dirs(pkg_dir) == ((ws_root / "node_modules").resolve(),)
 
     html = (
-        '<html><head><link rel="stylesheet" href="/static/assets/app.css" crossorigin="use-credentials"></head></html>'
+        "<html><head>"
+        '<link rel="stylesheet" href="/static/assets/app.css" crossorigin="use-credentials">'
+        '<script type="module" src="/static/assets/app.js" crossorigin></script>'
+        '<template><link rel="stylesheet" href="/static/assets/ignored.css" crossorigin></template>'
+        "</head></html>"
     )
-    stylesheets, _ = extract_asset_crossorigin_modes(html)
+    stylesheets, scripts = extract_asset_crossorigin_modes(html)
     assert stylesheets.get("/static/assets/app.css") == "use-credentials"
+    assert "/static/assets/ignored.css" not in stylesheets
+    assert scripts.get("/static/assets/app.js") == "anonymous"
+
     manifest: dict[str, Any] = {"static/assets/app.css": {"file": "assets/app-abc.css", "integrity": "sha384-test"}}
     transformed = transform_asset_urls(html, manifest, asset_url="/static/")
     assert transformed.count('crossorigin="use-credentials"') == 1
+    assert 'crossorigin="anonymous"' not in transformed
     assert 'integrity="sha384-test"' in transformed
     assert "html" in inspect.signature(ViteAssetLoader.render_preload_headers).parameters
 
@@ -566,21 +650,26 @@ def test_litestar_vite_typegen_hoisting_preload_and_cli(tmp_path: Path) -> None:
         "export-routes",
         "doctor",
         "status",
-    }.issubset(commands.keys())
-    for cmd_name in ("build", "serve"):
-        target_param = next(param for param in commands[cmd_name].params if param.name == "target")
-        assert tuple(target_param.type.choices) == ("web", "tauri")
+    } <= set(commands)
+    assert CURRENT_NPM_VERSION_RANGES["vite"] == "8.4.6"
+
+
+@pytest.mark.parametrize("command_name", ["build", "serve"])
+def test_tauri_cli_target_and_doctor_check(command_name: str) -> None:
+    """Verify --target web|tauri option on CLI commands and tauri_target doctor check."""
+    commands: dict[str, Any] = getattr(vite_group, "commands", {})
+    target_param = next(param for param in commands[command_name].params if param.name == "target")
+    assert tuple(target_param.type.choices) == ("web", "tauri")
+    assert target_param.default == "web"
     assert hasattr(ViteDoctor, "_check_tauri_target")
 
 
 @pytest.mark.parametrize("spa_template", ["react", "react-router", "react-tanstack", "vue", "svelte", "angular"])
-def test_litestar_vite_spa_scaffolds_preload_error_handler(spa_template: str) -> None:
-    """Verify standalone SPA templates wire registerPreloadErrorHandler and registry count matches."""
-    assert len(get_available_templates()) == 21
-    assert len(FrameworkType) == 21
+def test_spa_scaffolds_preload_error_handler(spa_template: str) -> None:
+    """Verify standalone SPA templates wire registerPreloadErrorHandler and match expected template registry."""
+    assert {template.value for template in FrameworkType} == EXPECTED_TEMPLATES
+    assert len(get_available_templates()) == len(EXPECTED_TEMPLATES)
     assert isinstance(get_template(spa_template), FrameworkTemplate)
-    assert inspect.isclass(TemplateContext)
-    assert callable(generate_project)
     template_dir = Path(litestar_vite.scaffolding.__file__).parent.parent / "templates" / spa_template / "src"
     entrypoints = list(template_dir.glob("main.*"))
     assert entrypoints

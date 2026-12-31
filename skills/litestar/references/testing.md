@@ -38,7 +38,7 @@ async def get_item(item_id: int) -> dict[str, int]:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(("path", "expected"), [("/items/1", 200), ("/items/bad", 400)])
+@pytest.mark.parametrize(("path", "expected"), [("/items/1", 200), ("/items/bad", 404)])
 async def test_get_item(path: str, expected: int) -> None:
     async with create_async_test_client([get_item]) as client:
         assert (await client.get(path)).status_code == expected

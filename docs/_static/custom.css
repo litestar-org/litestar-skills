@@ -57,12 +57,10 @@ html.dark {
     --yue-c-link: #edb641;
   }
 
-  html:not(.light):not(.dark) .ls-banner--light,
   html:not(.light):not(.dark) .ls-banner-light {
     display: none;
   }
 
-  html:not(.light):not(.dark) .ls-banner--dark,
   html:not(.light):not(.dark) .ls-banner-dark {
     display: block;
   }
@@ -71,7 +69,6 @@ html.dark {
 .sy-page .sy-main .yue {
   max-inline-size: 72ch;
   margin-inline: auto;
-  container-type: inline-size;
   font-size: 16px;
   line-height: 26px;
   color: var(--ls-text);
@@ -120,17 +117,14 @@ html.dark {
   margin: 0 auto 16px;
 }
 
-.ls-banner--dark,
 .ls-banner-dark {
   display: none;
 }
 
-html.dark .ls-banner--light,
 html.dark .ls-banner-light {
   display: none;
 }
 
-html.dark .ls-banner--dark,
 html.dark .ls-banner-dark {
   display: block;
 }
@@ -303,40 +297,6 @@ html.dark .ls-option input {
   gap: 16px;
   margin-top: 12px;
   font-size: 14px;
-}
-
-.ls-comparison {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 16px;
-  margin-top: 16px;
-}
-
-@container (min-width: 38rem) {
-  .ls-comparison {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-.ls-comparison-pane {
-  min-width: 0;
-  background: var(--ls-surface);
-  border: 1px solid var(--ls-stroke);
-  border-radius: 12px;
-  padding: 16px;
-}
-
-.ls-comparison-pane .rubric {
-  margin: 0 0 8px;
-  font-size: 14px;
-  line-height: 20px;
-  font-weight: 600;
-  color: var(--ls-text);
-}
-
-.ls-comparison-pane div.highlight {
-  margin: 0;
-  overflow-x: auto;
 }
 
 .ls-catalog dt {

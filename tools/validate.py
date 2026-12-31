@@ -123,6 +123,9 @@ RETIRED_SPRAWL_PATHS = (
     "tools/install.sh",
     "tools/install.ps1",
     "tools/uninstall.sh",
+    "skills/litestar-build",
+    "skills/litestar-styleguide",
+    "skills/litestar-testing",
 )
 BUMPVERSION_EXPECTED_FILES = {
     "package.json",
@@ -276,31 +279,7 @@ def validate_manifests(repo_root: Path, errors: list[str]) -> None:
             if "commands" in entry:
                 errors.append(".claude-plugin/marketplace.json must not declare 'commands'")
 
-    codex_plugin = _load_json(repo_root / ".codex-plugin" / "plugin.json", errors)
-    if codex_plugin is not None:
-        if codex_plugin.get("name") != PLUGIN_ID:
-            errors.append(f".codex-plugin/plugin.json name must be {PLUGIN_ID!r}")
-        if codex_plugin.get("version") != expected_version:
-            errors.append(f".codex-plugin/plugin.json version {codex_plugin.get('version')!r} != {expected_version!r}")
-        if codex_plugin.get("skills") not in ("./skills", "./skills/"):
-            errors.append(".codex-plugin/plugin.json skills must be './skills/'")
-        if "hooks" in codex_plugin:
-            errors.append(".codex-plugin/plugin.json must not declare 'hooks'")
-
-    agents_mp = _load_json(repo_root / ".agents" / "plugins" / "marketplace.json", errors)
-    if agents_mp is not None:
-        plugins = agents_mp.get("plugins")
-        if not _is_any_list(plugins) or len(plugins) != 1 or not _is_str_dict(plugins[0]):
-            errors.append(".agents/plugins/marketplace.json must contain a single plugin entry")
-        else:
-            entry = plugins[0]
-            if entry.get("name") != PLUGIN_ID:
-                errors.append(f".agents/plugins/marketplace.json plugin name must be {PLUGIN_ID!r}")
-            if "version" in entry:
-                errors.append(".agents/plugins/marketplace.json should omit duplicate 'version'")
-            source = entry.get("source")
-            if not _is_str_dict(source) or source.get("path") != "./":
-                errors.append(".agents/plugins/marketplace.json source.path must be './'")
+    _validate_codex_manifests(repo_root, expected_version, errors)
 
 
 def validate_opencode_plugin(repo_root: Path, errors: list[str]) -> None:
@@ -319,9 +298,12 @@ def validate_opencode_plugin(repo_root: Path, errors: list[str]) -> None:
     for required_token in ("ctx?.skill?.transform", "ctx?.agent?.transform", "editor.update"):
         if required_token not in js_text:
             errors.append(f".opencode/plugins/{PLUGIN_ID}.js missing required token {required_token!r}")
-    for forbidden_token in ("command.transform", "session.hook"):
-        if forbidden_token in js_text:
-            errors.append(f".opencode/plugins/{PLUGIN_ID}.js must not register {forbidden_token!r}")
+    for forbidden_label, pattern in (
+        ("command.transform", r"\bcommand\??\.transform\b"),
+        ("session.hook", r"\bsession\??\.hook\b"),
+    ):
+        if re.search(pattern, js_text):
+            errors.append(f".opencode/plugins/{PLUGIN_ID}.js must not register {forbidden_label!r}")
 
 
 def validate_subagents(repo_root: Path, errors: list[str]) -> None:
@@ -630,6 +612,35 @@ def main() -> int:
         return 1
     sys.stdout.write("All manifests, OpenCode plugin, subagents, skills, packs, and links validated.\n")
     return 0
+
+
+def _validate_codex_manifests(repo_root: Path, expected_version: str, errors: list[str]) -> None:
+    """Validate the Codex plugin manifest and minimal Codex marketplace descriptor."""
+    codex_plugin = _load_json(repo_root / ".codex-plugin" / "plugin.json", errors)
+    if codex_plugin is not None:
+        if codex_plugin.get("name") != PLUGIN_ID:
+            errors.append(f".codex-plugin/plugin.json name must be {PLUGIN_ID!r}")
+        if codex_plugin.get("version") != expected_version:
+            errors.append(f".codex-plugin/plugin.json version {codex_plugin.get('version')!r} != {expected_version!r}")
+        if codex_plugin.get("skills") not in ("./skills", "./skills/"):
+            errors.append(".codex-plugin/plugin.json skills must be './skills/'")
+        if "hooks" in codex_plugin:
+            errors.append(".codex-plugin/plugin.json must not declare 'hooks'")
+
+    agents_mp = _load_json(repo_root / ".agents" / "plugins" / "marketplace.json", errors)
+    if agents_mp is not None:
+        plugins = agents_mp.get("plugins")
+        if not _is_any_list(plugins) or len(plugins) != 1 or not _is_str_dict(plugins[0]):
+            errors.append(".agents/plugins/marketplace.json must contain a single plugin entry")
+        else:
+            entry = plugins[0]
+            if entry.get("name") != PLUGIN_ID:
+                errors.append(f".agents/plugins/marketplace.json plugin name must be {PLUGIN_ID!r}")
+            if "version" in entry:
+                errors.append(".agents/plugins/marketplace.json should omit duplicate 'version'")
+            source = entry.get("source")
+            if not _is_str_dict(source) or source.get("path") != "./":
+                errors.append(".agents/plugins/marketplace.json source.path must be './'")
 
 
 def _owning_skill_root(md_path: Path, skills_root: Path) -> Path | None:

@@ -4,11 +4,11 @@
 
 .. image:: _static/banner-inline-light.svg
    :alt:
-   :class: ls-banner ls-banner--light
+   :class: ls-banner ls-banner-light
 
 .. image:: _static/banner-inline-dark.svg
    :alt:
-   :class: ls-banner ls-banner--dark
+   :class: ls-banner ls-banner-dark
 
 Choose your stack
 =================
@@ -24,9 +24,9 @@ Give your coding agent examples for the Litestar packages you use.
 Try it
 ------
 
-Ask your agent this prompt after installing the ``litestar`` skill:
+Ask your agent in plain language after installing the ``litestar`` skill:
 
-   Write a Litestar app with GET /books/{book_id:int}. Inject a BookService whose constructor takes a timeout of 5 seconds by default. Keep that setting private. Return a title for book 1 and a 404 for any other ID. Include a pytest test for each case. Use in-memory data. Return one Python code block.
+   Add ``GET /books/{book_id:int}`` to my Litestar app. Look up the book by ID and return only its title and author. Test both a match and a missing book.
 
 .. toctree::
    :hidden:

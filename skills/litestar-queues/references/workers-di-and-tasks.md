@@ -136,7 +136,7 @@ Public facade: `litestar_queues.cli` (`queues_group`, `register`, `list_command`
 ```bash
 LITESTAR_APP=app:app litestar queues run --queue default --max-concurrency 4 --drain-timeout 60
 LITESTAR_APP=app:app litestar queues run-consumer --backend sqs --max-concurrency 4 --drain-timeout 60
-LITESTAR_APP=app:app litestar queues list --status queued --json
+LITESTAR_APP=app:app litestar queues list --status pending --json
 LITESTAR_APP=app:app litestar queues status --json
 LITESTAR_APP=app:app litestar queues run-maintenance --json
 python -m litestar_queues.consumer --task-id <uuid> --config-factory app:build_queue_config --task-modules app.tasks

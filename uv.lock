@@ -2015,7 +2015,6 @@ dev = [
     { name = "sanic", extra = ["ext"] },
     { name = "sqlmodel" },
     { name = "sqlspec", extra = ["adk", "asyncpg", "duckdb", "oracledb", "performance", "psycopg"] },
-    { name = "types-pyyaml" },
 ]
 validation = [
     { name = "advanced-alchemy", extra = ["cli", "cryptography", "fsspec", "obstore"] },
@@ -2079,7 +2078,6 @@ requires-dist = [
     { name = "sanic", extras = ["ext"], marker = "extra == 'validation'", specifier = ">=24.6" },
     { name = "sqlmodel", marker = "extra == 'validation'", specifier = ">=0.0.27" },
     { name = "sqlspec", extras = ["adk", "asyncpg", "duckdb", "oracledb", "performance", "psycopg"], marker = "extra == 'validation'", specifier = ">=0.78.0" },
-    { name = "types-pyyaml", marker = "extra == 'dev'", specifier = ">=6.0" },
 ]
 provides-extras = ["dev", "validation"]
 
@@ -4274,15 +4272,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/ee/9f/c5201d42a484c061e528825fc8e2d565f5abd50a4ced6fb7d29c4ec99b2b/truststore-0.10.5.tar.gz", hash = "sha256:30d36967ccaded5cbb38d602c433f53600036c79d502f4533a49b60a03bbefcd", size = 28091, upload-time = "2026-10-12T22:27:31.808Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/51/e9/3a7820be2bb0fe53b6bc9c3be26d3d1158004e4c3ab953aa6840b955b1e9/truststore-0.10.5-py3-none-any.whl", hash = "sha256:9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c", size = 19017, upload-time = "2026-10-12T22:27:30.377Z" },
-]
-
-[[package]]
-name = "types-pyyaml"
-version = "6.0.12.20261217"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/9a/37/1e224390143c8abdfba444586e5f393b237aea10ae2811316d02ee108b7d/types_pyyaml-6.0.12.20261217.tar.gz", hash = "sha256:34474947c7dde601b2afef65857add97b9abd5a3f22b84b57202aa5449db892f", size = 19390, upload-time = "2026-12-17T07:51:55.656Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/94/59/bbfe6fc3205ac9bdd33ccf4814ad076e756aedd603bb9bf3454db4c32cfe/types_pyyaml-6.0.12.20261217-py3-none-any.whl", hash = "sha256:046572601c2bbc19561b8dbc9f9c1fdc3e8c560230f9b36f10c1dcc00e50731d", size = 21488, upload-time = "2026-12-17T07:51:54.898Z" },
 ]
 
 [[package]]

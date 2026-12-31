@@ -113,7 +113,7 @@ lock: setup-env                                     ## Rebuild lockfiles from sc
 .PHONY: clean
 clean:                                              ## Cleanup temporary build artifacts
 	@echo "${INFO} Cleaning working directory... 🧹"
-	@rm -rf .pytest_cache .ruff_cache .mypy_cache .cache build/ dist/ .eggs/ .coverage coverage.xml coverage.json htmlcov/ >/dev/null 2>&1
+	@rm -rf .pytest_cache .ruff_cache .mypy_cache .cache build/ dist/ docs/_build/ .eggs/ .coverage coverage.xml coverage.json htmlcov/ >/dev/null 2>&1
 	@find . \( -path ./.venv -o -path ./.git -o -path ./node_modules \) -prune -o -name '*.egg-info' -exec rm -rf {} + >/dev/null 2>&1
 	@find . \( -path ./.venv -o -path ./.git -o -path ./node_modules \) -prune -o -name '*.pyc' -exec rm -f {} + >/dev/null 2>&1
 	@find . \( -path ./.venv -o -path ./.git -o -path ./node_modules \) -prune -o -type d -name '__pycache__' -exec rm -rf {} + >/dev/null 2>&1
@@ -194,7 +194,7 @@ lint: ruff markdownlint                             ## Run all linters
 .PHONY: docs
 docs:                                               ## Build Sphinx documentation with warnings as errors
 	@echo "${INFO} Building Sphinx docs... 📚"
-	@uv run sphinx-build -W -b html docs docs/_build/html
+	@uv run --group docs sphinx-build -W -b html docs docs/_build/html
 	@echo "${OK} Documentation build complete ✨"
 
 # -----------------------------------------------------------------------------
