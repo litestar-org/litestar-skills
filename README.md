@@ -19,6 +19,14 @@ Start with `litestar` for routes and tests. Add skills for the packages you use.
 
 This works with Codex, Claude Code, Antigravity, OpenCode, Cursor, and VS Code through Agent Skills.
 
+Update installed skills:
+
+```bash
+npx skills update
+```
+
+Remove a skill with `npx skills remove <name>`.
+
 <details>
 <summary>Use a native plugin instead</summary>
 
@@ -31,7 +39,7 @@ codex plugin marketplace add litestar-org/litestar-skills --ref release
 codex plugin add litestar@litestar
 ```
 
-Update:
+Codex Desktop syncs on startup. To update from the CLI, run:
 
 ```bash
 codex plugin marketplace upgrade litestar
@@ -52,7 +60,7 @@ claude plugin marketplace add litestar-org/litestar-skills#release
 claude plugin install litestar@litestar
 ```
 
-Update:
+Turn on auto-update in `/plugin` under **Marketplaces**, or run:
 
 ```bash
 claude plugin marketplace update litestar && claude plugin update litestar@litestar

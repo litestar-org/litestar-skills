@@ -40,7 +40,7 @@ Install:
    codex plugin marketplace add litestar-org/litestar-skills --ref release
    codex plugin add litestar@litestar
 
-Update:
+Codex Desktop syncs on startup. To update from the CLI, run:
 
 .. code-block:: bash
 
@@ -62,7 +62,7 @@ Install:
    claude plugin marketplace add litestar-org/litestar-skills#release
    claude plugin install litestar@litestar
 
-Update:
+Turn on auto-update in ``/plugin`` under **Marketplaces**, or run:
 
 .. code-block:: bash
 
