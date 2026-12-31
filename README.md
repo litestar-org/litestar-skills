@@ -12,7 +12,7 @@ Give your coding agent examples and guidance for building, testing, and reviewin
 Run this in your project, then choose your agent and the skills you want.
 
 ```bash
-npx skills add litestar-org/litestar-skills
+npx skills add litestar-org/litestar-skills#release
 ```
 
 Start with `litestar` for routes and tests. Add skills for the packages you use.
@@ -27,7 +27,7 @@ This works with Codex, Claude Code, Antigravity, OpenCode, Cursor, and VS Code t
 Install:
 
 ```bash
-codex plugin marketplace add litestar-org/litestar-skills
+codex plugin marketplace add litestar-org/litestar-skills --ref release
 codex plugin add litestar@litestar
 ```
 
@@ -48,7 +48,7 @@ codex plugin remove litestar@litestar && codex plugin marketplace remove litesta
 Install:
 
 ```bash
-claude plugin marketplace add litestar-org/litestar-skills
+claude plugin marketplace add litestar-org/litestar-skills#release
 claude plugin install litestar@litestar
 ```
 
@@ -69,7 +69,7 @@ claude plugin uninstall litestar
 Run this to install or update:
 
 ```bash
-agy plugin install https://github.com/litestar-org/litestar-skills
+agy plugin install https://github.com/litestar-org/litestar-skills/tree/release
 ```
 
 Uninstall:
@@ -83,7 +83,7 @@ agy plugin uninstall litestar
 Install:
 
 ```bash
-opencode plugin add github:litestar-org/litestar-skills#main
+opencode plugin add github:litestar-org/litestar-skills#release
 ```
 
 OpenCode checks for updates daily. To update now, run:
@@ -95,7 +95,7 @@ opencode plugin update
 Uninstall:
 
 ```bash
-opencode plugin remove github:litestar-org/litestar-skills#main
+opencode plugin remove github:litestar-org/litestar-skills#release
 ```
 
 </details>

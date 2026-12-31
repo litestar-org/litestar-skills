@@ -124,3 +124,33 @@ jobs:
             args+=(--prerelease)
           fi
           gh release create "${args[@]}"
+
+      - name: Fast-forward release branch
+        if: needs.verify.outputs.prerelease == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          if gh api "repos/${REPO}/git/ref/heads/release" >/dev/null 2>&1; then
+            gh api "repos/${REPO}/git/refs/heads/release" \
+              --method PATCH \
+              -f sha="$TARGET_SHA" \
+              -F force=false
+          else
+            gh api "repos/${REPO}/git/refs" \
+              --method POST \
+              -f ref="refs/heads/release" \
+              -f sha="$TARGET_SHA"
+          fi
+
+  deploy-docs:
+    needs: [verify, release]
+    if: needs.verify.outputs.prerelease == 'false'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/docs.yml
+    with:
+      ref: release

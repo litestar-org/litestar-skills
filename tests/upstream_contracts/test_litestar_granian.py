@@ -394,6 +394,11 @@ def test_build_granian_command_dispatch_and_masking(tmp_path: Path, monkeypatch:
         exclude_cmd.cleanup()
 
 
+def _plain_cli_output(output: str) -> str:
+    """Strip ANSI escape codes, rich-click box borders, and repeated whitespace."""
+    return " ".join(click.unstyle(output).replace("│", " ").split())
+
+
 def test_litestar_run_cli_rejects_invalid_free_threaded_and_tls_options(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -405,18 +410,24 @@ def test_litestar_run_cli_rejects_invalid_free_threaded_and_tls_options(
     cert.write_text("cert", encoding="utf-8")
     key.write_text("key", encoding="utf-8")
     runner = CliRunner()
+    plain_env = {"NO_COLOR": "1", "FORCE_COLOR": "0", "TERM": "dumb", "COLUMNS": "200"}
 
     monkeypatch.setattr(granian_litestar_cli, "is_free_threaded_build", lambda: True)
-    reload_res = runner.invoke(litestar_group, ["--app-dir", str(tmp_path), "--app", "app:app", "run", "--reload"])
+    reload_res = runner.invoke(
+        litestar_group,
+        ["--app-dir", str(tmp_path), "--app", "app:app", "run", "--reload"],
+        env=plain_env,
+    )
     assert reload_res.exit_code == 2
-    assert "--reload is not supported on free-threaded Python" in reload_res.output
+    assert "--reload is not supported on free-threaded Python" in _plain_cli_output(reload_res.output)
 
     rss_res = runner.invoke(
         litestar_group,
         ["--app-dir", str(tmp_path), "--app", "app:app", "run", "--workers-max-rss", "256"],
+        env=plain_env,
     )
     assert rss_res.exit_code == 2
-    assert "--workers-max-rss is not supported on free-threaded Python" in rss_res.output
+    assert "--workers-max-rss is not supported on free-threaded Python" in _plain_cli_output(rss_res.output)
 
     monkeypatch.setattr(granian_litestar_cli, "is_free_threaded_build", lambda: False)
     tls_res = runner.invoke(
@@ -436,9 +447,10 @@ def test_litestar_run_cli_rejects_invalid_free_threaded_and_tls_options(
             "--ssl-ciphers",
             "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
         ],
+        env=plain_env,
     )
     assert tls_res.exit_code == 2
-    assert "at least one TLS 1.3 cipher suite" in tls_res.output
+    assert "at least one TLS 1.3 cipher suite" in _plain_cli_output(tls_res.output)
 
 
 def test_granian_constants_settings_and_programmatic_servers() -> None:

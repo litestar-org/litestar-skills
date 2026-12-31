@@ -2,12 +2,19 @@ name: Documentation
 
 on:
   push:
-    branches: [main]
+    branches: [main, release]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Git ref to build and deploy (defaults to the triggering ref)"
+        type: string
+        required: false
+        default: ""
 
 concurrency:
-  group: pages-${{ github.event_name == 'pull_request' && github.head_ref || 'main' }}
+  group: pages-${{ github.event_name == 'pull_request' && github.head_ref || 'release' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -20,6 +27,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - name: Install uv
@@ -37,14 +45,14 @@ jobs:
         run: make docs
 
       - name: Upload Pages artifact
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/release'
         uses: actions/upload-pages-artifact@v3
         with:
           path: docs/_build/html
 
   deploy:
     needs: build
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/release'
     permissions:
       pages: write
       id-token: write

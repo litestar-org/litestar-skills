@@ -27,7 +27,7 @@ __all__ = (
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SKILLS_DIR = REPO_ROOT / "skills"
-GITHUB_SKILLS_BASE = "https://github.com/litestar-org/litestar-skills/blob/main/skills"
+GITHUB_SKILLS_BASE = "https://github.com/litestar-org/litestar-skills/blob/release/skills"
 KEBAB_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 PICKER_PRIORITY = ("litestar", "sqlspec", "advanced-alchemy", "msgspec")
 AGENTS = (
@@ -143,7 +143,7 @@ def _render_picker_html(entries: list[SkillEntry]) -> str:
         "Run this in your project. The installer lets you choose your agent and skills."
         "</p>"
         '<div class="ls-command-strip">'
-        "<pre><code data-command>npx skills add litestar-org/litestar-skills</code></pre>"
+        "<pre><code data-command>npx skills add litestar-org/litestar-skills#release</code></pre>"
         '<button type="button" class="ls-copy-btn" data-copy-btn hidden>Copy command</button>'
         "</div>"
         '<p class="ls-picker-status" data-picker-status role="status" aria-live="polite" hidden></p>'

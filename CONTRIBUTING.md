@@ -60,4 +60,4 @@ make check-upstream-releases
 make release bump=minor  # bumps all 6 versioned manifests atomically
 ```
 
-All 6 versioned manifests stay synced in `[[tool.bumpversion.files]]` in `pyproject.toml`. Push signed commits and tags after verifying `make check` and `make docs`.
+All 6 versioned manifests stay synced in `[[tool.bumpversion.files]]` in `pyproject.toml`. Users track the moving `release` branch rather than `main`; after verifying `make check` and `make docs`, trigger `.github/workflows/release.yml` (by pushing a signed `v*` tag or running `workflow_dispatch`) and approve the `release` environment to create the GitHub Release, fast-forward `release`, and deploy the docs site.

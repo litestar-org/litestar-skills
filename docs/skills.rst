@@ -37,7 +37,7 @@ Install:
 
 .. code-block:: bash
 
-   codex plugin marketplace add litestar-org/litestar-skills
+   codex plugin marketplace add litestar-org/litestar-skills --ref release
    codex plugin add litestar@litestar
 
 Update:
@@ -59,7 +59,7 @@ Install:
 
 .. code-block:: bash
 
-   claude plugin marketplace add litestar-org/litestar-skills
+   claude plugin marketplace add litestar-org/litestar-skills#release
    claude plugin install litestar@litestar
 
 Update:
@@ -81,7 +81,7 @@ Run this to install or update:
 
 .. code-block:: bash
 
-   agy plugin install https://github.com/litestar-org/litestar-skills
+   agy plugin install https://github.com/litestar-org/litestar-skills/tree/release
 
 Uninstall:
 
@@ -96,7 +96,7 @@ Install:
 
 .. code-block:: bash
 
-   opencode plugin add github:litestar-org/litestar-skills#main
+   opencode plugin add github:litestar-org/litestar-skills#release
 
 OpenCode checks for updates daily. To update now, run:
 
@@ -108,4 +108,4 @@ Uninstall:
 
 .. code-block:: bash
 
-   opencode plugin remove github:litestar-org/litestar-skills#main
+   opencode plugin remove github:litestar-org/litestar-skills#release

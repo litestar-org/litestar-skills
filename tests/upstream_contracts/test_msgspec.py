@@ -145,7 +145,7 @@ def test_struct_options_and_helpers() -> None:
 
 def test_meta_schema_and_codecs() -> None:
     """Verify Meta guards, JSON Schema options, codecs (including pyyaml integration), Raw, and dec_hook."""
-    with pytest.raises(TypeError, match="'rename' is an invalid keyword argument"):
+    with pytest.raises(TypeError, match=r"(?:'rename' is an invalid|unexpected) keyword argument"):
         cast("Any", msgspec.Meta)(rename="camel")
     with pytest.raises(ValueError, match="Cannot specify both `gt` and `ge`"):
         cast("Any", msgspec.Meta)(gt=0, ge=0)
